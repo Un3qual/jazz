@@ -167,13 +167,19 @@ memoized ::
   ExceptT Diagnostic IO MemoEntry
 memoized recipe arguments build = do
   owner <- except (foldM choose recipe arguments)
-  let key = (memoIdentity recipe, map runtimeDictionaryIdentity arguments)
+  let recipeId = memoIdentity recipe
+      identities = map runtimeDictionaryIdentity arguments
+      key = (recipeId, identities)
   existing <- liftIO (Map.lookup key <$> readIORef (memoEntries owner))
   case existing of
     Just entry -> pure entry
     Nothing -> do
       entry <- build owner
-      liftIO (modifyIORef' (memoEntries owner) (Map.insert key entry))
+      -- Store identities without retaining the arguments that supplied them.
+      liftIO $
+        recipeId `seq`
+          foldr seq () identities `seq`
+            modifyIORef' (memoEntries owner) (Map.insert key entry)
       pure entry
   where
     choose owner argument
