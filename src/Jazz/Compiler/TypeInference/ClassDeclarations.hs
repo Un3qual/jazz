@@ -5,13 +5,14 @@
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE TupleSections #-}
 
--- | Check class headers together before any method or value body. Kind variables
--- are keyed by declaration identity, so mutually referring headers need neither
--- source-order snapshots nor invented method-local variable spellings.
+-- | Finalize each group of mutually dependent class headers before checking
+-- its consumers. Method and value bodies see only fixed kinds.
 module Jazz.Compiler.TypeInference.ClassDeclarations (checkClassDeclarations) where
 
+import Control.Applicative ((<|>))
+import Control.Monad (foldM)
 import Data.Bifunctor (first)
-import Data.Graph (SCC (..), stronglyConnComp)
+import Data.Graph (SCC (..), flattenSCC, stronglyConnComp)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -67,7 +68,7 @@ data MethodHeader = MethodHeader
   }
 
 data ClassHeader = ClassHeader
-  { headerName :: ResolvedName,
+  { headerCapability :: CapabilityId,
     headerSpan :: SourceSpan,
     headerParents :: [CapabilityId],
     headerMethods :: [MethodHeader],
@@ -82,8 +83,9 @@ checkClassDeclarations ::
   [(WorkSite, NominalDeclaration 'Resolved)] ->
   Either Diagnostic (DeclarationEnvironment free)
 checkClassDeclarations names facts declarations = do
-  headers <- traverse checkHeader declarations >>= checkClassGroup owner facts
-  pure facts {declarationCapabilities = sealClassHeaders (declarationCapabilities facts) headers}
+  headers <- traverse checkHeader declarations
+  classes <- checkClassGroups owner facts headers
+  pure facts {declarationCapabilities = sealClassHeaders (declarationCapabilities facts) classes}
   where
     owner = nameResolutionSourceOwner names
     locals = Set.fromList [CapabilityId name | (_, NominalClass name _ _ _ _) <- declarations]
@@ -105,7 +107,7 @@ checkClassDeclarations names facts declarations = do
       methods <- traverse (checkClassMethod names known facts name parameter) signatures
       pure
         ( ClassHeader
-            name
+            (CapabilityId name)
             at
             checkedParents
             methods
@@ -117,15 +119,15 @@ checkClassDeclarations names facts declarations = do
 
 -- Borrowed classes already carry routes and invocation schemes. Local routes
 -- follow authored parent order, retaining the first route through a diamond.
-sealClassHeaders :: ScopeCapabilityFacts -> [(ResolvedName, ClassDefinition)] -> ScopeCapabilityFacts
-sealClassHeaders facts [] = facts
-sealClassHeaders facts headers =
-  facts
-    { scopeSuperclassRoutes = routes,
-      scopeClassFacts = Map.mapWithKey seal localClasses <> scopeClassFacts facts
-    }
+sealClassHeaders :: ScopeCapabilityFacts -> Map.Map CapabilityId ClassDefinition -> ScopeCapabilityFacts
+sealClassHeaders facts localClasses
+  | Map.null localClasses = facts
+  | otherwise =
+      facts
+        { scopeSuperclassRoutes = routes,
+          scopeClassFacts = Map.mapWithKey seal localClasses <> scopeClassFacts facts
+        }
   where
-    localClasses = Map.fromList [(CapabilityId name, definition) | (name, definition) <- headers]
     existing = scopeSuperclassRoutes facts
     routes = existing <> Map.mapWithKey (\capability _ -> visit [] Map.empty capability) localClasses
     visit path paths current
@@ -147,41 +149,60 @@ sealClassHeaders facts headers =
             ((/= schemeConstraintIdentity receiver) . schemeConstraintIdentity)
             (normalizeConstraints routes (receiver : schemeClassConstraints scheme))
 
--- Independent headers share one kind solve; failed headers stop this module.
-checkClassGroup ::
-  SourceUnitOwner -> DeclarationEnvironment free -> [ClassHeader] -> Either Diagnostic [(ResolvedName, ClassDefinition)]
-checkClassGroup _ _ [] = Right []
-checkClassGroup owner facts headers = do
+checkClassGroups ::
+  SourceUnitOwner ->
+  DeclarationEnvironment free ->
+  [ClassHeader] ->
+  Either Diagnostic (Map.Map CapabilityId ClassDefinition)
+checkClassGroups owner facts headers = do
   case [h | CyclicSCC (h : _) <- stronglyConnComp [(h, headerCapability h, headerParents h) | h <- headers]] of
-    h : _ -> Left (invalid (headerSpan h) CyclicSuperclassDeclarations)
+    h : _ -> Left (mkInvalidCapabilityDeclarationError (headerSpan h) CyclicSuperclassDeclarations)
     [] -> pure ()
-  let groupKeys = Set.fromList (map headerCapability headers)
+  foldM checkNextGroup Map.empty groups
+  where
+    groups = map flattenSCC (stronglyConnComp [(h, headerCapability h, dependencies h) | h <- headers])
+    dependencies h =
+      headerParents h
+        <> [ capability
+           | method <- headerMethods h,
+             constraint <- templateConstraints (methodHeaderSignature method),
+             let (capability, _) = schemeConstraintIdentity constraint
+           ]
+    inherited = scopeClassFacts (declarationCapabilities facts)
+    checkNextGroup checked group =
+      (<> checked) <$> checkClassGroup owner (\key -> Map.lookup key checked <|> Map.lookup key inherited) group
+
+checkClassGroup ::
+  SourceUnitOwner ->
+  (CapabilityId -> Maybe ClassDefinition) ->
+  [ClassHeader] ->
+  Either Diagnostic (Map.Map CapabilityId ClassDefinition)
+checkClassGroup owner known group = do
+  let groupKeys = Set.fromList (map headerCapability group)
       expected capability
         | Set.member capability groupKeys = KindVariable (Left capability)
-        | Just definition <- Map.lookup capability (scopeClassFacts (declarationCapabilities facts)) =
+        | Just definition <- known capability =
             fmap absurd (classParameterKind definition)
         | otherwise = invariantFailure "internal declaration invariant: unchecked class dependency"
-      requirements = concatMap (classRequirements expected) headers
-  kinds <-
-    first (\(at, failure) -> invalid at (InvalidClassSignature owner (SignatureKindMismatch failure))) $
-      inferSignatureKinds (Right . nominalKind) requirements
-  pure
-    [ ( headerName h,
-        ClassDefinition
-          ( requireInvariant
-              ("missing class kind for " <> show (headerCapability h))
-              (Map.lookup (Left (headerCapability h)) kinds)
-          )
-          (headerParents h)
-          (Map.fromList (map (finishMethod kinds h) (headerMethods h)))
-      )
-    | h <- headers
-    ]
+      requirements = concatMap (classRequirements expected) group
+  kinds <- first kindError (inferSignatureKinds (Right . nominalKind) requirements)
+  pure $
+    Map.fromList
+      [ ( capability,
+          ClassDefinition
+            ( requireInvariant
+                ("missing class kind for " <> show capability)
+                (Map.lookup (Left capability) kinds)
+            )
+            (headerParents h)
+            (Map.fromList (map (finishMethod kinds h) (headerMethods h)))
+        )
+      | h <- group,
+        let capability = headerCapability h
+      ]
   where
-    invalid at = mkInvalidCapabilityDeclarationError at
-
-headerCapability :: ClassHeader -> CapabilityId
-headerCapability = CapabilityId . headerName
+    kindError (at, failure) =
+      mkInvalidCapabilityDeclarationError at (InvalidClassSignature owner (SignatureKindMismatch failure))
 
 finishMethod :: Map.Map ClassKindVariable (Kind Void) -> ClassHeader -> MethodHeader -> (Identifier, ClassMethodType)
 finishMethod kinds header method =

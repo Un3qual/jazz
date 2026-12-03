@@ -422,6 +422,7 @@ testMissingBlockResult =
     [ ("{}.", (qualifySourceSpan "<standalone>" (pointSpan 1 1))),
       ("{ x = 1. }.", (qualifySourceSpan "<standalone>" (pointSpan 1 1))),
       ("{ 1. x = 2. }.", (qualifySourceSpan "<standalone>" (pointSpan 1 1))),
+      ("{ x = True. x. x : Bool. }.", (qualifySourceSpan "<standalone>" (pointSpan 1 1))),
       ("{ 1.  x = 2.  }.", (qualifySourceSpan "<standalone>" (pointSpan 1 1))),
       ("f = \\(x) -> {}. f 1.", (qualifySourceSpan "<standalone>" (pointSpan 1 13))),
       ("if True then {} else ().", (qualifySourceSpan "<standalone>" (pointSpan 1 14))),

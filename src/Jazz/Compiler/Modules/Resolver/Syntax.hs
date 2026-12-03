@@ -5,6 +5,7 @@
 module Jazz.Compiler.Modules.Resolver.Syntax
   ( Fixities,
     OperatorOrigin (..),
+    VisibleOperator (..),
     initialFixities,
     publishOperator,
     requireOperator,
@@ -74,21 +75,24 @@ originSpan _ = Nothing
 
 publishOperator :: OperatorOrigin -> QualifiedIdentifier -> OperatorInfo -> Fixities -> Either Diagnostic Fixities
 publishOperator origin name info fixities = case Map.lookup name fixities of
-  Nothing -> pure (Map.insert name (VisibleOperator info origin) fixities)
+  Nothing -> publish
+  Just (VisibleOperator _ PreludeOperator) -> publish
   Just (VisibleOperator _ earlier) ->
     Left $
       maybe id (\at -> appendDiagnosticSecondaryLabel at PreviousOperatorDeclaration) (originSpan earlier) $
         invalidDiagnostic
           (fromMaybe (pointSpan 1 1) (originSpan origin))
           (DuplicateOperatorDeclaration (identifierText name))
+  where
+    publish = pure (Map.insert name (VisibleOperator info origin) fixities)
 
-requireOperator :: Fixities -> SurfaceName -> Either Diagnostic OperatorInfo
-requireOperator fixities symbol = case Map.lookup (operatorKey symbol) fixities of
-  Just (VisibleOperator info _) -> pure info
-  Nothing ->
-    invalid
-      (nameLocation symbol)
-      (UndeclaredOperatorUse (identifierText symbol))
+requireOperator :: Fixities -> Bool -> SurfaceName -> Either Diagnostic VisibleOperator
+requireOperator fixities locallyBound symbol = case Map.lookup (operatorKey symbol) fixities of
+  Just (VisibleOperator _ PreludeOperator) | locallyBound -> undeclared
+  Just selected -> pure selected
+  Nothing -> undeclared
+  where
+    undeclared = invalid (nameLocation symbol) (UndeclaredOperatorUse (identifierText symbol))
 
 -- Resolved operands are associated directly; no unselected chain is built.
 data OperatorFrame = OperatorFrame (Expr 'Resolved) SurfaceName OperatorInfo (Expr 'Resolved)
@@ -101,14 +105,14 @@ associateChain ::
   NonEmpty (SurfaceName, Expr 'Parsed) ->
   Resolution (Expr 'Resolved)
 associateChain root resolveOperand resolveOperator first pairs = do
-  initial <- resolveOperand first
+  initial <- resolveOperandExtent first
   (current, pending) <- foldM push (initial, []) pairs
   finish current pending
   where
     push (current, pending) (symbol, operand) = do
       (info, operator) <- resolveOperator symbol
       (left, remaining) <- reduce symbol info current pending
-      right <- resolveOperand operand
+      right <- resolveOperandExtent operand
       pure (right, OperatorFrame left symbol info operator : remaining)
     reduce symbol info current pending@(OperatorFrame left previous top operator : rest)
       | operatorPrecedence top == operatorPrecedence info,
@@ -123,14 +127,22 @@ associateChain root resolveOperand resolveOperator first pairs = do
           reduce symbol info combined rest
       | otherwise = pure (current, pending)
     reduce _ _ current [] = pure (current, [])
-    finish current [] = pure current
+    finish current [] = pure (ungroup current)
     finish current (OperatorFrame left _ _ operator : rest) = do
       combined <- binary (if null rest then Just root else Nothing) operator left current
       finish combined rest
     binary chosen operator left right = do
       let at = spanThrough (expressionNode left) (expressionNode right)
       let node = fromMaybe at chosen
-      pure (EApply node (EApply node operator left) right)
+      pure (EApply node (EApply node operator (ungroup left)) (ungroup right))
+    -- A grouped operand contributes its consumed extent to the enclosing application.
+    -- Only association sees this wrapper; the emitted operand keeps its own span.
+    resolveOperandExtent source = case source of
+      EGrouped at _ ->
+        EGrouped (maybe id qualifySourceSpan (spanSourcePath root) at) <$> resolveOperand source
+      _ -> resolveOperand source
+    ungroup (EGrouped _ operand) = operand
+    ungroup operand = operand
 
 -- The supplied expression remains an eager argument evaluated exactly once.
 capture ::
@@ -216,8 +228,8 @@ validateBinder fixities name at = do
 validateOperatorBinder :: Fixities -> Identifier -> SourceSpan -> Either Diagnostic ()
 validateOperatorBinder fixities name at
   | isOperatorIdentifier name = case Map.lookup (QualifiedName name () []) fixities of
-      Nothing ->
-        invalid at (OperatorBindingBeforeDeclaration (identifierText name))
+      Nothing -> undeclared
+      Just (VisibleOperator _ PreludeOperator) -> undeclared
       Just (VisibleOperator _ (LocalOperator _)) -> pure ()
       Just (VisibleOperator _ BuiltinOperator) ->
         invalid at (BuiltinOperatorBinding (identifierText name))
@@ -226,6 +238,8 @@ validateOperatorBinder fixities name at
           maybe id (\importAt -> appendDiagnosticSecondaryLabel importAt OperatorImport) (originSpan origin) $
             invalidDiagnostic at (ImportedOperatorBinding (identifierText name))
   | otherwise = pure ()
+  where
+    undeclared = invalid at (OperatorBindingBeforeDeclaration (identifierText name))
 
 validateClass :: [ClassMethodSignature 'Parsed] -> [Method 'Parsed] -> Either Diagnostic ()
 validateClass signatures defaults = do

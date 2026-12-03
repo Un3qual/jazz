@@ -36,6 +36,7 @@ import Jazz.Compiler.Diagnostics
     SourceSpan,
     setDiagnosticPrimarySpan,
   )
+import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (OverlappingConstraintImplementations))
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
 import Jazz.Compiler.Identity
   ( BinderId,
@@ -75,6 +76,7 @@ import Jazz.Compiler.TypeInference.Computation
     emit,
     get,
     mkAmbiguousConstraintError,
+    mkInferenceTypeError,
     mkMissingExplicitConstraintImplFactError,
     modifyEvidence,
     put,
@@ -265,8 +267,12 @@ resolveEvidenceForTarget owner facts assumptions capability target variables sta
               supplied
         let arguments = required <> parents
         Right (DictionaryImplementation (implementationIdentity template) arguments, checked)
-      _ -> Left ambiguous
+      _
+        | IntSet.null variables ->
+            Left (mkInferenceTypeError owner (OverlappingConstraintImplementations name target))
+        | otherwise -> Left ambiguous
   where
+    name = renderCapabilityIdIn owner capability
     unresolvedTargetVariables =
       IntSet.filter
         (isNothing . integerLiteralRangeFor state . toEnum)

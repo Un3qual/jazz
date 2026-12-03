@@ -70,6 +70,7 @@ import Control.DeepSeq (NFData (..))
 import Control.Lens.Getter (view)
 import Control.Lens.Type (Lens')
 import Data.Generics.Product.Positions (position')
+import Data.IntSet (IntSet)
 import Data.Kind (Constraint, Type)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Map.Strict (Map)
@@ -120,6 +121,10 @@ type family BinderAt phase where
 type family NominalNameAt phase where
   NominalNameAt 'Parsed = Identifier
   NominalNameAt 'Resolved = ResolvedName
+
+type family DataParameterAt phase where
+  DataParameterAt 'Parsed = SurfaceName
+  DataParameterAt 'Resolved = Identifier
 
 type family PatternConstructorsAt phase where
   PatternConstructorsAt 'Parsed = ()
@@ -259,7 +264,7 @@ data Statement
   deriving anyclass (NFData)
 
 data NominalDeclaration phase
-  = NominalData (NominalNameAt phase) [Identifier] [DataConstructor phase]
+  = NominalData (NominalNameAt phase) [DataParameterAt phase] [DataConstructor phase]
   | NominalClass
       (NominalNameAt phase)
       Identifier
@@ -321,7 +326,8 @@ data ResolvedScope = ResolvedScope
     scopeResult :: Maybe (Expr 'Resolved),
     scopeBindingUses :: Map BinderId (Set BinderId),
     scopeReachableUses :: Set BinderId,
-    scopeWarnings :: [ResolvedWarning]
+    scopeWarnings :: [ResolvedWarning],
+    scopeInitializationCandidates :: !IntSet
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
@@ -394,8 +400,10 @@ deriving stock instance (FrontendConstraints Show phase) => Show (ClassMethodSig
 
 instance (FrontendConstraints NFData phase) => NFData (ClassMethodSignature phase)
 
-deriving stock instance (FrontendConstraints Eq phase) => Eq (NominalDeclaration phase)
+type NominalConstraints c phase = (FrontendConstraints c phase, c (DataParameterAt phase))
 
-deriving stock instance (FrontendConstraints Show phase) => Show (NominalDeclaration phase)
+deriving stock instance (NominalConstraints Eq phase) => Eq (NominalDeclaration phase)
 
-instance (FrontendConstraints NFData phase) => NFData (NominalDeclaration phase)
+deriving stock instance (NominalConstraints Show phase) => Show (NominalDeclaration phase)
+
+instance (NominalConstraints NFData phase) => NFData (NominalDeclaration phase)

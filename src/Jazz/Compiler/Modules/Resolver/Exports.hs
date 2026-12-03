@@ -32,6 +32,7 @@ import Jazz.Compiler.Modules.Exports
     ModuleExportSelector (..),
     ModuleTypeConstructorSelector (SelectedTypeConstructors),
     collisionNamespaces,
+    declarationExportNames,
     exportInventoryEntries,
     exportTargets,
     locatedModuleExportName,
@@ -135,7 +136,7 @@ selectPublicExport ::
   Either Diagnostic PublicExportSelection
 selectPublicExport context accumulated authored = do
   views <- case alias of
-    Just name -> case Map.lookup name (importScopeAliases (publicExportImportScope context)) of
+    Just name -> case selectedAlias of
       Just imported -> pure [(selector, importedModuleEntries imported)]
       Nothing -> Left (failure (UnknownExportAlias name) at)
     Nothing ->
@@ -163,7 +164,10 @@ selectPublicExport context accumulated authored = do
     visibleView entry
       | Map.member entry (exportTargets locals) = Just locals
       | otherwise = mergeExportGroup entry <$> Map.lookup entry imports
-    available = Set.fromList (map moduleExportName (Map.keys (exportTargets locals) <> Map.keys imports))
+    selectedAlias = alias >>= flip Map.lookup (importScopeAliases (publicExportImportScope context))
+    available = case selectedAlias of
+      Just imported -> declarationExportNames (importedModuleEntries imported)
+      Nothing -> Set.fromList (map moduleExportName (Map.keys (exportTargets locals) <> Map.keys imports))
     failure = publicExportFailure context authored available
     entryOrigin = selectedEntryOrigin authored
     selectionError problem = case problem of

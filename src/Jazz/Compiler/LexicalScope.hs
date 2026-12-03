@@ -9,22 +9,29 @@ module Jazz.Compiler.LexicalScope
     withoutCaptureBinders,
     withoutStrictReferences,
     summarizeScope,
+    checkInitializationCycles,
     reachableScopeBindingIds,
   )
 where
 
+import Data.Foldable (find)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.IntSet (IntSet)
 import qualified Data.IntSet as IntSet
 import Data.List (sort)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import Data.Monoid (Endo)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Jazz.Compiler.AST
+import Jazz.Compiler.CheckedSyntax
+import Jazz.Compiler.Diagnostics (Diagnostic, mkDeclarationDiagnostic, setDiagnosticPrimarySpan)
+import Jazz.Compiler.Diagnostics.Cause (DeclarationErrorCause (InitializationCycle))
 import Jazz.Compiler.Identity
   ( BinderId,
     ResolvedReference (..),
@@ -34,10 +41,11 @@ import Jazz.Compiler.Identity
     selectedReference,
   )
 import Jazz.Compiler.Invariant (requireInvariant)
+import Jazz.Compiler.Name (Name (GeneratedName), identifierText)
 
 -- Captures/type dependencies include every lexical occurrence; reachable uses
--- omit dead nested closures. Strict demands are the bounded initialization rule,
--- not a call graph. Resolution rejects strict initialization cycles from this same summary.
+-- omit dead nested closures. Strict demands identify candidate initialization
+-- cycles; checking knows which binding bodies need dictionary arguments.
 data ReferenceSummary = ReferenceSummary
   { lexicalReferences :: Set BinderId,
     reachableReferences :: Set BinderId,
@@ -77,8 +85,8 @@ summarizeScope ::
   [(ReferenceSummary, ResolvedBinding)] ->
   [ScopeAction (Expr 'Resolved)] ->
   Maybe (Expr 'Resolved) ->
-  (ReferenceSummary, ResolvedScope, Set BinderId, IntSet)
-summarizeScope allLocalBinders additional results actions terminal = (free, scope, reachable, cycles)
+  (ReferenceSummary, ResolvedScope, Set BinderId, Maybe Diagnostic)
+summarizeScope allLocalBinders additional results actions terminal = (free, scope, reachable, definiteCycle)
   where
     entries = IntMap.fromList [(bindingKey binding, binding) | (_, binding) <- results]
     indices = Map.fromList [(bindingId binding, bindingKey binding) | (_, binding) <- results]
@@ -96,7 +104,8 @@ summarizeScope allLocalBinders additional results actions terminal = (free, scop
           scopeResult = terminal,
           scopeBindingUses = remainingUses,
           scopeWarnings = [],
-          scopeReachableUses = reachable
+          scopeReachableUses = reachable,
+          scopeInitializationCandidates = cycles
         }
     bindingUses = Map.fromList [(bindingId binding, reachableReferences refs) | (refs, binding) <- results]
     roots =
@@ -113,10 +122,82 @@ summarizeScope allLocalBinders additional results actions terminal = (free, scop
         { reachableReferences = reachable Set.\\ Map.keysSet indices
         }
     strictDependencies = localDependencies (references strictReferences)
-    cycles = IntSet.fromList [first | (True, first : _) <- dependencySCCs strictDependencies]
+    strictComponents = [keys | (True, keys) <- dependencySCCs strictDependencies]
+    cycles = IntSet.fromList [first | first : _ <- strictComponents]
+    -- Cycles of unsigned expressions with only internal references and
+    -- constructors such as lists/tuples cannot acquire dictionary parameters.
+    definiteCycle =
+      case IntSet.lookupMin cycles of
+        Just earliest
+          | keys : _ <- [keys | keys@(first : _) <- strictComponents, first == earliest],
+            let local = Set.fromList (map (bindingId . bindingAt) keys),
+            all (isUnconstrained local . bindingAt) keys ->
+              Just (initializationCycleDiagnostic (bindingAt earliest))
+        _ -> Nothing
+    bindingAt key = requireInvariant "missing cycle binding" (IntMap.lookup key entries)
+    isUnconstrained local binding =
+      isNothing (resolvedBindingSignature binding) && needsNoEvidence local (resolvedBindingExpression binding)
+    needsNoEvidence local expression = case expression of
+      EVar _ occurrence
+        | LexicalReference binder <- selectedReference occurrence -> Set.member binder local
+      ELit {} -> True
+      EList _ values -> all (needsNoEvidence local) values
+      ETuple _ values -> all (needsNoEvidence local) values
+      _ -> False
     executes binding = case resolvedBindingExpression binding of
       EFunction {} -> False
       _ -> True
+
+checkInitializationCycles ::
+  IntSet -> NonEmpty ResolvedBinding -> [(NodeId, CheckedBinding)] -> Maybe Diagnostic
+checkInitializationCycles candidates members checked
+  | IntSet.null candidates = Nothing
+  | not (any ((`IntSet.member` candidates) . bindingKey) members) = Nothing
+  | otherwise = initializationCycleDiagnostic <$> find ((`Set.member` cyclic) . bindingId) members
+  where
+    cyclic =
+      Set.fromList
+        [ binder
+        | CyclicSCC component <- stronglyConnComp dependencies,
+          binder <- component
+        ]
+    dependencies =
+      [ (binder, binder, Set.toList (eagerBindingReferences binding))
+      | (_, binding) <- checked,
+        let binder = checkedBinder binding
+      ]
+
+initializationCycleDiagnostic :: ResolvedBinding -> Diagnostic
+initializationCycleDiagnostic binding =
+  setDiagnosticPrimarySpan (workLocation (resolvedBindingSite binding)) $
+    mkDeclarationDiagnostic (InitializationCycle (identifierText (resolvedBindingName binding)))
+
+eagerBindingReferences :: CheckedBinding -> Set BinderId
+eagerBindingReferences binding
+  | null (checkedIncomingEvidence binding) = eagerReferences (checkedBindingBody binding)
+  | otherwise = Set.empty
+
+-- Revisit only candidate cycles. Keep the same bounded demand rule as resolution:
+-- branch bodies and ordinary function calls may reenter a cell at runtime.
+eagerReferences :: CheckedExpr -> Set BinderId
+eagerReferences expression = case checkedForm expression of
+  CheckedReference (LexicalReference binder) _ -> Set.singleton binder
+  CheckedApply function argument -> appliedReferences function <> eagerReferences argument
+  CheckedList values -> foldMap eagerReferences values
+  CheckedTuple values -> foldMap eagerReferences values
+  CheckedIf condition _ _ -> eagerReferences condition
+  CheckedCase scrutinee _ -> eagerReferences scrutinee
+  CheckedBlock scope ->
+    foldMap eagerBindingReferences (checkedBindings scope)
+      <> foldMap (foldMap eagerReferences) (checkedActions scope)
+      <> foldMap eagerReferences (checkedResult scope)
+  _ -> Set.empty
+  where
+    -- A generated section capture applies one parameter immediately.
+    appliedReferences function = case checkedForm function of
+      CheckedFunction (CheckedParameter _ _ (Just (GeneratedName _)) :| []) (CheckedRow _ Nothing body :| []) ->
+        eagerReferences body
+      _ -> eagerReferences function
 
 bindingKey :: ResolvedBinding -> Int
 bindingKey = (\(NodeId key) -> key) . workIdentity . resolvedBindingSite

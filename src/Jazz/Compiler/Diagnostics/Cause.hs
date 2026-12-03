@@ -65,10 +65,12 @@ data TypeErrorCause typeValue
   | MethodTypeMismatch Text typeValue typeValue
   | ProjectedTypeMismatch (TypeErrorCause typeValue)
   | ApplicationTypeMismatch typeValue typeValue
+  | ApplicationArgumentComponentMismatch typeValue typeValue
   | ListElementTypeMismatch typeValue typeValue
   | IfBranchTypeMismatch typeValue typeValue
   | UndeclaredSignatureConstraint Text Text typeValue
   | AmbiguousClassConstraint Text typeValue
+  | OverlappingConstraintImplementations Text typeValue
   | PatternTypeMismatch typeValue typeValue
   | ListPatternTypeMismatch typeValue
   | TuplePatternTypeMismatch typeValue
@@ -174,6 +176,8 @@ renderTypeErrorCauseUsing render original = case original of
       <> render function
       <> " to argument of type "
       <> render argument
+  ApplicationArgumentComponentMismatch expected actual ->
+    "within the function argument, expected " <> render expected <> " but found " <> render actual
   ListElementTypeMismatch expected actual ->
     "list literal elements must have matching types, found "
       <> render expected
@@ -198,6 +202,8 @@ renderTypeErrorCauseUsing render original = case original of
      in "ambiguous constraint '"
           <> constraint
           <> "': add a type annotation to resolve its target"
+  OverlappingConstraintImplementations name argument ->
+    "overlapping impl declarations match constraint '" <> name <> "(" <> render argument <> ")'"
   PatternTypeMismatch patternType scrutinee ->
     "case pattern of type "
       <> render patternType
@@ -358,6 +364,7 @@ typeErrorCode cause = case cause of
   RecursiveBindingTypeMismatch {} -> E2006
   MethodTypeMismatch {} -> E2016
   ApplicationTypeMismatch {} -> E2006
+  ApplicationArgumentComponentMismatch {} -> E2006
   FractionalLiteralOverflow {} -> E2006
   ListElementTypeMismatch {} -> E2007
   IfBranchTypeMismatch {} -> E2002

@@ -149,6 +149,14 @@ applicationExtents = do
       assertEqual "infix includes consumed grouping" (rangeSpan 1 1 1 8) (expressionNode value)
       assertEqual "grouped operand retains delimiters" (rangeSpan 1 5 1 8) (expressionNode right)
     _ -> failTest "expected grouped infix"
+  assertRight
+    "parse a grouped infix operand"
+    (parseSourceUnit "add = __kernel_addInt64. multiply = __kernel_multiplyInt64.\n1 + (2) * 3.")
+    $ \closed -> case sourceEntries (resolvedModuleScope (resolveFixture closed)) of
+      [_, _, SourceExpression (EApply _ _ (EApply productAt (EApply _ _ literal) _))] -> do
+        assertEqual "associated application includes grouping" (rangeSpan 2 5 2 12) productAt
+        assertEqual "grouped operand keeps its token span" (rangeSpan 2 6 2 7) (expressionNode literal)
+      _ -> failTest "expected associated sum with grouped literal"
   expression "[漢::thing]." $ \case
     EList _ [member] -> assertEqual "adjacent wide identifier qualification" (rangeSpan 1 2 1 11) (expressionNode member)
     _ -> failTest "expected qualified list member"
@@ -313,6 +321,12 @@ parserDiagnosticRange = do
   case resolveSourceFixture "data Choice = Same |\n  Same Int." of
     Left diagnostic -> assertEqual "duplicate constructor declaration" (Just ((qualifySourceSpan "<standalone>" (rangeSpan 2 3 2 7)))) (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected duplicate constructor diagnostic"
+  case resolveSourceFixture "data Pair a\n  a = Pair a." of
+    Left diagnostic -> do
+      let located = Just . qualifySourceSpan "<standalone>"
+      assertEqual "repeated type parameter" (located (rangeSpan 2 3 2 4)) (diagnosticPrimarySpan diagnostic)
+      assertEqual "first type parameter" (located (rangeSpan 1 11 1 12)) (firstSecondarySpan diagnostic)
+    Right _ -> failTest "expected duplicate type parameter diagnostic"
 
 typeApplicationExtent :: IO ()
 typeApplicationExtent = expression "f @Bool." $ \value -> do
@@ -363,3 +377,8 @@ failureLocations = do
         (Just (qualifySourceSpan "<standalone>" (rangeSpan 1 6 1 16)))
         (diagnosticPrimarySpan diagnostic)
     diagnostics -> failTest ("expected one literal error, got " <> Text.pack (show diagnostics))
+  grouped <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x : Int8.\nx = ((\n  128\n))."
+  assertEqual
+    "grouped integer range error retains its token extent"
+    [Just (qualifySourceSpan "<standalone>" (rangeSpan 3 3 3 6))]
+    (map diagnosticPrimarySpan (compileErrors grouped))

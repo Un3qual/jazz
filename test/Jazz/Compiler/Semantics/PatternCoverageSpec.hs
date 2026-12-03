@@ -819,6 +819,7 @@ testHiddenImportedConstructorCoverage = do
                 Map.empty
                 mempty
                 []
+                mempty
             )
             []
             mempty

@@ -354,7 +354,9 @@ qualifiedBinding context dependency alias at namespace member =
   where
     inventory = importedModuleEntries dependency
     name = identifierText member
-    available = exportNamesInNamespace namespace inventory
+    available =
+      exportNamesInNamespace namespace inventory
+        <> if namespace == ValueNamespace then exportNamesInNamespace ConstructorNamespace inventory else Set.empty
     lookupEntry space = Map.lookup (ModuleExport space name) (exportTargets inventory)
     constructorFallback
       | namespace == ValueNamespace = lookupEntry ConstructorNamespace
@@ -465,7 +467,8 @@ newValueDeclaration context prior scope kind namespace node source =
 data PreparedDeclarations = PreparedDeclarations
   { preparedEntries :: [ScopeEntry],
     preparedBindings :: BoundNames,
-    preparedNames :: ExportTable ModuleEntry
+    preparedNames :: ExportTable ModuleEntry,
+    preparedEndsInExpression :: !Bool
   }
 
 -- One scope owner attaches signatures, reserves identities and publishes names.
@@ -474,7 +477,7 @@ prepareDeclarations ::
   Bool -> NameResolution -> BoundNames -> NodeId -> [Statement] -> NamePreparation PreparedDeclarations
 prepareDeclarations topLevel context outer scope statements = do
   (prepared, signatures, _) <-
-    foldM collect (PreparedDeclarations [] outer mempty, Map.empty, Set.empty) statements
+    foldM collect (PreparedDeclarations [] outer mempty False, Map.empty, Set.empty) statements
   lift $ mapM_ (\(name, (at, _)) -> requireBinding prepared (name, at)) (Map.toList signatures)
   let attach entry = case entrySource entry of
         SLet at name signature body ->
@@ -495,7 +498,7 @@ prepareDeclarations topLevel context outer scope statements = do
                   setDiagnosticPrimarySpan at $
                     mkDeclarationDiagnostic (DuplicateDeclaration DuplicateSignature (identifierText name))
             Nothing -> pure ()
-        pure (prepared, Map.insert name (at, payload) signatures, operators)
+        pure (prepared {preparedEndsInExpression = False}, Map.insert name (at, payload) signatures, operators)
       _ -> do
         node <- freshWorkSite context (statementNode statement)
         (next, members) <- case statement of
@@ -518,7 +521,14 @@ prepareDeclarations topLevel context outer scope statements = do
             declaredOperators = case statement of
               SOperator _ name _ -> Set.insert (nameMember name) operators
               _ -> operators
-        pure (next {preparedEntries = entry : preparedEntries next}, signatures, declaredOperators)
+            terminal = case statement of
+              SExpr {} -> True
+              _ -> False
+        pure
+          ( next {preparedEntries = entry : preparedEntries next, preparedEndsInExpression = terminal},
+            signatures,
+            declaredOperators
+          )
 
     requireBinding prepared (name, at) = case Map.lookup (Left (identifierText name)) (preparedBindings prepared) of
       Just entry

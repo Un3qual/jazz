@@ -158,10 +158,10 @@ Literal-range errors use the literal location.
 
 ## Output and severity
 
-Standalone spans render as `line:column`; resolved module spans include the
-source path. Cross-module diagnostics can carry related locations. Compile
-errors suppress evaluation. Runtime errors suppress the final rendered value;
-warning-only runs still evaluate.
+Source spans render as `path:line:column`, using the positional path for a
+standalone file and `<standalone>` for stdin. Cross-module diagnostics can
+carry related locations. Compile errors suppress evaluation. Runtime errors
+suppress the final rendered value. Warning-only runs still evaluate.
 
 `E0004` and `E0005` are retired. Custom Preludes use ordinary binding and name
 checking; kernel self-alias declarations have no special validation protocol.
@@ -170,9 +170,11 @@ Inactive codes `E2004`, `E2008`, `E3002`, `E3003`, `E3006`, `E3007`, `E3008`,
 `E3016`, and `E3026` are retired and will not be reused. Malformed trusted compiler
 products are compiler defects rather than source or runtime diagnostics.
 
-Required source reads and UTF-8 decoding failures use `E5004`. Final CLI output
-failures use `E5006` and status 2; stderr reporting is best effort when stderr itself
-cannot be written.
+Read and UTF-8 decoding failures use `E5004` for a positional source or stdin,
+`E0003` for an explicitly selected Prelude, and `E4001` for a named module.
+The first two produce status 2. Named module failures produce status 1.
+Final CLI output failures use `E5006` and status 2. Reporting is best effort
+when stderr itself cannot be written.
 
 Callable marker diagnostics (`E1010`) use the explicit-reference rule described
 in [Effect markers](../language/purity.md). A type error can stop the rest of a

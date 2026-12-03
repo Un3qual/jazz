@@ -538,10 +538,9 @@ main = do
 -- cancellation and compiler defects keep their original exception categories.
 writeCliOutput :: Handle -> Handle -> CliOutput -> IO Int
 writeCliOutput outputHandle errorHandle output = do
-  result <- try $ do
-    writeUtf8 outputHandle (cliStdout output)
-    writeUtf8 errorHandle (cliStderr output)
-  case result of
+  stdoutResult <- try (writeUtf8 outputHandle (cliStdout output))
+  stderrResult <- try (writeUtf8 errorHandle (cliStderr output))
+  case stdoutResult >> stderrResult of
     Right () -> pure (cliExitCode output)
     Left failure -> do
       let diagnostic =

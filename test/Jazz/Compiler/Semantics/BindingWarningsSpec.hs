@@ -193,9 +193,15 @@ testPreludeUses = do
             compilerWarnings = warnings
           }
   used <- compileSource SourceIdentity.standaloneSourceFile options "identity 1."
+  exported <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      options
+      "module Main (entry) { entry = \\(x) -> helper x. helper = \\(x) -> identity x. }"
   unused <- compileSource SourceIdentity.standaloneSourceFile options "42."
   deadUse <- compileSource SourceIdentity.standaloneSourceFile options "dead = \\(x) -> identity x. 42."
   assertEqual "external execution uses prelude binding" [] (compileDiagnostics used)
+  assertEqual "public functions root transitive Prelude dependencies" [] (compileDiagnostics exported)
   assertEqual "unreferenced prelude binding" [Just "identity"] (subjects (compileErrors unused))
   assertEqual
     "dead function does not root its prelude dependency"

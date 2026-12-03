@@ -2006,9 +2006,13 @@ testFinalOutput = withTemporaryPath $ \outputPath -> withTemporaryPath $ \errorP
   closed <- openBinaryFile outputPath WriteMode
   hClose closed
   failureCode <- withBinaryFile errorPath WriteMode $ \errorHandle ->
-    writeCliOutput closed errorHandle (CliOutput 0 "answer" "")
+    writeCliOutput closed errorHandle (CliOutput 0 "answer" "existing diagnostic\n")
   assertEqual "failed stdout exit" 2 failureCode
   failureBytes <- ByteString.readFile errorPath
+  assertContains "failed stdout preserves diagnostics" "existing diagnostic\n" (TextEncoding.decodeUtf8 failureBytes)
   assertContains "write failure diagnostic" "E5006" (TextEncoding.decodeUtf8 failureBytes)
-  bothClosed <- writeCliOutput closed closed (CliOutput 0 "answer" "diagnostic")
-  assertEqual "failed stderr does not recursively report" 2 bothClosed
+  stderrFailureCode <- withBinaryFile outputPath WriteMode $ \outputHandle ->
+    writeCliOutput outputHandle closed (CliOutput 0 "answer\n" "diagnostic")
+  assertEqual "failed stderr exit" 2 stderrFailureCode
+  preservedOutput <- ByteString.readFile outputPath
+  assertEqual "failed stderr preserves stdout" "answer\n" preservedOutput

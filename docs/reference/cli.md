@@ -96,6 +96,7 @@ references each count once. The counters do not inspect method tables.
 `--help` and `-h` print help to stdout without reading source, Prelude, or
 configuration files. After successful run-mode evaluation, [`IO.exit!`](../standard-library/io.md)
 may request any process status from `0` through `255`; that status becomes the
-CLI status and suppresses the final-value print. Invalid arguments and
-required-file read failures exit with status 2; compile or runtime diagnostics
-exit with status 1. See [diagnostics](diagnostics.md).
+CLI status and suppresses the final-value print. Invalid arguments and read
+failures for positional input, stdin, an explicitly selected Prelude, or a
+warning config file exit with status 2. Module graph read failures and other
+compile or runtime errors exit with status 1. See [diagnostics](diagnostics.md).

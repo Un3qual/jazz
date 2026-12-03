@@ -91,7 +91,7 @@ parseDataStatementParser = do
   parameters <- MP.many typeParameter
   _ <- parseToken TEquals
   constructors <- dataConstructor `MP.sepBy1` parseToken (TOperator "|")
-  (SNominal keywordSpan (NominalData typeIdent (map nameMember parameters) constructors)) <$ dot
+  (SNominal keywordSpan (NominalData typeIdent parameters constructors)) <$ dot
   where
     dataConstructor = do
       selected <- constructor

@@ -28,8 +28,7 @@ main =
           "f [x,].",
           "f { x. ",
           "f @T(,).",
-          "@T.",
-          "(\\(x) -> x +)."
+          "@T."
         ]
       <> semanticFailures
         [ "a ??? b.",

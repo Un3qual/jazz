@@ -51,6 +51,7 @@ tests =
     ("standalone exports require real declarations", testStandalonePhantomExport),
     ("Prelude selections retain private implementation dependencies", testPreludeExportSelection),
     ("exported Prelude operators are ambient in source and modules", testPreludeOperatorVisibility),
+    ("authored operator fixities take precedence over ambient fixities", testPreludeOperatorShadowing),
     ("Prelude method values remain visible beside alias imports", testPreludeMethodBesideAliasImport),
     ("compile source can reference prelude-defined bindings", testCompileWithPreludeBindingVisibility),
     ("run source can apply prelude-defined section functions", testRunWithPreludeSectionFunction),
@@ -1145,6 +1146,38 @@ testPreludeOperatorVisibility = do
           }
   hidden <- compileSource SourceIdentity.standaloneSourceFile privateOptions "1 %% 2."
   assertSingleErrorContains "private fixity stays private" "not declared" (compileErrors hidden)
+
+testPreludeOperatorShadowing :: IO ()
+testPreludeOperatorShadowing = do
+  let options =
+        noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                "module Prelude ((%%)) { operator %% tier 2 left. (%%) = \\(left, right) -> left. }"
+          }
+      resolver = ModuleResolutionConfig ["src"] ".jz"
+      declaration = "operator %% tier 2 right. (%%) = __kernel_subtractInt64."
+      source "src/Main.jz" =
+        pure (SourceLoaded "module Main { import RightOp as R. (10 %% 3, 10 R::%% 3 R::%% 1). }")
+      source "src/Unqualified.jz" =
+        pure (SourceLoaded "module Unqualified { import RightOp. 10 %% 3 %% 1. }")
+      source "src/RightOp.jz" =
+        pure (SourceLoaded ("module RightOp ((%%)) { " <> declaration <> " }"))
+      source _ = pure SourceMissing
+  standalone <- runSource SourceIdentity.standaloneSourceFile options disabledRuntimeHost (declaration <> " 10 %% 3 %% 1.")
+  assertEqual "standalone operator compiles" [] (runCompileErrors standalone)
+  assertEqual "standalone operator output" (Just "8") (runOutput standalone)
+  loaded <- runModuleGraph options disabledRuntimeHost resolver (testModulePath "Main") source
+  assertEqual "aliased operator compiles" [] (runCompileErrors loaded)
+  assertEqual "ambient and aliased operator output" (Just "(10, 8)") (runOutput loaded)
+  unqualified <- runModuleGraph options disabledRuntimeHost resolver (testModulePath "Unqualified") source
+  assertEqual "unqualified imported operator compiles" [] (runCompileErrors unqualified)
+  assertEqual "unqualified import supersedes ambient fixity" (Just "8") (runOutput unqualified)
+  early <- compileSource SourceIdentity.standaloneSourceFile options ("10 %% 3. " <> declaration)
+  assertSingleErrorContains "local operator cannot borrow the ambient fixity" "not declared" (compileErrors early)
+  declarationOnly <- compileSource SourceIdentity.standaloneSourceFile options "operator %% tier 2. 10 %% 3."
+  assertSingleErrorContains "local fixity cannot borrow the ambient binding" "unbound variable '%%'" (compileErrors declarationOnly)
 
 testBodyBeforeExport :: IO ()
 testBodyBeforeExport = do

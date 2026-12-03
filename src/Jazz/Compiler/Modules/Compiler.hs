@@ -189,7 +189,7 @@ sourceProgram file settings source text initial = do
   unit <- exceptOne (prepareSource (StandaloneInput file) text)
   resolved <- resolve (Resolver.resolveStandaloneModule (preludeNames prepared) unit)
   let inputs = emptyCompileInputs settings
-      used = reachableScopeBindingIds Set.empty (resolvedModuleScope resolved)
+      used = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
   (ambient, initialized) <-
     compilePrelude compileResolvedModule (inputs {compileInputExternalUses = used}) prepared initial
   let Ambient _ imported = ambient

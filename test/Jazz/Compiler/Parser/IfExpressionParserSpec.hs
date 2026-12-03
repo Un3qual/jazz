@@ -24,6 +24,5 @@ main =
           "if then a else b.",
           "if a b else c.",
           "if a then else c.",
-          "if a then b else .",
-          "(if a then b else c +)."
+          "if a then b else ."
         ]

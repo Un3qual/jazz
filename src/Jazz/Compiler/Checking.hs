@@ -14,7 +14,6 @@ import Control.DeepSeq (rnf)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
-import qualified Data.Set as Set
 import qualified Data.Text as Text
 import Data.Void (Void, absurd)
 import Jazz.Compiler.AST
@@ -34,21 +33,18 @@ import Jazz.Compiler.Diagnostics
   )
 import Jazz.Compiler.Diagnostics.Warnings (applyWarningPolicy)
 import Jazz.Compiler.Identity
-  ( BinderId (..),
-    Declaration (..),
-    ResolvedReference (CapabilityMethodReference, LexicalReference),
+  ( Declaration (..),
+    ResolvedReference (CapabilityMethodReference),
   )
 import Jazz.Compiler.Invariant (invariantFailure)
-import Jazz.Compiler.Modules.Exports (exportTargets)
 import Jazz.Compiler.Modules.Identity
   ( ModulePath,
-    SourceUnitOwner (NamedSourceUnit),
+    SourceUnitOwner,
     renderModulePath,
     sourceUnitOwnerPath,
   )
 import Jazz.Compiler.Modules.Interface
   ( CompileInputs (..),
-    ModuleEntry (..),
     ModuleInterface,
     interfaceCapabilities,
     publishModuleInterface,
@@ -56,6 +52,7 @@ import Jazz.Compiler.Modules.Interface
 import Jazz.Compiler.Modules.Resolved
   ( ResolvedModule,
     resolvedModuleDeclarations,
+    resolvedModuleExportedBindings,
     resolvedModuleNames,
     resolvedModuleNamesContext,
     resolvedModuleOwner,
@@ -154,15 +151,7 @@ checkResolvedModule inputs hidden imported resolved =
     owner = resolvedModuleOwner resolved
     settings = compileInputWarningSettings inputs
     hiddenRoot = if hidden then Just node else Nothing
-    externalUses =
-      compileInputExternalUses inputs
-        <> Set.fromList
-          [ binder
-          | ModuleTerm key _ <- Map.elems (exportTargets (facts)),
-            LexicalReference binder@(BinderId (binderOwner, _)) <- [declarationReference key],
-            binderOwner == owner,
-            NamedSourceUnit _ <- [owner]
-          ]
+    externalUses = compileInputExternalUses inputs <> resolvedModuleExportedBindings resolved
 
 -- Close owned scope views, without walking shared constructor inventories or bodies.
 forceScopeStructure :: ResolvedScope -> ()

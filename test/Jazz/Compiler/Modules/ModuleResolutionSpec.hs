@@ -186,6 +186,7 @@ tests =
     ("namespace-aware exports select exact public entries", testNamespaceAwareExportsSelectExactEntries),
     ("namespace-aware exports reject same-name wrong namespace", testNamespaceAwareExportsRejectWrongNamespace),
     ("namespace-aware export diagnostics render an empty inventory", testNamespaceAwareExportDiagnosticRendersEmptyInventory),
+    ("qualified lookup hints come from the alias", testQualifiedLookupHints),
     ("grouped type exports expand into one flat public inventory", testGroupedTypeExportsExpandFlatInventory),
     ("grouped type exports reject unknown types at the type span", testGroupedTypeExportsRejectUnknownType),
     ("grouped type exports reject unknown constructors at the member span", testGroupedTypeExportsRejectUnknownConstructor),
@@ -491,6 +492,24 @@ testNamespaceAwareExportDiagnosticRendersEmptyInventory = do
         }
         """
     lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
+
+testQualifiedLookupHints :: IO ()
+testQualifiedLookupHints = do
+  check
+    "module Main (value A::wanted) { import Lib as A. wanted = True. }"
+    "module Lib { fromDependency = True. }"
+    "E4015"
+    "available declarations: fromDependency"
+  check
+    "module Main { import Lib as A. A::Availabl. }"
+    "module Lib (constructor Available) { data Choice = Available. }"
+    "E4014"
+    "available exports: Available"
+  where
+    check mainSource dependencySource code hint = do
+      let sources = Map.fromList [("src/Main.jz", mainSource), ("src/Lib.jz", dependencySource)]
+      result <- buildTestModules testResolverConfig sources ["Main"]
+      assertLeftDiagnosticCodeAndContains "alias hint" code hint result
 
 testGroupedTypeExportsExpandFlatInventory :: IO ()
 testGroupedTypeExportsExpandFlatInventory = do

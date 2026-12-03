@@ -19,13 +19,20 @@ main =
         "[(+), (1 +), (+ 1)].",
         "(f x +).",
         "((\\(x) -> x) +).",
+        "(\\(x) -> x +).",
+        "(if x then y else z +).",
+        "(1 + if x then y else z * 2 A::%%).",
+        "(A::%% if x then y else z * 2).",
         "(if x then y else z) + w."
       ]
       <> syntaxFailures
         [ "(1 +,).",
           "(+). +.",
-          "(\\(x) -> x +).",
-          "(if x then y else z +).",
+          "\\(x) -> x +.",
+          "if x then y else z +.",
+          "(if x then y + else z *).",
+          "(+ if x then y else z *).",
+          "(1, if x then y else z +).",
           "(case x of { | a -> a +).",
           "(+ 1, 2)."
         ]

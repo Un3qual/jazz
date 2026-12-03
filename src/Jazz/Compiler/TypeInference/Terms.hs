@@ -9,6 +9,7 @@ module Jazz.Compiler.TypeInference.Terms (inferModuleScope) where
 import Control.DeepSeq (deepseq)
 import Control.Monad (foldM, unless, zipWithM)
 import Control.Monad.Trans.Except (withExceptT)
+import Data.Foldable (traverse_)
 import Data.Functor.Identity (Identity (..))
 import qualified Data.IntSet as IntSet
 import Data.List (sortOn)
@@ -32,6 +33,7 @@ import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..))
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Invariant (invariantFailure, requireInvariant)
+import Jazz.Compiler.LexicalScope (checkInitializationCycles)
 import Jazz.Compiler.Name (ResolvedName, resolvedNameIdentifier, resolvedNameMemberText)
 import Jazz.Compiler.SemanticDeclarations
   ( ClassDefinition (..),
@@ -184,6 +186,7 @@ projectExpected expected target = ExpectedType target $ \wanted actual ->
     cause@SignatureTypeMismatch {} -> ProjectedTypeMismatch cause
     cause@MethodTypeMismatch {} -> ProjectedTypeMismatch cause
     cause@RecursiveBindingTypeMismatch {} -> ProjectedTypeMismatch cause
+    ApplicationTypeMismatch {} -> ApplicationArgumentComponentMismatch wanted actual
     cause -> cause
 
 requireType :: ExpectedType -> SourceSpan -> ExpressionType -> Check ()
@@ -356,6 +359,7 @@ checkScope initial resultContext scope result = do
   where
     checkGroup (environment, products) (BindingGroup recursive members) = do
       (completed, bindings) <- checkComponent environment recursive members
+      traverse_ typeError (checkInitializationCycles (scopeInitializationCandidates scope) members bindings)
       -- Materialize this component's environment update and checked roots.
       completed `seq`
         foldr (\(key, binding) rest -> key `seq` binding `seq` rest) () bindings `seq`

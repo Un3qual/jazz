@@ -634,11 +634,14 @@ testDeclarationOnlyScopeHasNoOutput = do
   assertEqual "declaration-only scope produces no output" Nothing (runOutput result)
 
 testScopeDeclarationAfterExprClearsResult :: IO ()
-testScopeDeclarationAfterExprClearsResult = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "x = 1. x. y = 2."
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "declaration after expression clears scope result" Nothing (runOutput result)
+testScopeDeclarationAfterExprClearsResult =
+  mapM_ check ["x = 1. x. y = 2.", "x = True. x. x : Bool.", "True. operator %% tier 2."]
+  where
+    check source = do
+      result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost source
+      assertEqual "compile errors" [] (runCompileErrors result)
+      assertEqual "runtime errors" [] (runRuntimeErrors result)
+      assertEqual "declaration after expression clears scope result" Nothing (runOutput result)
 
 testFixityOptionNames :: IO ()
 testFixityOptionNames =

@@ -16,10 +16,12 @@ where
 
 import Data.Containers.ListUtils (nubIntOn, nubOrd)
 import qualified Data.Foldable as Foldable
+import Data.Graph (flattenSCC, stronglyConnComp)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import Data.Void (absurd)
 import Jazz.Compiler.AST
@@ -70,6 +72,7 @@ import Jazz.Compiler.TypeInference.Capabilities
   )
 import Jazz.Compiler.TypeInference.Computation
   ( Check,
+    Requirement (..),
     Requirements,
     TypedExpr,
     capture,
@@ -111,7 +114,7 @@ import Jazz.Compiler.TypeInference.Types
     TypeSchemeConstraint,
     insertResolvedTypeBinding,
   )
-import Jazz.Compiler.TypeRepresentation (InferenceVariable)
+import Jazz.Compiler.TypeRepresentation (InferenceVariable, SemanticType (SemanticVariable))
 
 data BindingPlan = BindingPlan
   { plannedSite :: WorkSite,
@@ -147,15 +150,21 @@ data GeneralizedBinding = GeneralizedBinding
 completeComponent ::
   TypeEnv -> ComponentPlan -> [BindingCheck] -> Check (TypeEnv, [(NodeId, CheckedBinding)])
 completeComponent preparedEnv component checked = do
-  let requirements = foldMap checkedBindingRequirements checked
   bodyState <- get
   let outside = variableIsOuter (componentOuterLevel component) bodyState
   defaultIntegerLiterals (componentOuterLevel component) (const False)
   checkComponentUniversals component
   completedState <- get
   facts <- context (declarationCapabilities . contextDeclarations)
-  let indexed = indexComponentRequirements facts completedState requirements
-      completed = [(member, closeComponentBinding outside indexed completedState member) | member <- checked]
+  let routes = scopeSuperclassRoutes facts
+      propagated = propagateRecursiveConstraints outside completedState (normalizeConstraints routes) checked
+      constraints member = case checked of
+        [_] -> \quantified ->
+          normalizeConstraints routes $
+            filter (quantifiesConstraint quantified . constraintVariables) (directBindingConstraints completedState member)
+        _ -> const (Map.findWithDefault [] (memberBinder member) propagated)
+      completed =
+        [(member, closeComponentBinding outside (constraints member) completedState member) | member <- checked]
   let recursive =
         Map.fromList
           [ (binderIdentity (plannedBinder plan), generalizedConstraints binding)
@@ -255,7 +264,11 @@ checkComponentUniversals component = do
           (mkTypeErrorDiagnostic (InvalidUniversalSignature (resolvedNameMemberText name)))
 
 closeComponentBinding ::
-  (InferenceVariable -> Bool) -> ComponentRequirements -> SolverState -> BindingCheck -> GeneralizedBinding
+  (InferenceVariable -> Bool) ->
+  (IntSet.IntSet -> [TypeSchemeConstraint]) ->
+  SolverState ->
+  BindingCheck ->
+  GeneralizedBinding
 closeComponentBinding outside requirements state member =
   case plannedExpectation (checkedBindingPlan member) of
     CheckSignature signature -> generalizedExplicitSignatureBinding state signature
@@ -307,17 +320,15 @@ publishComponentBinding plan = insertResolvedTypeBinding (plannedBinder plan)
 
 generalizedOrdinaryBinding ::
   (InferenceVariable -> Bool) ->
-  ComponentRequirements ->
+  (IntSet.IntSet -> [TypeSchemeConstraint]) ->
   SolverState ->
   ExpressionType ->
   GeneralizedBinding
-generalizedOrdinaryBinding environmentVariables requirements state expressionType =
+generalizedOrdinaryBinding outside requirements state expressionType =
   let resolvedType = resolveType state expressionType
-      variables =
-        nubIntOn fromEnum $
-          filter (not . environmentVariables) (Foldable.toList resolvedType)
+      variables = generalizationVariables outside resolvedType
       schemeVariables = IntSet.fromList (map fromEnum variables)
-      inferredClassConstraints = componentConstraintsFor schemeVariables requirements
+      inferredClassConstraints = requirements schemeVariables
    in GeneralizedBinding
         ( abstractScheme
             [ SchemeBinder
@@ -351,7 +362,10 @@ undeclaredSignatureConstraintErrors ::
   [Diagnostic]
 undeclaredSignatureConstraintErrors owner facts name recursive requirements signature state = map report missing
   where
-    variables = IntSet.fromList (map fromEnum (signatureVariableOrder signature))
+    variables =
+      foldMap
+        (freeTypeVariables . resolveType state . SemanticVariable)
+        (signatureVariableOrder signature)
     declared = assumptionEvidence facts state (map (,()) (signatureConstraints signature))
     missing =
       nubOrd
@@ -373,33 +387,99 @@ undeclaredSignatureConstraintErrors owner facts name recursive requirements sign
             target
             (signatureSpan signature)
 
--- A solved component owns one constraint index. Members select only constraints
--- whose variables they quantify; unrelated peers do not rescan every requirement.
-type ComponentRequirements = IntMap.IntMap (IntMap.IntMap (IntSet.IntSet, TypeSchemeConstraint))
+generalizationVariables :: (InferenceVariable -> Bool) -> ExpressionType -> [InferenceVariable]
+generalizationVariables outside = nubIntOn fromEnum . filter (not . outside) . Foldable.toList
 
-indexComponentRequirements :: ScopeCapabilityFacts -> SolverState -> Requirements -> ComponentRequirements
-indexComponentRequirements facts state requirements =
-  IntMap.fromListWith
-    IntMap.union
-    [ (variable, IntMap.singleton index (variables, constraint))
-    | (index, constraint) <- zip [0 ..] normalized,
-      let variables = freeTypeVariables (snd (schemeConstraintIdentity constraint)),
-      -- A member that quantifies the whole set must also quantify its least variable.
-      Just variable <- [IntSet.lookupMin variables]
-    ]
+constraintVariables :: TypeSchemeConstraint -> IntSet.IntSet
+constraintVariables = freeTypeVariables . snd . schemeConstraintIdentity
+
+quantifiesConstraint :: IntSet.IntSet -> IntSet.IntSet -> Bool
+quantifiesConstraint quantified variables =
+  not (IntSet.null variables) && variables `IntSet.isSubsetOf` quantified
+
+memberBinder :: BindingCheck -> BinderId
+memberBinder = binderIdentity . plannedBinder . checkedBindingPlan
+
+directBindingConstraints :: SolverState -> BindingCheck -> [TypeSchemeConstraint]
+directBindingConstraints state member =
+  [ TypeSchemeConstraint capability (resolveType state target)
+  | DictionaryRequirement _ _ capability target <- Foldable.toList (checkedBindingRequirements member)
+  ]
+
+-- A constraint crosses only calls to unsigned recursive seeds. An explicit
+-- signature is instantiated at each occurrence and already emits its own requests.
+propagateRecursiveConstraints ::
+  (InferenceVariable -> Bool) ->
+  SolverState ->
+  ([TypeSchemeConstraint] -> [TypeSchemeConstraint]) ->
+  [BindingCheck] ->
+  Map.Map BinderId [TypeSchemeConstraint]
+propagateRecursiveConstraints outside state normalize members =
+  Map.map (normalized Map.!) assigned
   where
-    normalized =
-      normalizeConstraints
-        (scopeSuperclassRoutes facts)
-        [ TypeSchemeConstraint capability (resolveType state target)
-        | owned <- Foldable.toList requirements,
-          constraint <- requirementConstraints Map.empty owned,
-          let (capability, target) = schemeConstraintIdentity constraint
+    unsigned =
+      [ (memberBinder member, member)
+      | member <- members,
+        CheckRecursiveSeed _ <- [plannedExpectation (checkedBindingPlan member)]
+      ]
+    quantified =
+      Map.fromList
+        [ (binder, IntSet.fromList (map fromEnum (generalizationVariables outside target)))
+        | (binder, member) <- unsigned,
+          let target = resolveType state (fst (checkedBindingValue member))
         ]
+    callees =
+      Map.fromListWith
+        Set.union
+        [ (caller, Set.singleton callee)
+        | (caller, member) <- unsigned,
+          RecursiveRequirement _ _ callee <- Foldable.toList (checkedBindingRequirements member)
+        ]
+    authored =
+      zip
+        [0 ..]
+        [ (binder, constraint)
+        | (binder, member) <- unsigned,
+          constraint <- directBindingConstraints state member
+        ]
+    byIndex = IntMap.fromDistinctAscList [(index, constraint) | (index, (_, constraint)) <- authored]
+    originsByVariables =
+      Map.fromListWith
+        (Map.unionWith IntSet.union)
+        [ (variables, Map.singleton binder (IntSet.singleton index))
+        | (index, (binder, constraint)) <- authored,
+          let variables = constraintVariables constraint,
+          not (IntSet.null variables)
+        ]
+    originsByEligibleBinders =
+      Map.fromListWith
+        (Map.unionWith IntSet.union)
+        [ (Map.keysSet (Map.filter (IntSet.isSubsetOf variables) quantified), direct)
+        | (variables, direct) <- Map.toList originsByVariables
+        ]
+    assigned = Map.foldlWithKey' collect Map.empty originsByEligibleBinders
+    collect earlier eligible direct = Map.unionWith IntSet.union earlier (propagate eligible direct)
+    normalized =
+      Map.fromSet
+        (normalize . map (byIndex IntMap.!) . IntSet.toAscList)
+        (Set.fromList (Map.elems assigned))
 
-componentConstraintsFor :: IntSet.IntSet -> ComponentRequirements -> [TypeSchemeConstraint]
-componentConstraintsFor quantified indexed =
-  [constraint | (variables, constraint) <- IntMap.elems selected, variables `IntSet.isSubsetOf` quantified]
-  where
-    selected =
-      IntMap.unions [IntMap.findWithDefault IntMap.empty variable indexed | variable <- IntSet.toList quantified]
+    -- Requests with the same eligible bindings share an induced call graph. Every
+    -- member of an eligible SCC receives the same obligations in source order.
+    propagate eligible direct = foldl' publish Map.empty components
+      where
+        components =
+          stronglyConnComp
+            [ (binder, binder, Set.toList (dependencies binder))
+            | binder <- Set.toList eligible
+            ]
+        dependencies binder = Map.findWithDefault Set.empty binder callees
+        publish earlier component =
+          let binders = flattenSCC component
+              required = foldMap (requirementsOf earlier) binders
+           in if IntSet.null required
+                then earlier
+                else foldl' (\published binder -> Map.insert binder required published) earlier binders
+        requirementsOf earlier binder =
+          Map.findWithDefault IntSet.empty binder direct
+            <> foldMap (\callee -> Map.findWithDefault IntSet.empty callee earlier) (dependencies binder)

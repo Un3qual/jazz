@@ -25,16 +25,21 @@ import qualified Text.Megaparsec as MP
 parseExpressionParser :: Parser [Statement] -> Parser (Expr 'Parsed)
 parseExpressionParser block = expression
   where
-    expression = infixExpression application
-    application = parseApplication parseSignatureTypeParser (primary expression)
+    expression = infixExpression operator (application expression)
+    application tailExpression = parseApplication parseSignatureTypeParser (primary tailExpression)
     -- A top-level arrow after a guard belongs to the case arm.
-    guardExpression = infixExpression (parseApplication parseSignatureTypeAtom (primary guardExpression))
-    infixExpression next = do
+    guardExpression =
+      infixExpression operator (parseApplication parseSignatureTypeAtom (primary guardExpression))
+    -- An undelimited operand tail must leave the closing section operator for its parent.
+    sectionApplication = application sectionTail
+    sectionTail =
+      infixExpression (MP.notFollowedBy (operatorFollowedBy TRParen) *> operator) sectionApplication
+    infixExpression infixOperator next = do
       first <- next
-      rest <- MP.many ((,) <$> operator <*> next)
+      rest <- MP.many ((,) <$> infixOperator <*> next)
       pure (chain first rest)
     primary tailExpression =
-      parsePrimary block expression guardExpression tailExpression (parseParenthesized expression application)
+      parsePrimary block expression guardExpression tailExpression (parseParenthesized expression sectionApplication)
 
 parseApplication :: Parser SourceType -> Parser (Expr 'Parsed) -> Parser (Expr 'Parsed)
 parseApplication typeArgument primary = primary >>= applicationTail

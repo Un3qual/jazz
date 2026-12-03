@@ -40,6 +40,7 @@ constraintTests =
     ("constructor kinds reject invalid applications", testInvalidConstructorKinds),
     ("higher-kinded schemes preserve their binder kinds through aliases and imports", testStoredSchemeKinds),
     ("class prerequisites share the class parameter kind", testClassPrerequisiteKinds),
+    ("class kinds are fixed before checking dependents", testClassKindBoundary),
     ("header prerequisites accept parameter syntax only", testHeaderPrerequisiteSyntax),
     ("header prerequisites retain grouped parameter syntax", testGroupedHeaderParameters),
     ("source pipeline accepts inert class and impl declarations", withSourceFixture "constraints/accepts-capability-declarations.jz" assertSourceOkWithoutPrelude),
@@ -213,6 +214,22 @@ testClassPrerequisiteKinds = do
     class C(f) { pick : @{C(List)}: Int. }.
     impl C(List) { pick = 7. }.
     pick @List.
+    """
+
+testClassKindBoundary :: IO ()
+testClassKindBoundary = do
+  let marker = "class Marker(f) {}. "
+      dependents =
+        [ "class Uses(f) { use : @{Marker(f)}: f(a) -> Bool. }.",
+          "class @{Marker(f)}: Uses(f) { use : f(a) -> Bool. }."
+        ]
+  mapM_
+    (`assertSourceSingleErrorContainsWithoutPrelude` "kind mismatch")
+    [source | dependent <- dependents, source <- [marker <> dependent, dependent <> marker]]
+  assertSourceOkWithoutPrelude
+    """
+    class C(f) { c : @{D(f)}: f(a) -> f(a). }.
+    class D(f) { d : @{C(f)}: Bool. }.
     """
 
 testSourceAnalyzesImplMethodBindingMetadata :: IO ()

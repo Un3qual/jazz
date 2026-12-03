@@ -47,6 +47,7 @@ tests =
   [ ("scope-wide values support forward references, signatures, and automatic recursion", testScopeWideValues),
     ("scope preparation rejects duplicate declarations and orphan signatures", testScopeDeclarations),
     ("obvious initialization cycles fail statically while dynamic cycles use the runtime guard", testInitializationCycles),
+    ("dictionary-backed initializers only participate when demanded", testDeferredInitializationCycles),
     ("scopes retain recursive groups and checked source execution order", testPreparedScope),
     ("closed scope uses answer covered queries without revisiting the graph", testClosedScopeUses),
     ("scope reachability retains only pending rows without forcing an unused graph", testRemainingScopeUses),
@@ -59,6 +60,7 @@ tests =
     ("nested aliases capture the enclosing recursive declaration", testNestedRecursiveCaptures),
     ("nested recursive uses keep enclosing and independent dictionaries", testNestedRecursiveEvidence),
     ("mutual recursion diagnoses missing dictionaries through recursive calls", testRecursiveDictionaryRequirements),
+    ("recursive constraints follow unsigned calls and signed promises survive either checking order", testRecursiveConstraintOwnership),
     ("rebinding resolves the earlier declaration", testRebindingReference)
   ]
 
@@ -67,7 +69,7 @@ testClosedScopeUses = do
   let owner = SourceIdentity.StandaloneSourceUnit SourceIdentity.standaloneModulePath
       binder index = BinderId (owner, NodeId index)
       base = Set.fromList [binder 0, binder 1]
-      closed = ResolvedScope [] [] Nothing (error "covered query revisited its graph") base []
+      closed = ResolvedScope [] [] Nothing (error "covered query revisited its graph") base [] IntSet.empty
       graph =
         Map.fromList
           [ (binder 0, error "late query revisited the closed base"),
@@ -83,7 +85,10 @@ testClosedScopeUses = do
   assertEqual
     "late cyclic roots visit only the extension, including external leaves"
     (Set.fromList (map binder [0 .. 3] ++ [binder 99]))
-    (reachableScopeBindingIds (Set.fromList [binder 2, binder 99]) (ResolvedScope [] [] Nothing graph base []))
+    ( reachableScopeBindingIds
+        (Set.fromList [binder 2, binder 99])
+        (ResolvedScope [] [] Nothing graph base [] IntSet.empty)
+    )
 
 testRemainingScopeUses :: IO ()
 testRemainingScopeUses = do
@@ -263,6 +268,43 @@ testRecursiveDictionaryRequirements = do
         )
       ]
 
+testRecursiveConstraintOwnership :: IO ()
+testRecursiveConstraintOwnership = do
+  forM_ [signed, unsigned] $ \peer -> do
+    result <-
+      runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+        Text.unlines
+          [ "class Check(a) { check : a -> Bool. }.",
+            "impl Check(Bool) { check = \\(x) -> True. }.",
+            "s : @{Check(a)}: a -> Bool.",
+            peer,
+            "u = \\(run, x) -> if run then s False else True.",
+            "u True \"text\"."
+          ]
+    assertEqual "specialized signed call compiles" [] (runCompileErrors result)
+    assertEqual "only the Bool dictionary is needed" (Just "True") (runOutput result)
+  forM_ [[f, g], [g, f]] $ \peers -> do
+    let program signature =
+          Text.unlines $
+            [ "class Check(a) { check : a -> Bool. }.",
+              "impl Check([a]) { check = \\(x) -> True. }.",
+              signature
+            ]
+              <> peers
+              <> ["f True."]
+    rejected <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions (program "f : a -> Bool.")
+    assertSingleDiagnosticContains "recursive signature promise" "does not declare required constraint" (compileErrors rejected)
+    accepted <-
+      runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+        program "f : @{Check([a])}: a -> Bool."
+    assertEqual "declared recursive constraint compiles" [] (runCompileErrors accepted)
+    assertEqual "declared recursive constraint executes" (Just "True") (runOutput accepted)
+  where
+    signed = "s = \\(x) -> if Check::check x then u False x else False."
+    unsigned = "s = \\(x) -> v x. v = \\(x) -> if Check::check x then u False x else False."
+    f = "f = \\(x) -> g x."
+    g = "g = \\(x) -> if True then Check::check [x] else f x."
+
 testRebindingReference :: IO ()
 testRebindingReference = case programWork "f = x. x = 0. result = f." of
   [SourceBinding (ResolvedBinding _ _ _ (EVar _ use)), SourceBinding (ResolvedBinding _ first _ _), SourceBinding {}] ->
@@ -337,6 +379,7 @@ testInitializationCycles = do
   forM_
     [ "x = x. x.",
       "x = y. y = x. x.",
+      "x = [x].",
       "x = __kernel_addInt64 x 1. x.",
       sectionCycle "(%% 1)",
       sectionCycle "(1 %%)"
@@ -355,3 +398,26 @@ testInitializationCycles = do
       "operator %% tier 2. (%%) = { partial = "
         <> section
         <> ". \\(a, b) -> if True then a else partial b. }. 1 %% 2."
+
+testDeferredInitializationCycles :: IO ()
+testDeferredInitializationCycles = do
+  forM_ ["helper : @{C(t)}: t -> Bool.", ""] $ \signature -> do
+    let run terminal =
+          runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+            Text.unlines
+              [ "class C(a) { m : a -> Bool. }.",
+                "impl C(Bool) { m = \\(x) -> x. }.",
+                "result : Bool.",
+                "result = {",
+                signature,
+                "helper = { result. \\(x) -> C::m x. }.",
+                terminal,
+                "}.",
+                "result."
+              ]
+    unused <- run "True."
+    assertEqual "unused specialization compiles" [] (runCompileErrors unused)
+    assertEqual "unused specialization returns the independent result" (Just "True") (runOutput unused)
+    demanded <- run "helper True."
+    assertEqual "invoked specialization compiles" [] (runCompileErrors demanded)
+    assertSingleDiagnosticCode "invoked specialization uses the runtime cycle guard" "E3021" (runRuntimeErrors demanded)
