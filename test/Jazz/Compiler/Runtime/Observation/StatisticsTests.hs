@@ -484,11 +484,11 @@ testDictionaryTemplateCaptureWidths = mapM_ checkCapture cases
       assertEqual (label <> " captured slots") width (runtimeBindingsCaptured statistics)
       assertEqual (label <> " maximum capture width") width (runtimeMaximumCaptureWidth statistics)
     cases =
-      [ ( "multiple methods",
-          2,
+      [ ( "one captured method from a two-method implementation",
+          1,
           [ "class C(a) { first : a -> a. second : a -> a. }.",
             "impl C(Int) { first = \\(x) -> x. second = \\(x) -> x. }.",
-            "f : Int -> Int. f = \\(x) -> first (second x). f."
+            "f : Int -> Int. f = \\(x) -> first x. f."
           ]
         ),
         ( "default-only methods",

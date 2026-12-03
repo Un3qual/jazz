@@ -89,9 +89,9 @@ its display name does not determine aggregation. Supplied implementation bodies
 remain distinct, inherited defaults share their source body, and logical method
 calls remain separate from body execution. Full profiles retain event history.
 
-Closure capture statistics count logical binding slots. Ordinary bindings and
-evidence parameters each count once. Captured implementation and capability-default
-templates contribute their method-table size, including zero for empty templates.
+Closure capture statistics count the references retained in each closure's
+environment. Ordinary bindings, evidence parameters and dictionary-selection
+references each count once. The counters do not inspect method tables.
 
 `--help` and `-h` print help to stdout without reading source, Prelude, or
 configuration files. After successful run-mode evaluation, [`IO.exit!`](../standard-library/io.md)

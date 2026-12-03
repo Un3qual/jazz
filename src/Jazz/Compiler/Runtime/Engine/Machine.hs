@@ -542,8 +542,8 @@ resumeSequence ::
   RuntimeValue ->
   Evaluation TransitionProgress
 resumeSequence context machine kind env reversedElements remainingElements runtimeValue = do
-  observeWhen observeStatistics $
-    recordRuntimeConstruction kind (if kind == ListCellConstruction then 1 else 0)
+  observeWhen (observeStatistics && kind == ListCellConstruction) $
+    recordRuntimeConstruction ListCellConstruction 1
   case remainingElements of
     [] -> do
       let elements = reverse (runtimeValue : reversedElements)

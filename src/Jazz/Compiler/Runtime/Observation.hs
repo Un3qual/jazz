@@ -312,11 +312,13 @@ updateRuntimeProfile ::
   RuntimeObservationState ->
   RuntimeObservationState
 updateRuntimeProfile update observationState =
-  observationState
-    { observationProfile = update logicalTime <$> observationProfile observationState
-    }
-  where
-    logicalTime = runtimeEvaluatorTransitions (observationStatistics observationState)
+  case observationProfile observationState of
+    Nothing -> observationState
+    Just profile ->
+      -- Keep the event history, but release the previous observation snapshot.
+      let logicalTime = runtimeEvaluatorTransitions (observationStatistics observationState)
+          next = update logicalTime profile
+       in logicalTime `seq` next `seq` observationState {observationProfile = Just next}
 
 openProfileFrame :: RuntimeCallableIdentity -> Word64 -> RuntimeProfileState -> RuntimeProfileState
 openProfileFrame callableIdentity logicalTime profileState =
