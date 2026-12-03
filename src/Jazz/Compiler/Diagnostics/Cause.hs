@@ -77,6 +77,7 @@ data TypeErrorCause typeValue
   | MissingBlockResult
   | InvalidExplicitTypeApplicationTarget
   | FractionalLiteralOverflow Double NumericType Double
+  | MissingClassMethod Text
   | MissingImplMethodBody Text
   | UnknownConstructorPayloadType Text
   | InvalidConstructorPayloadType SourceUnitOwner SignatureTypeFailure
@@ -219,6 +220,7 @@ renderTypeErrorCauseUsing render original = case original of
       <> renderNumericTypeName target
       <> " magnitude "
       <> tshow maximumMagnitude
+  MissingClassMethod key -> "missing class method '" <> key <> "'"
   MissingImplMethodBody key -> "missing impl method body '" <> key <> "'"
   UnknownConstructorPayloadType name ->
     "unknown constructor payload type '"
@@ -361,6 +363,7 @@ typeErrorCode cause = case cause of
   PatternCoverageError UnreachablePatternArm {} -> E2019
   MissingBlockResult -> E2020
   InvalidExplicitTypeApplicationTarget -> E2017
+  MissingClassMethod {} -> E2015
   MissingImplMethodBody {} -> E2015
   UnknownConstructorPayloadType {} -> E2013
   InvalidConstructorPayloadType {} -> E2013
@@ -383,6 +386,7 @@ typeErrorSubject cause = case cause of
   RecursiveBindingTypeMismatch name _ _ -> Just name
   MethodTypeMismatch name _ _ -> Just name
   UndeclaredSignatureConstraint name _ _ -> Just name
+  MissingClassMethod name -> Just name
   MissingImplMethodBody name -> Just name
   InvalidSignature name _ _ -> Just name
   InvalidUniversalSignature name -> Just name

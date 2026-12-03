@@ -4,6 +4,7 @@
 -- | Megaparsec adapter for parsing the lexer token stream.
 module Jazz.Compiler.Parser.TokenParser
   ( Parser,
+    failSyntaxAt,
     withConsumedSpan,
     withParsedSpan,
     parseToken,
@@ -21,7 +22,6 @@ import Data.Text
   ( Text,
   )
 import qualified Data.Text as Text
-import Data.Void (Void)
 import Jazz.Compiler.Diagnostics
   ( SourceSpan,
   )
@@ -47,9 +47,15 @@ import Text.Megaparsec
   ( Parsec,
   )
 import qualified Text.Megaparsec as MP
-import Text.Megaparsec.Error (ErrorItem (..), ParseError (..))
+import Text.Megaparsec.Error (ErrorFancy (ErrorCustom), ErrorItem (..), ParseError (..))
 
-type Parser = Parsec Void TokenStream
+data LocatedSyntax = LocatedSyntax SourceSpan ParserFailureReason
+  deriving (Eq, Ord, Show)
+
+type Parser = Parsec LocatedSyntax TokenStream
+
+failSyntaxAt :: SourceSpan -> ParserFailureReason -> Parser a
+failSyntaxAt at reason = MP.customFailure (LocatedSyntax at reason)
 
 -- | Measure a parser's consumed tokens with constant-time endpoint indexing.
 -- This excludes trailing whitespace and includes consumed closing delimiters.
@@ -106,7 +112,7 @@ expectedSyntax = MP.label . Text.unpack
 foundToken :: Token -> ParserEncountered
 foundToken token = ParserFoundToken (Text.copy (tokenLexeme token))
 
-tokenParserFailure :: MP.ParseErrorBundle TokenStream Void -> ParserFailure
+tokenParserFailure :: MP.ParseErrorBundle TokenStream LocatedSyntax -> ParserFailure
 tokenParserFailure bundle =
   case NonEmpty.head (MP.bundleErrors bundle) of
     TrivialError _ encountered expected
@@ -116,6 +122,9 @@ tokenParserFailure bundle =
                 Just (Tokens (token NonEmpty.:| _)) ->
                   parserFailureAt (tokenSpan token) (ExpectedSyntax descriptions (foundToken token))
                 _ -> parserFailure (ExpectedSyntax descriptions ParserEndOfInput)
+    FancyError _ errors
+      | LocatedSyntax at reason : _ <- [failure | ErrorCustom failure <- Set.toAscList errors] ->
+          parserFailureAt at reason
     _ -> parserFailure TokenStreamParseFailure
   where
     expectation item = case item of

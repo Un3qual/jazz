@@ -29,6 +29,7 @@ data ParserEncountered = ParserEndOfInput | ParserFoundToken Text
 
 data ParserFailureReason
   = ExpectedSyntax [Text] ParserEncountered
+  | FractionalLiteralPattern
   | TokenStreamParseFailure
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
@@ -70,7 +71,6 @@ data SyntaxErrorCause
   | UndeclaredOperatorUse Text
   | NonAssociativeOperatorChain
   | PatternLambdaArity Int
-  | FractionalLiteralPattern
   | DuplicatePatternBinder Text
   | OrPatternBindersMismatch
   | DeclarationRequiresModuleScope DeclarationKind
@@ -106,12 +106,12 @@ renderSyntaxError cause = case cause of
       ParserEndOfInput -> " before end of input"
       ParserFoundToken lexeme -> ", found '" <> lexeme <> "'"
   ParsedSyntax TokenStreamParseFailure -> "invalid syntax"
+  ParsedSyntax FractionalLiteralPattern -> "fractional literal patterns are not supported"
   LexicalError reason -> renderLexicalFailureReason reason
   DuplicateOperatorDeclaration name -> "duplicate operator declaration '" <> name <> "'"
   UndeclaredOperatorUse name -> "operator '" <> name <> "' is not declared before this use"
   NonAssociativeOperatorChain -> "non-associative operators require explicit grouping"
   PatternLambdaArity arity -> "pattern-lambda clause requires " <> Text.pack (show arity) <> " parameters"
-  FractionalLiteralPattern -> "fractional literal patterns are not supported"
   DuplicatePatternBinder name -> "duplicate case pattern binder '" <> name <> "'"
   OrPatternBindersMismatch -> "or-pattern alternatives must bind the same names"
   DeclarationRequiresModuleScope kind -> declarationLabel kind <> " is only allowed at module scope"

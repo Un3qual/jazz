@@ -1464,9 +1464,18 @@ testOrdinaryPreludeIdentity = do
 
 testNestedConstructorShadowing :: IO ()
 testNestedConstructorShadowing = do
-  let sources = Map.singleton "src/App/Main.jz" "module App::Main { data Maybe = Just. saved = Just. { Just = 1. (saved, Just). }. }"
-  result <- runModuleSources noPreludeOptions sources
-  assertModuleOutput (Just "(Just, 1)") result
+  check noPreludeOptions declaration []
+  check noPreludeOptions "import Lib::Choice." [("src/Lib/Choice.jz", "module Lib::Choice { " <> declaration <> " }")]
+  check
+    (noPreludeOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "Prelude.jz") declaration})
+    ""
+    []
+  where
+    declaration = "data Maybe = Nothing | Just."
+    body = "saved = Just. { Just = 1. case saved of { | Nothing -> 0. | Just -> Just. }. }."
+    check options prefix dependencies = do
+      let source = ("src/App/Main.jz", "module App::Main { " <> prefix <> " " <> body <> " }")
+      runModuleSources options (Map.fromList (source : dependencies)) >>= assertModuleOutput (Just "1")
 
 testOrdinaryPreludeImplementationIdentity :: IO ()
 testOrdinaryPreludeImplementationIdentity = do

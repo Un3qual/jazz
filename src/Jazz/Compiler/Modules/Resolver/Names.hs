@@ -37,9 +37,6 @@ import Jazz.Compiler.Validation.BindingWarnings (shadowingWarnings, unusedBindin
 -- The constructor view is shared by every row in a lexical environment.
 type LexicalEnvironment = (BoundNames, Set.Set ResolvedReference)
 
-lexicalEnvironment :: NameResolution -> BoundNames -> LexicalEnvironment
-lexicalEnvironment context bound = (bound, patternConstructors context bound)
-
 runResolution :: ResolutionContext -> SourceSpan -> (NameResolution -> Resolution value) -> Either Diagnostic (value, ReferenceSummary)
 runResolution inputs at action =
   first (maybe id qualifyDiagnosticSpans (spanSourcePath at)) $
@@ -65,7 +62,7 @@ resolveSourceUnitBody inputs imported unit = do
         imported
     node <- lift freshIdentity
     (body, declarations, local) <-
-      resolveScope context (lexicalEnvironment context Map.empty) True initial node (sourceUnitBody unit)
+      resolveScope context (Map.empty, Set.empty) True initial node (sourceUnitBody unit)
     -- Term lookup is complete; inference needs only type/class membership.
     let typeNames =
           Set.filter
@@ -189,9 +186,7 @@ resolveRow context (bound, constructors) fixities (MatchRow at patterns guard bo
   scopeIdentity <- lift freshIdentity
   let node = locate context at
   (values, declarations) <- resolvePatterns context bound scopeIdentity Map.empty Map.empty (NonEmpty.toList patterns)
-  let scopedConstructors =
-        foldr (maybe id Set.delete . binderShadowedReference . valueBinder) constructors declarations
-      environment = (Map.union declarations bound, scopedConstructors)
+  let environment = (Map.union declarations bound, constructors)
       binders = foldMap (referenceBinderSet . valueReference) declarations
   censor (withoutCaptureBinders binders) $
     MatchRow node (NonEmpty.fromList values)
@@ -289,12 +284,13 @@ resolveScope ::
   NodeId ->
   [Statement] ->
   Resolution (ResolvedScope, [ResolvedNominal], ExportTable ModuleEntry)
-resolveScope outer (bound, _) topLevel initial node statements = do
+resolveScope outer (bound, inheritedConstructors) topLevel initial node statements = do
   prepared <- lift (prepareDeclarations topLevel outer bound node statements)
   let visible = preparedBindings prepared
       local = foldMap (foldMap (referenceBinderSet . valueReference) . entryMembers) (preparedEntries prepared)
       context = if topLevel then withLocalDeclarations (preparedNames prepared) outer else outer
-      environment = lexicalEnvironment context visible
+      constructors = if topLevel then patternConstructors context else inheritedConstructors
+      environment = (visible, constructors)
   (_, reversed, public) <-
     foldM (visit context environment) (initial, [], preparedNames prepared) (preparedEntries prepared)
   let results = reverse reversed

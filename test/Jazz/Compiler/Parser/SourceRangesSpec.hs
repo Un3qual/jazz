@@ -25,6 +25,7 @@ import Jazz.Compiler.AST
   )
 import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics (SourceSpan (..), diagnosticPrimarySpan, qualifySourceSpan, sourceSpanEnd, sourceSpanStart)
+import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
 import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver (CompilerOptions (..), compileErrors, compileSource, defaultCompilerOptions)
 import Jazz.Compiler.Identity (selectedName)
@@ -44,7 +45,7 @@ import qualified Jazz.Compiler.Runtime.Executable as Code
 import Jazz.Compiler.SourceSpan (mkSourcePath, pointSpan, rangeSpan, sourcePathFilePath, sourceSpanSortKey)
 import Jazz.Compiler.SourceUnit (prepareSourceUnit, sourceUnitImports)
 import Jazz.TestCore (SourceEntry (..), resolveFixture, resolveParsedModule, resolveSourceFixture, sourceEntries)
-import Jazz.TestHarness (assertEqual, assertRight, failTest, firstSecondarySpan, noPreludeOptions, runTestSuite)
+import Jazz.TestHarness (assertContains, assertEqual, assertRight, failTest, firstSecondarySpan, noPreludeOptions, runTestSuite)
 
 main :: IO ()
 main =
@@ -304,6 +305,11 @@ parserDiagnosticRange = do
   case parseSourceUnit "[1,\n ] ." of
     Left diagnostic -> assertEqual "offending delimiter" (Just (rangeSpan 2 2 2 3)) (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected missing list element diagnostic"
+  case parseSourceUnit "case 0.5 of {\n  | 0.5 -> 1.\n}.\n10." of
+    Left diagnostic -> do
+      assertEqual "fractional pattern range" (Just (rangeSpan 2 5 2 8)) (diagnosticPrimarySpan diagnostic)
+      assertContains "fractional pattern reason" "fractional literal patterns are not supported" (renderDiagnostic diagnostic)
+    Right _ -> failTest "expected fractional pattern diagnostic"
   case resolveSourceFixture "data Choice = Same |\n  Same Int." of
     Left diagnostic -> assertEqual "duplicate constructor declaration" (Just ((qualifySourceSpan "<standalone>" (rangeSpan 2 3 2 7)))) (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected duplicate constructor diagnostic"

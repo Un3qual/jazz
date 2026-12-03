@@ -83,7 +83,7 @@ tests =
     ("kernel builtin spelling does not specialize a shadowing callable", testKernelBuiltinShadowing),
     ("references select source-owned declarations across forward uses and nested shadowing", testDeclarationTargets),
     ("ordinary and qualified method uses preserve declaration identity and shadowing", testMethodDeclarationTargets),
-    ("constructor views follow scopes while arm patterns use outer bindings", testPatternConstructorViews),
+    ("pattern constructor views survive nested value shadowing", testPatternConstructorViews),
     ("builtin names are reserved uniformly at declaration boundaries", testReservedBuiltinNames)
   ]
 
@@ -287,8 +287,8 @@ testPatternConstructorViews =
         declared,
         final
         ] ->
-          -- Raw value binders can also shadow a constructor spelling. Resolve the
-          -- constructor inside that pattern before extending guard/body bindings.
+          -- Value binders can shadow constructor expressions while constructor
+          -- patterns retain their own namespace.
           let shadow = mkIdentifier "A"
               binding = SLet bindingNode bindingName signature (EFunction function slots constructors (MatchRow row (PVariable parameter shadow :| []) Nothing valueBody :| []))
               armMatching = ECase node caseConstructors value (MatchRow arm (PAs alias shadow nested :| []) guard body :| [])
@@ -327,18 +327,17 @@ testPatternConstructorViews =
                 ) -> do
                   let reference = declarationReference
                       both = Set.fromList [reference first, reference second]
-                      onlySecond = Set.singleton (reference second)
                       views = map constructorView
                       constructorView (ECase _ visible _ _) = visible
                       constructorView _ = error "expected resolved case"
                   assertEqual
-                    "predeclaration, changed environments and outer restoration"
-                    [onlySecond, onlySecond, both, onlySecond, onlySecond, both]
+                    "constructor namespace is stable throughout the unit"
+                    (replicate 6 both)
                     (views [lambdaView, blockView, armView, guardView, bodyView, finalView])
                   case selectedPattern of
                     PAs _ _ (PConstructor _ occurrence []) ->
                       assertEqual
-                        "arm constructor lookup precedes alias shadowing"
+                        "the arm resolves the constructor beside a same-spelled binder"
                         (Just (reference first))
                         (Just (declarationReference occurrence))
                     _ -> fail ("unexpected selected arm pattern: " <> show selectedPattern)

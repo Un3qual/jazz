@@ -8,10 +8,11 @@ import Control.Applicative (optional, (<|>))
 import Control.Lens.Setter (set)
 import Jazz.Compiler.AST
 import Jazz.Compiler.Name (identifierText)
+import Jazz.Compiler.Parser.Failure (ParserFailureReason (FractionalLiteralPattern))
 import Jazz.Compiler.Parser.Lexer (TokenKind (..))
 import Jazz.Compiler.Parser.Literal (booleanLiteral, literal)
 import Jazz.Compiler.Parser.Syntax
-import Jazz.Compiler.Parser.TokenParser (Parser, parseToken, withConsumedSpan, withParsedSpan)
+import Jazz.Compiler.Parser.TokenParser (Parser, failSyntaxAt, parseToken, withConsumedSpan, withParsedSpan)
 import Jazz.Compiler.SourceSpan (SourceSpan (..), pointSpan, spanThrough)
 import qualified Text.Megaparsec as MP
 
@@ -73,7 +74,7 @@ parsePatternAt position =
 
 literalPattern :: SourceSpan -> Literal -> Parser (Pattern 'Parsed)
 literalPattern at value = case value of
-  LFloat {} -> fail "fractional literal patterns are not supported"
+  LFloat {} -> failSyntaxAt at FractionalLiteralPattern
   LBool boolean -> pure (PLiteral at (Left boolean))
   LAtom atom -> pure (PLiteral at (Right atom))
 

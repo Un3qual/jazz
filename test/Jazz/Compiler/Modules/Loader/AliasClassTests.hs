@@ -67,6 +67,8 @@ aliasClassTests =
            [ ("qualified class lookup rejects unknown aliases", "Missing::Equatable::equals 1 1.", "E4013"),
              ("qualified class lookup rejects missing public classes", "Facts::Missing::equals 1 1.", "E4014"),
              ("qualified class lookup rejects private classes", "Facts::Hidden::hidden 1.", "E4014"),
+             ("qualified method lookup diagnoses an absent method", "Facts::Equatable::absent 1 1.", "E2015"),
+             ("locally visible classes diagnose an absent qualified method", "import Lib::Facts. Equatable::absent 1 1.", "E2015"),
              ("a same-spelled exported type cannot satisfy class lookup", "Facts::OnlyType::equals 1 1.", "E4014"),
              ("aliased imports do not expose unqualified classes", "Equatable::equals 1 1.", "E4013"),
              ("qualified constraint lookup rejects private classes", "same : @{Facts::Hidden(Int)}: Int. same = 1.", "E4014"),
@@ -89,7 +91,7 @@ aliasClassTests =
          ("qualified class constraints reject overlong qualification", assertRejected "same : @{Facts::Equatable::Extra(Int)}: Int. same = 1." "E4004")
        ]
     ++ [ ( "qualified method lookup diagnoses a missing method",
-           assertFailure "Facts::Equatable::absent 1 1." "unbound variable 'Facts::Equatable::absent'"
+           assertFailure "Facts::Equatable::absent 1 1." "missing class method 'Facts::Equatable::absent'"
          ),
          ( "qualified impl heads retain duplicate implementation rejection",
            assertFailure "data Local = Local. impl Facts::Equatable(Local) { equals = \\(x, y) -> True. }. impl Facts::Equatable(Local) { equals = \\(x, y) -> True. }." "overlapping"

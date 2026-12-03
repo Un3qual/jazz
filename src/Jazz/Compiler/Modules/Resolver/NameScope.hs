@@ -53,10 +53,15 @@ import Jazz.Compiler.Diagnostics
     mkDeclarationDiagnostic,
     mkModuleError,
     mkSyntaxError,
+    mkTypeErrorDiagnostic,
     setDiagnosticPrimarySpan,
     setDiagnosticSubject,
   )
-import Jazz.Compiler.Diagnostics.Cause (DeclarationErrorCause (DuplicateDeclaration, UnboundName), DuplicateKind (..))
+import Jazz.Compiler.Diagnostics.Cause
+  ( DeclarationErrorCause (DuplicateDeclaration, UnboundName),
+    DuplicateKind (..),
+    TypeErrorCause (MissingClassMethod),
+  )
 import Jazz.Compiler.Diagnostics.Declarations
   ( mkMissingBindingForSignatureError,
   )
@@ -82,9 +87,7 @@ import Jazz.Compiler.Identity
     ResolvedReference (BuiltinReference, CapabilityMethodReference, LexicalReference),
     SelectedOccurrence (..),
     selectedName,
-    selectedReference,
   )
-import Jazz.Compiler.Invariant (invariantFailure)
 import Jazz.Compiler.LexicalScope (ReferenceSummary)
 import Jazz.Compiler.Modules.Exports
   ( ExportTable,
@@ -195,7 +198,7 @@ data NameResolution = NameResolution
     ambientEntries :: ExportTable ModuleEntry,
     localNames :: !(Set.Set ModuleExport),
     visibleMethods :: Map CapabilityMethodKey Declaration,
-    visiblePatternConstructors :: Map Text ResolvedReference
+    visiblePatternConstructors :: Map Text ModuleEntry
   }
 
 prepareNameResolution :: ResolutionContext -> NameResolution
@@ -213,10 +216,10 @@ prepareNameResolution inputs = context
             bindingMethods (ambientEntries context)
               <> foldMap bindingMethods (unqualifiedImportViews (resolutionImportScope inputs)),
           visiblePatternConstructors =
-            fmap (selectedReference . importOccurrence) (visibleBindings ConstructorNamespace context)
+            fmap importedBindingEntry (visibleBindings ConstructorNamespace context)
               <> Map.fromList
-                [ (moduleExportName public, declarationReference declaration)
-                | (public, ModuleTerm declaration _) <- Map.toList (exportTargets (ambientEntries context)),
+                [ (moduleExportName public, entry)
+                | (public, entry) <- Map.toList (exportTargets (ambientEntries context)),
                   moduleExportNamespace public == ConstructorNamespace
                 ]
         }
@@ -237,11 +240,6 @@ data NameSelection = TermSelection SelectedOccurrence | NominalSelection Resolve
 entrySelection :: ModuleEntry -> NameSelection
 entrySelection (ModuleTerm declaration _) = TermSelection (SelectedOccurrence declaration Nothing Nothing)
 entrySelection entry = NominalSelection (moduleEntryName entry)
-
-importOccurrence :: ImportedBinding -> SelectedOccurrence
-importOccurrence binding = case entrySelection (importedBindingEntry binding) of
-  TermSelection occurrence -> occurrence
-  _ -> invariantFailure "nominal entry in term import inventory"
 
 selectionName :: NameSelection -> ResolvedName
 selectionName (TermSelection occurrence) = selectedName occurrence
@@ -281,7 +279,7 @@ selectName context bound namespaces source = case namePrefix source of
                     Map.empty
                     CapabilityNamespace
                     (QualifiedName qualifier qualifierAt [])
-                pure (selectMethod context bound Nothing (resolveDeclarationOwner owner capability) member)
+                requiredMethod Nothing (resolveDeclarationOwner owner capability)
             | otherwise -> unknownAlias context qualifierAt qualifierText (identifierText member)
   where
     member = nameMember source
@@ -291,12 +289,16 @@ selectName context bound namespaces source = case namePrefix source of
     namespace = NonEmpty.head namespaces
     fromModule dependency alias [] =
       Just <$> qualifiedBinding context dependency alias memberAt namespace member
-    fromModule dependency alias [(className, classAt)] = do
+    fromModule dependency alias [(className, classAt)] | namespace == ValueNamespace = do
       capability <-
         selectionName
           <$> qualifiedBinding context dependency alias (locate classAt) CapabilityNamespace className
-      pure (selectMethod context bound (Just dependency) capability member)
+      requiredMethod (Just dependency) capability
     fromModule _ alias _ = unknownAlias context memberAt alias (identifierText member)
+    requiredMethod dependency capability =
+      case selectMethod context bound dependency capability member of
+        Just selection -> pure (Just selection)
+        Nothing -> Left $ setDiagnosticPrimarySpan memberAt $ mkTypeErrorDiagnostic (MissingClassMethod (identifierText source))
 
 selectMethod ::
   NameResolution -> BoundNames -> Maybe ImportedModule -> ResolvedName -> Identifier -> Maybe NameSelection
@@ -367,6 +369,9 @@ referenceError at subject = Left . setDiagnosticPrimarySpan at . setDiagnosticSu
 resolveUnqualified ::
   NameResolution -> BoundNames -> NonEmpty NameNamespace -> Identifier -> Either Diagnostic (Maybe NameSelection)
 resolveUnqualified context bound choices identifier
+  | ConstructorNamespace :| [] <- choices,
+    Just entry <- Map.lookup nameText (visiblePatternConstructors context) =
+      pure (Just (entrySelection entry))
   | Just entry <- Map.lookup (Left nameText) bound,
     valueNamespace entry `elem` namespaces =
       pure (Just (TermSelection (localOccurrence entry)))
@@ -421,18 +426,14 @@ ambientName :: NameResolution -> NameNamespace -> Text -> Bool
 ambientName context namespace nameText =
   inventoryHasExport (ModuleExport namespace nameText) (ambientEntries context)
 
--- Project selected declarations directly. The immutable base is shared across
--- matches; lexical constructors override it just as authored pattern lookup does.
--- Aliases do not introduce unqualified pattern syntax.
-patternConstructors :: NameResolution -> BoundNames -> Set.Set ResolvedReference
-patternConstructors context bound =
-  Set.fromList . Map.elems $
-    Map.fromDistinctAscList
-      [ (text, valueReference entry)
-      | (Left text, entry) <- Map.toList bound,
-        valueNamespace entry == ConstructorNamespace
-      ]
-      <> visiblePatternConstructors context
+-- Coverage sees the same constructors as unqualified patterns.
+patternConstructors :: NameResolution -> Set.Set ResolvedReference
+patternConstructors context =
+  Set.fromList
+    [ reference
+    | entry <- Map.elems (visiblePatternConstructors context),
+      Just reference <- [moduleEntryReference entry]
+    ]
 
 referenceBinderSet :: ResolvedReference -> Set.Set BinderId
 referenceBinderSet (LexicalReference binder) = Set.singleton binder
@@ -597,10 +598,13 @@ withLocalDeclarations :: ExportTable ModuleEntry -> NameResolution -> NameResolu
 withLocalDeclarations names context =
   context
     { localNames = ownNames,
-      visiblePatternConstructors =
-        Map.withoutKeys
-          (visiblePatternConstructors context)
-          (namesInNamespace ConstructorNamespace ownNames)
+      visiblePatternConstructors = constructors <> visiblePatternConstructors context
     }
   where
     ownNames = exportInventoryEntries names
+    constructors =
+      Map.fromDistinctAscList
+        [ (name, entry)
+        | name <- Set.toAscList (namesInNamespace ConstructorNamespace ownNames),
+          Just entry <- [Map.lookup (ModuleExport ConstructorNamespace name) (exportTargets names)]
+        ]
