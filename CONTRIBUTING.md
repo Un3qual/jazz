@@ -160,6 +160,10 @@ bash scripts/check-docs.sh
 bash scripts/check-website.sh
 ```
 
+To also compile documented Jazz fragments, run
+`bash scripts/check-public-docs.sh --jazz-bin "$(cabal list-bin jazz)"` after
+building Jazz and installing the website dependencies.
+
 Run commands inside `nix develop` so tool versions match CI. The CI entry points
 are also available locally:
 

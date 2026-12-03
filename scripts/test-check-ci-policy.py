@@ -165,6 +165,7 @@ class CiScriptTests(unittest.TestCase):
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
                 "python3 scripts/test-check-ci-policy.py",
                 "python3 scripts/release/test-verify-artifacts.py",
                 "bash scripts/check-docs.sh",
@@ -204,6 +205,7 @@ class CiScriptTests(unittest.TestCase):
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
                 "python3 scripts/test-check-ci-policy.py",
                 "python3 scripts/release/test-verify-artifacts.py",
                 "bash scripts/check-docs.sh",
@@ -225,6 +227,7 @@ class CiScriptTests(unittest.TestCase):
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
             ],
         )
 
@@ -254,6 +257,7 @@ class CiScriptTests(unittest.TestCase):
             f"{REPOSITORY_ROOT} --jazz-bin {self.jazz_bin}",
             commands,
         )
+        self.assertFalse(any(cmd.startswith("python3 ") and "check-public-docs.py" in cmd for cmd in commands))
 
     def test_repository_phase_runs_only_repository_commands(self) -> None:
         result = self.run_main(JAZZ_MAIN_PHASE="repository")
@@ -331,8 +335,8 @@ class CiScriptTests(unittest.TestCase):
 
     def test_worker_limits_in_each_executable_tier(self) -> None:
         tiers = (
-            ("scripts/ci/main-functional.sh", 2, ["scripts/check-examples.sh"]),
-            ("scripts/ci/fast-compiler.sh", 2, ["scripts/check-examples.sh"]),
+            ("scripts/ci/main-functional.sh", 2, ["scripts/check-examples.sh", "scripts/check-public-docs.sh"]),
+            ("scripts/ci/fast-compiler.sh", 2, ["scripts/check-examples.sh", "scripts/check-public-docs.sh"]),
             ("scripts/ci/haskell-quality.sh", 3, []),
             ("scripts/check-examples.sh", 1, []),
             ("scripts/ci/determinism.sh", 1, []),
@@ -411,7 +415,7 @@ class CiScriptTests(unittest.TestCase):
         self.assertIn("git diff --check base...HEAD", commands)
         self.assertLess(
             commands.index("pnpm --dir website install --frozen-lockfile"),
-            next(i for i, cmd in enumerate(commands) if "check-examples.sh" in cmd),
+            commands.index(f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}"),
         )
         result = self.run_main(JAZZ_DIFF_BASE="base")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -426,6 +430,7 @@ class CiScriptTests(unittest.TestCase):
                     "actionlint",
                     "cabal",
                     "scripts/check-examples.sh",
+                    "scripts/check-public-docs.sh",
                     "python3",
                     "scripts/check-docs.sh",
                     "nix",
@@ -433,7 +438,10 @@ class CiScriptTests(unittest.TestCase):
             ),
             (
                 "fast-compiler.sh",
-                ["actionlint", "hlint", "cabal", "python3", "pnpm", "scripts/check-examples.sh"],
+                [
+                    "actionlint", "hlint", "cabal", "python3", "pnpm",
+                    "scripts/check-examples.sh", "scripts/check-public-docs.sh",
+                ],
             ),
             ("extended.sh", ["cabal", "python3", "cmp", "scripts/ci/determinism.sh"]),
             (

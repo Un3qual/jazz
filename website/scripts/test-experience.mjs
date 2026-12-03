@@ -594,6 +594,7 @@ test('Jazz TextMate highlighter exposes the editor grammar scopes', async () => 
 test('Jazz TextMate scopes operators, pattern lambdas and grouped exports', async () => {
   const {tokenizeJazz} = await import('./jazz-highlighter.mjs');
   for (const [source, text, scope] of [
+    ['case 1 of { | _ -> 2. }.', 'of', 'keyword.control.jazz'],
     ['1 ! 2.', '!', 'keyword.operator.jazz'],
     ['choose = \\{ | (Some x) -> x. | (None) -> 0. }.', '\\', 'keyword.operator.lambda.jazz'],
     ['module Example (type Choice(Empty, Chosen)) { }', 'Choice', 'entity.name.type.jazz'],

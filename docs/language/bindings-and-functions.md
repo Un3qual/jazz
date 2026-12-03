@@ -86,9 +86,8 @@ even 4.
 Inference discovers dependency components from resolved references. Mutually
 recursive values without signatures are checked against shared monotypes and
 generalized together. An explicit universal signature permits polymorphic
-recursive uses; the body must satisfy that complete promise. Independent components
-use source order to break ties. This inference order does not reorder runtime
-statements.
+recursive uses; the body must satisfy that complete promise. Inference checks
+dependencies before their users. Runtime statements execute in source order.
 
 Conditional or computed functions use the same visibility rule:
 

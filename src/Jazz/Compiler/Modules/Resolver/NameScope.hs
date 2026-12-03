@@ -1,6 +1,5 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
-{-# LANGUAGE OverloadedStrings #-}
 
 -- | Visible-name lookup, lexical declaration preparation, and resolved identities.
 module Jazz.Compiler.Modules.Resolver.NameScope
@@ -20,6 +19,7 @@ module Jazz.Compiler.Modules.Resolver.NameScope
     prepareNameResolution,
     referenceBinderSet,
     SelectedOccurrence (..),
+    resolveConstructorPattern,
     resolveOccurrence,
     resolveName,
     freshWorkSite,
@@ -97,7 +97,6 @@ import Jazz.Compiler.Modules.Exports
     exportTargets,
     insertExportTarget,
     inventoryHasExport,
-    namesInNamespace,
     withClassMethods,
     withTypeConstructors,
   )
@@ -217,11 +216,7 @@ prepareNameResolution inputs = context
               <> foldMap bindingMethods (unqualifiedImportViews (resolutionImportScope inputs)),
           visiblePatternConstructors =
             fmap importedBindingEntry (visibleBindings ConstructorNamespace context)
-              <> Map.fromList
-                [ (moduleExportName public, entry)
-                | (public, entry) <- Map.toList (exportTargets (ambientEntries context)),
-                  moduleExportNamespace public == ConstructorNamespace
-                ]
+              <> constructorTargets (ambientEntries context)
         }
 
 visibleBindings :: NameNamespace -> NameResolution -> Map Text ImportedBinding
@@ -259,6 +254,15 @@ resolveOccurrence context bound namespaces source = do
     _ -> Left $ setDiagnosticPrimarySpan at $ mkDeclarationDiagnostic (UnboundName (identifierText source))
   where
     at = maybe id qualifySourceSpan (nameResolutionPath context) (nameLocation source)
+
+resolveConstructorPattern :: NameResolution -> SurfaceName -> Either Diagnostic Declaration
+resolveConstructorPattern context source
+  | null (namePrefix source),
+    Just (ModuleTerm declaration _) <-
+      Map.lookup (identifierText (nameMember source)) (visiblePatternConstructors context) =
+      pure declaration
+  | otherwise =
+      selectedDeclaration <$> resolveOccurrence context Map.empty (ConstructorNamespace :| []) source
 
 selectName ::
   NameResolution -> BoundNames -> NonEmpty NameNamespace -> SurfaceName -> Either Diagnostic (Maybe NameSelection)
@@ -369,9 +373,6 @@ referenceError at subject = Left . setDiagnosticPrimarySpan at . setDiagnosticSu
 resolveUnqualified ::
   NameResolution -> BoundNames -> NonEmpty NameNamespace -> Identifier -> Either Diagnostic (Maybe NameSelection)
 resolveUnqualified context bound choices identifier
-  | ConstructorNamespace :| [] <- choices,
-    Just entry <- Map.lookup nameText (visiblePatternConstructors context) =
-      pure (Just (entrySelection entry))
   | Just entry <- Map.lookup (Left nameText) bound,
     valueNamespace entry `elem` namespaces =
       pure (Just (TermSelection (localOccurrence entry)))
@@ -596,15 +597,20 @@ prepareDeclarations topLevel context outer scope statements = do
 -- Reserve local constructor spellings once, before any body or pattern lookup.
 withLocalDeclarations :: ExportTable ModuleEntry -> NameResolution -> NameResolution
 withLocalDeclarations names context =
-  context
-    { localNames = ownNames,
-      visiblePatternConstructors = constructors <> visiblePatternConstructors context
-    }
+  -- Detach the constructor slice before storing it in the lazy lookup context.
+  constructors `seq`
+    context
+      { localNames = exportInventoryEntries names,
+        visiblePatternConstructors = constructors <> visiblePatternConstructors context
+      }
   where
-    ownNames = exportInventoryEntries names
-    constructors =
-      Map.fromDistinctAscList
-        [ (name, entry)
-        | name <- Set.toAscList (namesInNamespace ConstructorNamespace ownNames),
-          Just entry <- [Map.lookup (ModuleExport ConstructorNamespace name) (exportTargets names)]
-        ]
+    constructors = constructorTargets names
+
+-- ModuleExport orders by namespace first, so the constructor targets form one
+-- contiguous range. The slice never traverses ordinary value declarations.
+constructorTargets :: ExportTable ModuleEntry -> Map Text ModuleEntry
+constructorTargets =
+  Map.mapKeysMonotonic moduleExportName
+    . Map.takeWhileAntitone ((<= ConstructorNamespace) . moduleExportNamespace)
+    . Map.dropWhileAntitone ((< ConstructorNamespace) . moduleExportNamespace)
+    . exportTargets

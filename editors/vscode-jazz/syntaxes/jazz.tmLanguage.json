@@ -97,7 +97,7 @@
         },
         {
           "name": "keyword.control.jazz",
-          "match": "(?<![\\p{Alphabetic}\\p{Number}_'!])(?:if|then|else|case)(?![\\p{Alphabetic}\\p{Number}_'!])"
+          "match": "(?<![\\p{Alphabetic}\\p{Number}_'!])(?:if|then|else|case|of)(?![\\p{Alphabetic}\\p{Number}_'!])"
         },
         {
           "name": "keyword.declaration.jazz",

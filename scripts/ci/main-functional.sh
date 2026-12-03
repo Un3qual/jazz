@@ -51,6 +51,7 @@ run_compiler_phase() {
   local jazz_bin
   jazz_bin="$(cabal list-bin jazz)"
   bash scripts/check-examples.sh --jazz-bin "$jazz_bin"
+  bash scripts/check-public-docs.sh --jazz-bin "$jazz_bin"
 }
 
 run_repository_preflight() {

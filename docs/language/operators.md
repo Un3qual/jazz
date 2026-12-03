@@ -103,8 +103,8 @@ The defining module owns fixity. Facades preserve it, and imported operators
 cannot be rebound, re-signed, or given a local declaration. Different original
 operators with the same unqualified spelling conflict even if their fixities
 match. Alias imports let those operators coexist with separate fixities, or
-with a same-spelled local operator. An import must precede the operator's use;
-it may appear between other top-level declarations. Sections capture their
+with a same-spelled local operator. Imports form the initial section of the
+module body, before local declarations or expressions. Sections capture their
 operand once when constructed.
 
 Custom operators remain private when the export list is omitted. Built-in

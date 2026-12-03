@@ -49,6 +49,7 @@ only `docs/` and does not publish this directory.
 | [0027](accepted/0027-consistent-numeric-values-and-ambient-scope.md) | Consistent numeric values and ambient scope |
 | [0028](accepted/0028-explicit-pattern-lambda-delimiters.md)          | Explicit pattern-lambda delimiters          |
 | [0029](accepted/0029-compiler-complexity-behavior-clarifications.md) | Compiler complexity behavior clarifications |
+| [0030](accepted/0030-scope-wide-bindings-and-initialization.md)      | Scope-wide bindings and initialization      |
 
 ## Proposed decisions
 

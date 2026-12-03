@@ -248,8 +248,8 @@ resolvePattern context bound scope reserved seen source = do
       pure (PVariable selected target, names)
     PLiteral _ literal -> pure (PLiteral node literal, seen)
     PConstructor _ name patterns -> do
-      selected <- checkResolution (resolveOccurrence context bound (ConstructorNamespace :| []) name)
-      children (PConstructor node (selectedDeclaration selected)) patterns
+      selected <- checkResolution (resolveConstructorPattern context name)
+      children (PConstructor node selected) patterns
     PList _ patterns -> children (PList node) patterns
     PConsList _ headPattern tailPattern -> do
       (headValue, names) <- resolvePattern context bound scope reserved seen headPattern

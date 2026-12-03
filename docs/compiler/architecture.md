@@ -66,8 +66,8 @@ and constraints; concrete evidence remains attached to checked expressions.
 Module headers are checked once before bodies. Expression checking propagates
 expected types and returns explicit success or rejection with owned requirements.
 Component boundaries default integer literals, form schemes and solve evidence.
-Independent components continue after errors; rejected prerequisites block their
-dependent uses without fabricated types or syntax.
+A rejected module produces its first principal error. Independent modules can
+still be checked, and a rejected dependency blocks its consumers.
 
 Finalization receives one immutable type solution and selected evidence. It
 substitutes types and publishes selected dictionary slots and superclass plans.
@@ -77,11 +77,10 @@ trees and interfaces are published. Structured diagnostics accompany that result
 
 ## Diagnose
 
-Analysis retains grouped errors and warnings. The coordinator applies warning
-policy and produces the final diagnostic stream in compiler phase order. Warning
-configuration controls which warning categories are enabled and which are
-promoted to errors. Rendering into terminal text happens only at the reporting
-boundary, so diagnostic identity and ordering do not depend on presentation.
+Successful module checking completes binding warnings and applies warning
+promotion. A promoted warning rejects the module and preserves the complete
+warning group. The coordinator collects results in compiler phase order.
+Rendering into terminal text happens at the reporting boundary.
 
 Any error-severity compile diagnostic prevents evaluation.
 

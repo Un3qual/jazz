@@ -23,8 +23,8 @@ discovery, dependency interfaces, and explicit runtime exports.
    check signatures and patterns, and solve capability requirements. Successful
    analysis alone certifies a complete checked tree and interface. Resolved scope
    context and source-only type syntax expire at this boundary.
-5. **Diagnose:** retain grouped analysis, type and coverage diagnostics;
-   the coordinator applies warning promotion and final ordering.
+5. **Diagnose:** return the first principal error on rejection. For checked
+   modules, finish binding warnings and apply warning promotion before publication.
 6. **Prepare execution:** after error-free compilation, translate checked core
    into immutable executable code, checked dictionary operations and linked definitions.
    Preparation computes reusable dependency summaries with the code. Clients can

@@ -16,9 +16,10 @@ deduplicated and visited in ascending structural path order, independent of sour
 order. Path segments compare directly, so `A::B` precedes `A1`.
 Completed modules are reused. A module already on the active stack produces
 `E4003` with the minimal cycle, the closing import as its primary location,
-and earlier cycle edges as labeled context. Source parse failure is `E4004`; multiple module
-or missing module declarations and declaration/path mismatch are `E4005` and `E4006`. The final
-graph is dependency-first.
+and earlier cycle edges as labeled context. Source parse failures, including
+multiple module wrappers in one file, use `E4004`. A missing module declaration
+uses `E4005`, and a declaration/path mismatch uses `E4006`. The final graph is
+dependency-first.
 
 The loader parses each module once, including its body, then loads dependencies
 from the parsed imports. Elaboration associates operator chains using

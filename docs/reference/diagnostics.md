@@ -81,8 +81,8 @@ Diagnostics show authored operator spellings.
 Competing local bindings, constructors and exposed methods are resolution errors
 (`E1007`). Duplicate class and datatype names use `E1004` and `E2014`. Duplicate
 signatures, parameters and method bodies are elaboration errors (`E1011`).
-Elaboration also checks declaration placement,
-operator validity and source order, pattern-lambda arity, and fractional patterns.
+Elaboration also checks declaration placement, operator validity and source
+order, and pattern-lambda arity. Fractional patterns are syntax errors (`E0001`).
 A signature without a local binding uses `E1002`; signatures need not be adjacent
 to their definitions. The old adjacency diagnostic `E1003` is retired.
 Certain unconditional initialization cycles use `E2021`; demanded cycles that
@@ -93,11 +93,12 @@ normalization (`E2009`), including exact duplicate concrete implementations.
 An undetermined capability target uses the ordinary ambiguous-constraint diagnostic
 (`E2009`), including qualified methods and stored method values. Qualifying a
 method selects its class; a type annotation or explicit type application can
-determine the target. Missing implementation method bodies still use `E2015`.
+determine the target. Missing qualified class methods and missing implementation
+method bodies use `E2015`.
 The old analyzer codes `E1005` and `E1006` are retired and are not reassigned.
 Each reference retains its occurrence range. A module stops at its first principal
 error. Known unbound-name and initialization errors precede inference; headers
-precede bodies, and inference follows dependency order with source-order ties.
+precede bodies, and inference checks dependencies before their users.
 The first error need not have the earliest source location. Standalone entry
 resolution supplies Prelude warning-use roots before Prelude checking, so a known
 entry name or initialization error can precede a Prelude type error. A rejected
