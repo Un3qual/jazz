@@ -12,31 +12,33 @@ import qualified Data.Text as Text
 import Jazz.Compiler.BundledPrelude
   ( bundledPreludeSource,
   )
-import Jazz.Compiler.Diagnostics (SourceSpan (SourceRange), diagnosticPrimarySpan)
+import Jazz.Compiler.Diagnostics (diagnosticPrimarySpan)
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
 import Jazz.Compiler.Driver
   ( CompileResult,
+    CompilerOptions (..),
+    PreludeSource (..),
     compileErrors,
     compileSource,
-    compileSourceWithPrelude,
+    defaultCompilerOptions,
   )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
   ( assertCompileError,
     assertCompileErrorWithBundledPrelude,
     assertCompiles,
     assertCompilesWithBundledPrelude,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.SourceSpan (qualifySourceSpan, rangeSpan)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     assertSingleDiagnosticContains,
     failTest,
+    noPreludeOptions,
   )
 import System.Timeout
   ( timeout,
@@ -89,11 +91,11 @@ operatorTests =
     ("source pipeline accepts bare operator value", testSourcePipelineAcceptsBareOperatorValue),
     ("source pipeline accepts bare operator value application", testSourcePipelineAcceptsBareOperatorValueApplication),
     ("source pipeline accepts explicit partial application of bare operator value", testSourcePipelineAcceptsExplicitPartialOperatorApplication),
-    ("source pipeline keeps builtin pipe off declared operator binding path", testSourcePipelineKeepsBuiltinPipeOffDeclaredOperatorBindingPath),
+    ("source pipeline rejects an unbound builtin pipe operator", testSourcePipelineRejectsUnboundPipeOperator),
     ("source pipeline accepts declared user operator infix binding", testSourcePipelineAcceptsDeclaredUserOperatorInfixBinding),
     ("source pipeline accepts declared user operator signature", testSourcePipelineAcceptsDeclaredUserOperatorSignature),
     ("source pipeline rejects declared user operator signature mismatch", testSourcePipelineRejectsDeclaredUserOperatorSignatureMismatch),
-    ("source pipeline rejects non-adjacent declared user operator signature", testSourcePipelineRejectsNonAdjacentDeclaredUserOperatorSignature),
+    ("source pipeline checks non-adjacent declared user operator signature", testSourcePipelineChecksNonAdjacentDeclaredUserOperatorSignature),
     ("source pipeline accepts declared user operator value application", testSourcePipelineAcceptsDeclaredUserOperatorValueApplication),
     ("source pipeline rejects declared user operator without binding", testSourcePipelineRejectsDeclaredUserOperatorWithoutBinding),
     ("source pipeline rejects non-callable declared user operator binding", testSourcePipelineRejectsNonCallableDeclaredUserOperatorBinding)
@@ -101,13 +103,16 @@ operatorTests =
 
 assertCallableEqualityRejected :: String -> Text.Text -> IO ()
 assertCallableEqualityRejected failureLabel source = do
-  result <- compileSource defaultWarningSettings source
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions source
   assertCallableEqualityDiagnostic failureLabel result
 
 assertCallableEqualityRejectedWithBundledPrelude :: String -> Text.Text -> IO ()
 assertCallableEqualityRejectedWithBundledPrelude failureLabel source = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just bundledPreludeSource) source
-  assertSingleDiagnosticContains (Text.pack failureLabel) "E2015" (compileErrors result)
+  result <- compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource}) source
+  assertEqual
+    (Text.pack failureLabel <> " reports unsolved ordinary class requirements")
+    True
+    (not (null (compileErrors result)) && all (Text.isInfixOf "E2009" . renderDiagnostic) (compileErrors result))
 
 assertCallableEqualityDiagnostic :: String -> CompileResult -> IO ()
 assertCallableEqualityDiagnostic failureLabel result = do
@@ -122,12 +127,12 @@ assertCallableEqualityDiagnostic failureLabel result = do
 
 testAcceptsIntEquality :: IO ()
 testAcceptsIntEquality = do
-  result <- compileSource defaultWarningSettings "1 == 1."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "1 == 1."
   assertEqual "compile errors" [] (compileErrors result)
 
 testAcceptsBoolEquality :: IO ()
 testAcceptsBoolEquality = do
-  result <- compileSource defaultWarningSettings "True == False."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "True == False."
   assertEqual "compile errors" [] (compileErrors result)
 
 testSourcePipelineAcceptsCharTextEquality :: IO ()
@@ -137,7 +142,7 @@ testSourcePipelineAcceptsCharTextEquality = do
 
 testSourcePipelineRejectsCharTextMismatch :: IO ()
 testSourcePipelineRejectsCharTextMismatch = do
-  result <- compileSource defaultWarningSettings "bad = 'a' == \"a\"."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "bad = 'a' == \"a\"."
   assertSingleDiagnosticContains "Char/Text mismatch" "E2006" (compileErrors result)
 
 testSourcePipelineAcceptsCharTextEqualityValuesAndSections :: IO ()
@@ -147,14 +152,14 @@ testSourcePipelineAcceptsCharTextEqualityValuesAndSections =
 
 testSourcePipelineTypesCharTextPatterns :: IO ()
 testSourcePipelineTypesCharTextPatterns = do
-  assertCompiles "x = case 'a' { | 'a' -> True | _ -> False }."
-  assertCompiles "x = case \"Jazz\" { | \"Jazz\" -> True | _ -> False }."
-  result <- compileSource defaultWarningSettings "x = case 'a' { | \"a\" -> True | _ -> False }."
+  assertCompiles "x = case 'a' of { | 'a' -> True. | _ -> False. }."
+  assertCompiles "x = case \"Jazz\" of { | \"Jazz\" -> True. | _ -> False. }."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case 'a' of { | \"a\" -> True. | _ -> False. }."
   assertSingleDiagnosticContains "Char/Text pattern mismatch" "E2011" (compileErrors result)
 
 testRejectsEqualityTypeMismatch :: IO ()
 testRejectsEqualityTypeMismatch = do
-  result <- compileSource defaultWarningSettings "1 == True."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "1 == True."
   assertSingleDiagnosticContains
     "strict equality type error"
     "E2006"
@@ -162,7 +167,7 @@ testRejectsEqualityTypeMismatch = do
 
 testRejectsInequalityTypeMismatch :: IO ()
 testRejectsInequalityTypeMismatch = do
-  result <- compileSource defaultWarningSettings "True != 1."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "True != 1."
   assertSingleDiagnosticContains
     "strict inequality type error"
     "E2006"
@@ -170,7 +175,7 @@ testRejectsInequalityTypeMismatch = do
 
 testRejectsComparisonTypeMismatch :: IO ()
 testRejectsComparisonTypeMismatch = do
-  result <- compileSource defaultWarningSettings "True < False."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "True < False."
   assertSingleDiagnosticContains
     "comparison type error"
     "E2009"
@@ -209,7 +214,7 @@ testSourcePipelineAcceptsStructuralAdtEquality = do
   assertCompiles
     """
     data Maybe = Nothing | Just Int.
-    impl Equatable(Maybe) { equals = __kernel_equals. }.
+    impl Equatable(Maybe) { equals = \\(left, right) -> case (left, right) of { | (Nothing, Nothing) -> True. | (Just x, Just y) -> x == y. | _ -> False. }. }.
     left = Just 1.
     right = Just 1.
     same = left == right.
@@ -234,10 +239,11 @@ testSourcePipelineAcceptsSelfReferentialStructuralAdtEquality = do
     timeout
       2000000
       ( compileSource
-          defaultWarningSettings
+          SourceIdentity.standaloneSourceFile
+          defaultCompilerOptions
           """
           data IntList = Nil | Cons Int IntList.
-          impl Equatable(IntList) { equals = __kernel_equals. }.
+          impl Equatable(IntList) { equals = \\(left, right) -> case (left, right) of { | (Nil, Nil) -> True. | (Cons x xs, Cons y ys) -> if x == y then equals xs ys else False. | _ -> False. }. }.
           left = Cons 1 Nil.
           right = Cons 1 Nil.
           same = left == right.
@@ -261,9 +267,10 @@ testSourcePipelineRejectsStructuralFunctionEquality :: IO ()
 testSourcePipelineRejectsStructuralFunctionEquality = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
-      f :: Int -> Int.
+      f : Int -> Int.
       f = \\(x) -> x.
       x = [f] == [f].
       """
@@ -273,17 +280,18 @@ testSourcePipelineRejectsStructuralFunctionEquality = do
     (compileErrors result)
   assertSingleDiagnosticContains
     "function-valued structural equality summary"
-    "Equatable(Int -> Int)"
+    "Equatable(Int64 -> Int64)"
     (compileErrors result)
 
 testSourcePipelineRejectsStructuralAdtFunctionEquality :: IO ()
 testSourcePipelineRejectsStructuralAdtFunctionEquality = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
       data Box a = Box a.
-      f :: Int -> Int.
+      f : Int -> Int.
       f = \\(x) -> x.
       left = Box f.
       right = Box f.
@@ -295,14 +303,15 @@ testSourcePipelineRejectsStructuralAdtFunctionEquality = do
     (compileErrors result)
   assertSingleDiagnosticContains
     "function-valued ADT equality summary"
-    "Equatable(Box(Int -> Int))"
+    "Equatable(Box(Int64 -> Int64))"
     (compileErrors result)
 
 testSourcePipelineRejectsDuplicateAdtDeclarationBeforeStructuralEquality :: IO ()
 testSourcePipelineRejectsDuplicateAdtDeclarationBeforeStructuralEquality = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
       data Box a = Box a.
       data Box a = Empty.
@@ -320,9 +329,9 @@ testSourcePipelineRejectsStructuralAdtPartialConstructorEquality =
   assertCompileError
     """
     data Box a = Box a.
-    constructor :: Int -> Box(Int).
-    constructor = Box.
-    x = constructor == constructor.
+    partial : Int -> Box(Int).
+    partial = Box.
+    x = partial == partial.
     """
     "partial constructor equality"
     "E2009"
@@ -359,10 +368,10 @@ testSourcePipelineRejectsBareOperatorCallableEquality :: IO ()
 testSourcePipelineRejectsBareOperatorCallableEquality = do
   assertCallableEqualityRejected
     "bare arithmetic operator equality"
-    "plus :: Int -> Int -> Int. plus = (+). same = plus == plus."
+    "plus : Int -> Int -> Int. plus = (+). same = plus == plus."
   assertCallableEqualityRejected
     "bare equality operator inequality"
-    "eq :: Int -> Int -> Bool. eq = (==). different = eq != eq."
+    "eq : Int -> Int -> Bool. eq = (==). different = eq != eq."
 
 testSourcePipelineRejectsBundledCallableEquality :: IO ()
 testSourcePipelineRejectsBundledCallableEquality = do
@@ -391,7 +400,7 @@ testSourcePipelineAcceptsDeferredDirectEquality :: IO ()
 testSourcePipelineAcceptsDeferredDirectEquality =
   assertCompilesWithBundledPrelude
     """
-    candidate :: Int.
+    candidate : Int.
     candidate = hd [].
     same = candidate == candidate.
     sum = candidate + 1.
@@ -410,15 +419,15 @@ testUnsupportedOperatorValueSpans :: IO ()
 testUnsupportedOperatorValueSpans =
   mapM_
     check
-    [ ("\n  (1, (|)).", SourceRange 2 7 2 10),
-      ("\n  invalid = (|).", SourceRange 2 13 2 16)
+    [ ("\n  (1, (|)).", (qualifySourceSpan "<standalone>" (rangeSpan 2 8 2 9))),
+      ("\n  invalid = (|).", (qualifySourceSpan "<standalone>" (rangeSpan 2 14 2 15)))
     ]
   where
     check (source, expectedSpan) = do
-      result <- compileSourceWithPrelude defaultWarningSettings Nothing source
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
       case compileErrors result of
         [diagnostic] -> do
-          assertContains "unsupported operator code" "E2003" (renderDiagnostic diagnostic)
+          assertContains "unsupported operator code" "E1001" (renderDiagnostic diagnostic)
           assertEqual "unsupported operator span" (Just expectedSpan) (diagnosticPrimarySpan diagnostic)
         _ -> failTest "expected exactly one unsupported operator value diagnostic"
 
@@ -430,17 +439,14 @@ testSourcePipelineAcceptsExplicitPartialOperatorApplication :: IO ()
 testSourcePipelineAcceptsExplicitPartialOperatorApplication =
   assertCompiles "x = ((+) 1) 2."
 
-testSourcePipelineKeepsBuiltinPipeOffDeclaredOperatorBindingPath :: IO ()
-testSourcePipelineKeepsBuiltinPipeOffDeclaredOperatorBindingPath = do
-  result <- compileSource defaultWarningSettings "x = True | False."
+testSourcePipelineRejectsUnboundPipeOperator :: IO ()
+testSourcePipelineRejectsUnboundPipeOperator = do
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = True | False."
   case compileErrors result of
     [err] -> do
       let rendered = renderDiagnostic err
-      assertContains "builtin pipe diagnostic code" "E2003" rendered
-      assertContains "builtin pipe diagnostic text" "builtin operator '|' has no value type rule" rendered
-      if "E2010" `Text.isInfixOf` rendered || "has no executable binding" `Text.isInfixOf` rendered
-        then failTest "builtin pipe incorrectly used declared-operator missing-binding path"
-        else pure ()
+      assertContains "builtin pipe diagnostic code" "E1001" rendered
+      assertContains "builtin pipe diagnostic text" "unbound variable '|'" rendered
     _ -> failTest "expected exactly one builtin pipe type diagnostic"
 
 testSourcePipelineAcceptsDeclaredUserOperatorInfixBinding :: IO ()
@@ -457,7 +463,7 @@ testSourcePipelineAcceptsDeclaredUserOperatorSignature =
   assertCompiles
     """
     operator %% tier 2.
-    (%%) :: Int -> Int -> Int.
+    (%%) : Int -> Int -> Int.
     (%%) = \\(left, right) -> left + right.
     x = 1 %% 2.
     """
@@ -467,25 +473,25 @@ testSourcePipelineRejectsDeclaredUserOperatorSignatureMismatch =
   assertCompileError
     """
     operator %% tier 2.
-    (%%) :: Int -> Int -> Bool.
+    (%%) : Int -> Int -> Bool.
     (%%) = \\(left, right) -> left + right.
     x = 1 %% 2.
     """
     "declared user operator signature mismatch"
     "E2005"
 
-testSourcePipelineRejectsNonAdjacentDeclaredUserOperatorSignature :: IO ()
-testSourcePipelineRejectsNonAdjacentDeclaredUserOperatorSignature =
+testSourcePipelineChecksNonAdjacentDeclaredUserOperatorSignature :: IO ()
+testSourcePipelineChecksNonAdjacentDeclaredUserOperatorSignature =
   assertCompileError
     """
     operator %% tier 2.
-    (%%) :: Int -> Int -> Int.
+    (%%) : Int -> Int -> Int.
     gap = 0.
     (%%) = \\(left, right) -> toFloat64 1.
     x = 1 %% 2.
     """
-    "declared user operator signature adjacency"
-    "must annotate the next binding with the same name"
+    "non-adjacent declared user operator signature mismatch"
+    "E2005"
 
 testSourcePipelineAcceptsDeclaredUserOperatorValueApplication :: IO ()
 testSourcePipelineAcceptsDeclaredUserOperatorValueApplication =
@@ -500,25 +506,27 @@ testSourcePipelineRejectsDeclaredUserOperatorWithoutBinding :: IO ()
 testSourcePipelineRejectsDeclaredUserOperatorWithoutBinding = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
       operator %% tier 2.
       x = 1 %% 2.
       """
   assertSingleDiagnosticContains
     "declared user operator missing binding code"
-    "E2010"
+    "E1001"
     (compileErrors result)
   assertSingleDiagnosticContains
     "declared user operator missing binding text"
-    "operator '%%' has no executable binding"
+    "unbound variable '%%'"
     (compileErrors result)
 
 testSourcePipelineRejectsNonCallableDeclaredUserOperatorBinding :: IO ()
 testSourcePipelineRejectsNonCallableDeclaredUserOperatorBinding = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
       operator %% tier 2.
       (%%) = 1.

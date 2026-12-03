@@ -1,0 +1,4 @@
+data Wrapped f a = Wrapped f(a).
+keep : Wrapped(List, Int) -> Wrapped(List, Int).
+keep = \(x) -> x.
+keep (Wrapped [1, 2]).

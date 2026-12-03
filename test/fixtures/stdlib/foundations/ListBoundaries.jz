@@ -2,9 +2,9 @@ module Stdlib::Foundations::ListBoundaries {
   import List as List.
   import Maybe as Maybe.
   import Maybe (Nothing, Just).
-  emptyInts :: [Int].
+  emptyInts : [Int].
   emptyInts = [].
-  emptyPairs :: [(Int, Text)].
+  emptyPairs : [(Int, Text)].
   emptyPairs = [].
   values = [1, 2, 3].
   (List::prepend 0 values, List::reverse values, List::length values,

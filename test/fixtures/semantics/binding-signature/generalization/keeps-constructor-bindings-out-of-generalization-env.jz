@@ -1,0 +1,4 @@
+data Box a = Box a.
+identity = \(candidate) -> candidate.
+intBox = Box (identity 1).
+boolBox = Box (identity True).

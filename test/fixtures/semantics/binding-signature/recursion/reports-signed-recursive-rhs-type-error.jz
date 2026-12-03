@@ -1,0 +1,2 @@
+loop : Bool -> Bool.
+loop = \(x) -> if True then x + 1 else loop x.

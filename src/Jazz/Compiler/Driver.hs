@@ -4,19 +4,16 @@
 -- | Compiler driver that coordinates parsing, prelude artifacts, module
 -- resolution, analysis/type checking, warning promotion, and runtime execution.
 module Jazz.Compiler.Driver
-  ( CompileResult (..),
+  ( CompilerOptions (..),
+    defaultCompilerOptions,
+    CompileResult (..),
     compileErrors,
     compileWarnings,
-    ResolvedPrelude (..),
-    compileExpr,
+    PreludeSource (..),
     compileSource,
-    compileSourceWithPrelude,
-    compileSourceWithResolvedPrelude,
     compileModuleGraph,
-    compileModuleGraphWithPrelude,
-    compileModuleGraphWithResolvedPrelude,
-    buildAnalyzedProgram,
-    buildAnalyzedSourceProgram,
+    buildModuleProgram,
+    buildSourceProgram,
     RunExecution (..),
     RunResult,
     runDiagnostics,
@@ -29,30 +26,13 @@ module Jazz.Compiler.Driver
     runRuntimeErrors,
     runWarnings,
     runSource,
-    runSourceObserved,
-    runSourceWithPrelude,
-    runSourceWithPreludeAndHost,
-    runSourceWithResolvedPreludeAndHostObserved,
     runModuleGraph,
-    runModuleGraphObserved,
-    runModuleGraphWithPrelude,
-    runModuleGraphWithPreludeAndHost,
-    runModuleGraphWithResolvedPrelude,
-    runModuleGraphWithResolvedPreludeAndHostObserved,
   )
 where
 
-import Control.Exception (evaluate)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
 import Data.Text (Text)
-import qualified Data.Text as Text
-import Jazz.Compiler.AST
-  ( CorePhase (..),
-    Expr (..),
-  )
 import Jazz.Compiler.BundledPrelude
-  ( loadBundledPreludeSource,
+  ( bundledPreludeSource,
   )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
@@ -60,38 +40,30 @@ import Jazz.Compiler.Diagnostics
     isRuntimeDiagnostic,
     isWarningDiagnostic,
   )
-import Jazz.Compiler.Force
-  ( forceAnalyzedProgramResult,
+import Jazz.Compiler.Diagnostics.Warnings
+  ( WarningSettings,
+    defaultWarningSettings,
   )
-import Jazz.Compiler.ModuleCompiler
-  ( analyzeProgram,
+import Jazz.Compiler.Modules.Compiler
+  ( BuildResult (..),
+    buildDiagnostics,
+    buildModuleProgram,
+    buildSourceProgram,
+    diagnoseModuleProgram,
+    diagnoseSourceProgram,
   )
-import Jazz.Compiler.ModuleGraph (CoreProgram)
-import Jazz.Compiler.ModuleInterface (emptyCompileInputs)
-import Jazz.Compiler.ModuleResolver
-  ( ModuleResolutionConfig,
-    resolvePreludeArtifact,
-    resolveProgramWithAmbientExports,
-    resolveStandaloneProgram,
+import Jazz.Compiler.Modules.Identity (ModulePath, SourceFile)
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig)
+import Jazz.Compiler.Modules.Runtime
+  ( interpretCompiledProgram,
   )
-import Jazz.Compiler.ModuleRuntime
-  ( RuntimeProgram (runtimeProgramOutput),
-    evaluateAnalyzedProgramWithHostObserved,
-  )
-import Jazz.Compiler.Prelude
-  ( PreparedPrelude (..),
-    ResolvedPrelude (..),
-    preparePrelude,
-    resolvedExplicitPrelude,
-  )
-import Jazz.Compiler.Profiling
-  ( CompilerStage (..),
-    withCompilerStage,
-    withCompilerStageResult,
-  )
+import Jazz.Compiler.Prelude (PreludeSource (..))
 import Jazz.Compiler.Runtime
   ( RuntimeValue,
     renderRuntimeValue,
+  )
+import Jazz.Compiler.Runtime.Host
+  ( RuntimeHost,
   )
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationReport,
@@ -99,16 +71,7 @@ import Jazz.Compiler.Runtime.Observation
     RuntimeObservationResult (..),
     RuntimeOutcome (..),
   )
-import Jazz.Compiler.RuntimeHost
-  ( RuntimeHost,
-    disabledRuntimeHost,
-  )
-import Jazz.Compiler.SourceProgram
-  ( parseAndLowerStandaloneSource,
-  )
-import Jazz.Compiler.WarningConfig
-  ( WarningSettings,
-  )
+import Jazz.Compiler.SourceRead (SourceRead (..))
 
 -- | Result of a compile-only invocation. Severity views are derived from the
 -- one ordered diagnostic stream below.
@@ -176,264 +139,95 @@ runRuntimeErrors =
   filter (\diagnostic -> isErrorDiagnostic diagnostic && isRuntimeDiagnostic diagnostic)
     . runDiagnostics
 
--- Compiler driver flow for the current implementation slice:
--- analyze -> collect warnings/errors -> apply warning-as-error policy.
-compileExpr :: WarningSettings -> Expr 'Lowered -> IO CompileResult
-compileExpr settings expression = do
-  result <- buildAnalyzedSourceProgram settings PreludeAbsent expression
-  pure (analyzedCompileResult result)
+-- | Invocation choices shared by source and module entry points.
+data CompilerOptions = CompilerOptions
+  { compilerWarnings :: WarningSettings,
+    compilerPrelude :: PreludeSource,
+    compilerObservation :: RuntimeObservationRequest
+  }
 
-compileSource :: WarningSettings -> Text -> IO CompileResult
-compileSource settings source = do
-  bundledPreludeSource <- loadBundledPreludeSource
-  compileSourceWithResolvedPrelude settings (PreludeBundled bundledPreludeSource) source
+defaultCompilerOptions :: CompilerOptions
+defaultCompilerOptions =
+  CompilerOptions
+    defaultWarningSettings
+    (PreludeBundled bundledPreludeSource)
+    RuntimeObservationDisabled
 
-compileSourceWithPrelude :: WarningSettings -> Maybe Text -> Text -> IO CompileResult
-compileSourceWithPrelude settings preludeSource source =
-  compileSourceWithResolvedPrelude settings (resolvedExplicitPrelude preludeSource) source
-
-compileSourceWithResolvedPrelude :: WarningSettings -> ResolvedPrelude -> Text -> IO CompileResult
-compileSourceWithResolvedPrelude settings resolvedPrelude source =
-  case parseAndLowerStandaloneSource source of
-    Left diagnostic -> pure (CompileResult [diagnostic])
-    Right expression -> do
-      result <- buildAnalyzedSourceProgram settings resolvedPrelude expression
-      pure (analyzedCompileResult result)
-
-analyzedCompileResult :: Either Diagnostic (program, [Diagnostic], analyzed) -> CompileResult
-analyzedCompileResult = CompileResult . either (: []) (\(_, diagnostics, _) -> diagnostics)
+compileSource :: SourceFile -> CompilerOptions -> Text -> IO CompileResult
+compileSource file options source =
+  CompileResult
+    <$> diagnoseSourceProgram
+      file
+      (compilerWarnings options)
+      (compilerPrelude options)
+      source
 
 compileModuleGraph ::
-  WarningSettings ->
+  CompilerOptions ->
   ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
+  ModulePath ->
+  (FilePath -> IO SourceRead) ->
   IO CompileResult
-compileModuleGraph settings resolutionConfig entryModulePath sourceLookup = do
-  bundledPreludeSource <- loadBundledPreludeSource
-  compileModuleGraphWithResolvedPrelude
-    settings
-    (PreludeBundled bundledPreludeSource)
-    resolutionConfig
-    entryModulePath
-    sourceLookup
-
-compileModuleGraphWithPrelude ::
-  WarningSettings ->
-  Maybe Text ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO CompileResult
-compileModuleGraphWithPrelude settings preludeSource resolutionConfig entryModulePath sourceLookup =
-  compileModuleGraphWithResolvedPrelude settings (resolvedExplicitPrelude preludeSource) resolutionConfig entryModulePath sourceLookup
-
-compileModuleGraphWithResolvedPrelude ::
-  WarningSettings ->
-  ResolvedPrelude ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO CompileResult
-compileModuleGraphWithResolvedPrelude settings resolvedPrelude resolutionConfig entryModulePath sourceLookup = do
-  analyzedResult <-
-    buildAnalyzedProgram
-      settings
-      resolvedPrelude
+compileModuleGraph options resolutionConfig entryModulePath sourceLookup =
+  CompileResult
+    <$> diagnoseModuleProgram
+      (compilerWarnings options)
+      (compilerPrelude options)
       resolutionConfig
       entryModulePath
       sourceLookup
-  pure (analyzedCompileResult analyzedResult)
 
-runSource :: WarningSettings -> Text -> IO RunResult
-runSource = runSourceObserved RuntimeObservationDisabled
-
-runSourceObserved :: RuntimeObservationRequest -> WarningSettings -> Text -> IO RunResult
-runSourceObserved observationRequest =
-  runSourceWithHostObserved observationRequest disabledRuntimeHost
-
-runSourceWithHostObserved :: RuntimeObservationRequest -> RuntimeHost IO -> WarningSettings -> Text -> IO RunResult
-runSourceWithHostObserved observationRequest host settings source = do
-  bundledPreludeSource <- loadBundledPreludeSource
-  runSourceWithResolvedPreludeAndHostObserved
-    observationRequest
-    host
-    settings
-    (PreludeBundled bundledPreludeSource)
-    source
-
-runSourceWithPrelude :: WarningSettings -> Maybe Text -> Text -> IO RunResult
-runSourceWithPrelude = runSourceWithPreludeAndHost disabledRuntimeHost
-
-runSourceWithPreludeAndHost :: RuntimeHost IO -> WarningSettings -> Maybe Text -> Text -> IO RunResult
-runSourceWithPreludeAndHost host settings preludeSource source =
-  runSourceWithResolvedPreludeAndHost host settings (resolvedExplicitPrelude preludeSource) source
-
-runSourceWithResolvedPreludeAndHost :: RuntimeHost IO -> WarningSettings -> ResolvedPrelude -> Text -> IO RunResult
-runSourceWithResolvedPreludeAndHost =
-  runSourceWithResolvedPreludeAndHostObserved RuntimeObservationDisabled
-
-runSourceWithResolvedPreludeAndHostObserved :: RuntimeObservationRequest -> RuntimeHost IO -> WarningSettings -> ResolvedPrelude -> Text -> IO RunResult
-runSourceWithResolvedPreludeAndHostObserved observationRequest host settings resolvedPrelude source =
-  case parseAndLowerStandaloneSource source of
-    Left diagnostic -> executeAnalyzedBuild observationRequest host (Left diagnostic)
-    Right expression ->
-      buildAnalyzedSourceProgram settings resolvedPrelude expression
-        >>= executeAnalyzedBuild observationRequest host
+runSource :: SourceFile -> CompilerOptions -> RuntimeHost -> Text -> IO RunResult
+runSource file options host source =
+  buildSourceProgram file (compilerWarnings options) (compilerPrelude options) source
+    >>= executeBuild (compilerObservation options) host
 
 runModuleGraph ::
-  WarningSettings ->
+  CompilerOptions ->
+  RuntimeHost ->
   ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
+  ModulePath ->
+  (FilePath -> IO SourceRead) ->
   IO RunResult
-runModuleGraph = runModuleGraphObserved RuntimeObservationDisabled
-
-runModuleGraphObserved ::
-  RuntimeObservationRequest ->
-  WarningSettings ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphObserved observationRequest =
-  runModuleGraphWithHostObserved observationRequest disabledRuntimeHost
-
-runModuleGraphWithHostObserved ::
-  RuntimeObservationRequest ->
-  RuntimeHost IO ->
-  WarningSettings ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithHostObserved observationRequest host settings resolutionConfig entryModulePath sourceLookup = do
-  bundledPreludeSource <- loadBundledPreludeSource
-  runModuleGraphWithResolvedPreludeAndHostObserved
-    observationRequest
-    host
-    settings
-    (PreludeBundled bundledPreludeSource)
-    resolutionConfig
-    entryModulePath
-    sourceLookup
-
-runModuleGraphWithPrelude ::
-  WarningSettings ->
-  Maybe Text ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithPrelude settings preludeSource resolutionConfig entryModulePath sourceLookup =
-  runModuleGraphWithPreludeAndHost
-    disabledRuntimeHost
-    settings
-    preludeSource
-    resolutionConfig
-    entryModulePath
-    sourceLookup
-
-runModuleGraphWithPreludeAndHost ::
-  RuntimeHost IO ->
-  WarningSettings ->
-  Maybe Text ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithPreludeAndHost host settings preludeSource resolutionConfig entryModulePath sourceLookup =
-  runModuleGraphWithResolvedPreludeAndHost
-    host
-    settings
-    (resolvedExplicitPrelude preludeSource)
-    resolutionConfig
-    entryModulePath
-    sourceLookup
-
-runModuleGraphWithResolvedPrelude ::
-  WarningSettings ->
-  ResolvedPrelude ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithResolvedPrelude = runModuleGraphWithResolvedPreludeAndHost disabledRuntimeHost
-
-runModuleGraphWithResolvedPreludeAndHost ::
-  RuntimeHost IO ->
-  WarningSettings ->
-  ResolvedPrelude ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithResolvedPreludeAndHost host settings resolvedPrelude resolutionConfig entryModulePath sourceLookup = do
-  runModuleGraphWithResolvedPreludeAndHostObserved
-    RuntimeObservationDisabled
-    host
-    settings
-    resolvedPrelude
-    resolutionConfig
-    entryModulePath
-    sourceLookup
-
-runModuleGraphWithResolvedPreludeAndHostObserved ::
-  RuntimeObservationRequest ->
-  RuntimeHost IO ->
-  WarningSettings ->
-  ResolvedPrelude ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO RunResult
-runModuleGraphWithResolvedPreludeAndHostObserved observationRequest host settings resolvedPrelude resolutionConfig entryModulePath sourceLookup = do
-  analyzedResult <-
-    buildAnalyzedProgram
-      settings
-      resolvedPrelude
+runModuleGraph options host resolutionConfig entryModulePath sourceLookup = do
+  buildResult <-
+    buildModuleProgram
+      (compilerWarnings options)
+      (compilerPrelude options)
       resolutionConfig
       entryModulePath
       sourceLookup
-  executeAnalyzedBuild observationRequest host analyzedResult
+  executeBuild (compilerObservation options) host buildResult
 
-executeAnalyzedBuild ::
+executeBuild ::
   RuntimeObservationRequest ->
-  RuntimeHost IO ->
-  Either Diagnostic (CoreProgram 'Resolved, [Diagnostic], Maybe (CoreProgram 'Analyzed)) ->
+  RuntimeHost ->
+  BuildResult ->
   IO RunResult
-executeAnalyzedBuild observationRequest host analyzedResult =
-  case analyzedResult of
-    Left diagnostic ->
-      pure
-        RunResult
-          { runDiagnostics = [diagnostic],
-            runExecution = RunNotExecuted,
-            runRuntimeObservation = Nothing
-          }
-    Right (_, moduleDiagnostics, maybeAnalyzedProgram) ->
-      case maybeAnalyzedProgram of
-        Nothing ->
-          pure
-            RunResult
-              { runDiagnostics = moduleDiagnostics,
-                runExecution = RunNotExecuted,
-                runRuntimeObservation = Nothing
-              }
-        Just analyzedProgram -> do
-          runtimeResult <- evaluateAnalyzedProgramWithHostObserved observationRequest host analyzedProgram
-          pure (runtimeObservationRunResult runtimeProgramOutput moduleDiagnostics runtimeResult)
+executeBuild observationRequest host buildResult =
+  case buildResult of
+    BuildRejected _ -> pure (notExecuted reports)
+    BuildSucceeded compiled -> do
+      runtimeResult <- interpretCompiledProgram observationRequest host compiled
+      pure (runtimeObservationRunResult reports runtimeResult)
+  where
+    reports = buildDiagnostics buildResult
+    notExecuted diagnostics =
+      RunResult
+        { runDiagnostics = diagnostics,
+          runExecution = RunNotExecuted,
+          runRuntimeObservation = Nothing
+        }
 
 runtimeObservationRunResult ::
-  (value -> Maybe RuntimeValue) ->
   [Diagnostic] ->
-  RuntimeObservationResult value ->
+  RuntimeObservationResult (Maybe RuntimeValue) ->
   RunResult
-runtimeObservationRunResult runtimeValueProjection compilePhaseDiagnostics runtimeResult =
+runtimeObservationRunResult compilePhaseDiagnostics runtimeResult =
   case runtimeObservationOutcome runtimeResult of
     RuntimeOutcomeFailed runtimeError -> finish [runtimeError] RunRuntimeFailed
     RuntimeOutcomeExited status -> finish [] (RunExited status)
-    RuntimeOutcomeCompleted value -> finish [] (RunCompleted (runtimeValueProjection value))
+    RuntimeOutcomeCompleted value -> finish [] (RunCompleted value)
   where
     finish runtimeErrors execution =
       RunResult
@@ -441,54 +235,3 @@ runtimeObservationRunResult runtimeValueProjection compilePhaseDiagnostics runti
           runExecution = execution,
           runRuntimeObservation = runtimeObservationReport runtimeResult
         }
-
--- | Analyze an in-memory source unit through the program coordinator.
-buildAnalyzedSourceProgram ::
-  WarningSettings ->
-  ResolvedPrelude ->
-  Expr 'Lowered ->
-  IO (Either Diagnostic (CoreProgram 'Resolved, [Diagnostic], Maybe (CoreProgram 'Analyzed)))
-buildAnalyzedSourceProgram settings resolvedPrelude expression = runExceptT $ do
-  preparedPrelude <- except (preparePrelude resolvedPrelude)
-  let visibleExports = preparedPreludeVisibleExports preparedPrelude
-  prelude <- except (resolvePreludeArtifact visibleExports (preparedPreludeArtifact preparedPrelude))
-  program <- except (resolveStandaloneProgram prelude visibleExports expression)
-  lift (analyzeResolvedProgram settings program)
-
-buildAnalyzedProgram ::
-  WarningSettings ->
-  ResolvedPrelude ->
-  ModuleResolutionConfig ->
-  [Text] ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO (Either Diagnostic (CoreProgram 'Resolved, [Diagnostic], Maybe (CoreProgram 'Analyzed)))
-buildAnalyzedProgram settings resolvedPrelude resolutionConfig entryModulePath sourceLookup = runExceptT $ do
-  preparedPrelude <- except (preparePrelude resolvedPrelude)
-  let visibleExports = preparedPreludeVisibleExports preparedPrelude
-  prelude <- except (resolvePreludeArtifact visibleExports (preparedPreludeArtifact preparedPrelude))
-  program <-
-    ExceptT $
-      withCompilerStage ModuleDiscoveryStage $
-        resolveProgramWithAmbientExports
-          resolutionConfig
-          prelude
-          visibleExports
-          profiledSourceLookup
-          entryModulePath
-  lift (analyzeResolvedProgram settings program)
-  where
-    profiledSourceLookup sourcePath =
-      withCompilerStageResult
-        SourceLoadingStage
-        (\maybeSource -> evaluate (maybe 0 Text.length maybeSource) >> pure ())
-        (sourceLookup sourcePath)
-
-analyzeResolvedProgram ::
-  WarningSettings ->
-  CoreProgram 'Resolved ->
-  IO (CoreProgram 'Resolved, [Diagnostic], Maybe (CoreProgram 'Analyzed))
-analyzeResolvedProgram settings program = do
-  (diagnostics, analyzed) <-
-    withCompilerStageResult RuntimePreparationStage (evaluate . forceAnalyzedProgramResult) $
-      analyzeProgram (emptyCompileInputs settings) program
-  pure (program, diagnostics, analyzed)

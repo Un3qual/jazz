@@ -1,0 +1,264 @@
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE ExplicitNamespaces #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TupleSections #-}
+
+-- | Check class headers together before any method or value body. Kind variables
+-- are keyed by declaration identity, so mutually referring headers need neither
+-- source-order snapshots nor invented method-local variable spellings.
+module Jazz.Compiler.TypeInference.ClassDeclarations (checkClassDeclarations) where
+
+import Data.Bifunctor (first)
+import Data.Graph (SCC (..), stronglyConnComp)
+import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
+import Data.Void (Void, absurd)
+import Jazz.Compiler.AST
+import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
+import Jazz.Compiler.Diagnostics.Cause (SignatureTypeFailure (..), TypeErrorCause (..))
+import Jazz.Compiler.Identity (CapabilityId (..), CapabilityMethodKey, Declaration (..), ResolvedBinder (..))
+import Jazz.Compiler.Invariant (invariantFailure, requireInvariant)
+import Jazz.Compiler.KindInference (inferSignatureKinds)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (..))
+import Jazz.Compiler.Name
+  ( Identifier,
+    ResolvedName,
+    identifierText,
+    renderResolvedNameIn,
+    resolvedNameIdentifier,
+    resolvedNameMemberText,
+  )
+import Jazz.Compiler.SemanticDeclarations
+  ( ClassDefinition (..),
+    ClassMethodType (..),
+    DeclarationEnvironment (..),
+    NominalType,
+    SchemeBinder (..),
+    SchemeBinderId,
+    SchemeConstraint (TypeSchemeConstraint),
+    SchemeVariable (BoundVariable),
+    ScopeCapabilityFacts (scopeClassFacts, scopeSuperclassRoutes),
+    SemanticScheme (schemeClassConstraints),
+    nominalKind,
+    normalizeConstraints,
+    quantifiedScheme,
+    schemeConstraintIdentity,
+  )
+import Jazz.Compiler.TypeInference.Computation (mkInvalidCapabilityDeclarationError)
+import Jazz.Compiler.TypeInference.TypeElaboration (LinkedSignature (..))
+import qualified Jazz.Compiler.TypeInference.TypeElaboration as Elaboration
+import Jazz.Compiler.TypeRepresentation
+  ( Kind (..),
+    SemanticType (..),
+    pattern Constraint,
+  )
+
+-- Structural normalization precedes the mutually constrained class-kind check.
+-- Only that check constructs published schemes with complete binder kinds.
+data MethodHeader = MethodHeader
+  { methodHeaderName :: ResolvedName,
+    methodHeaderSpan :: SourceSpan,
+    methodHeaderReceiver :: SchemeBinderId,
+    methodHeaderSignature :: LinkedSignature
+  }
+
+data ClassHeader = ClassHeader
+  { headerName :: ResolvedName,
+    headerSpan :: SourceSpan,
+    headerParents :: [CapabilityId],
+    headerMethods :: [MethodHeader],
+    headerDefaults :: Set Identifier
+  }
+
+type ClassKindVariable = Either CapabilityId (CapabilityMethodKey, SchemeBinderId)
+
+checkClassDeclarations ::
+  NameResolution ->
+  DeclarationEnvironment free ->
+  [(WorkSite, NominalDeclaration 'Resolved)] ->
+  Either Diagnostic (DeclarationEnvironment free)
+checkClassDeclarations names facts declarations = do
+  headers <- traverse checkHeader declarations >>= checkClassGroup owner facts
+  pure facts {declarationCapabilities = sealClassHeaders (declarationCapabilities facts) headers}
+  where
+    owner = nameResolutionSourceOwner names
+    locals = Set.fromList [CapabilityId name | (_, NominalClass name _ _ _ _) <- declarations]
+    known = locals <> Map.keysSet (scopeClassFacts (declarationCapabilities facts))
+    invalid at = mkInvalidCapabilityDeclarationError at
+    checkHeader (node, NominalClass name parameter signatures parents defaults) = do
+      let at = workLocation node
+          checkParent (Constraint parent _)
+            | Set.member (CapabilityId parent) known = Right (CapabilityId parent)
+            | otherwise = Left (invalid at (UnknownSuperclass (renderResolvedNameIn owner parent)))
+      selectedParents <-
+        traverse
+          ( Elaboration.elaborateParameterConstraint
+              (names {nameResolutionSpan = at})
+              (Elaboration.bindTypeVariables [parameter])
+          )
+          parents
+      checkedParents <- traverse checkParent selectedParents
+      methods <- traverse (checkClassMethod names known facts name parameter) signatures
+      pure
+        ( ClassHeader
+            name
+            at
+            checkedParents
+            methods
+            ( Set.fromList
+                [resolvedNameIdentifier (declarationName (binderDeclaration method)) | Method _ method _ <- defaults]
+            )
+        )
+    checkHeader (node, _) = Left (invalid (workLocation node) ExpectedClassDeclaration)
+
+-- Borrowed classes already carry routes and invocation schemes. Local routes
+-- follow authored parent order, retaining the first route through a diamond.
+sealClassHeaders :: ScopeCapabilityFacts -> [(ResolvedName, ClassDefinition)] -> ScopeCapabilityFacts
+sealClassHeaders facts [] = facts
+sealClassHeaders facts headers =
+  facts
+    { scopeSuperclassRoutes = routes,
+      scopeClassFacts = Map.mapWithKey seal localClasses <> scopeClassFacts facts
+    }
+  where
+    localClasses = Map.fromList [(CapabilityId name, definition) | (name, definition) <- headers]
+    existing = scopeSuperclassRoutes facts
+    routes = existing <> Map.mapWithKey (\capability _ -> visit [] Map.empty capability) localClasses
+    visit path paths current
+      | Map.member current paths = paths
+      | Just inherited <- Map.lookup current existing = paths <> Map.map (path <>) inherited
+      | otherwise =
+          let definition = requireInvariant "missing checked superclass" (Map.lookup current localClasses)
+           in foldl'
+                (\known (slot, parent) -> visit (path <> [slot]) known parent)
+                (Map.insert current path paths)
+                (zip [0 ..] (classSuperclasses definition))
+    seal capability definition = definition {classMethods = Map.map (sealMethod capability) (classMethods definition)}
+    sealMethod capability method = method {classMethodScheme = scheme {schemeClassConstraints = receiver : remaining}}
+      where
+        scheme = classMethodScheme method
+        receiver = TypeSchemeConstraint capability (SemanticVariable (BoundVariable (classMethodParameter method)))
+        remaining =
+          filter
+            ((/= schemeConstraintIdentity receiver) . schemeConstraintIdentity)
+            (normalizeConstraints routes (receiver : schemeClassConstraints scheme))
+
+-- Independent headers share one kind solve; failed headers stop this module.
+checkClassGroup ::
+  SourceUnitOwner -> DeclarationEnvironment free -> [ClassHeader] -> Either Diagnostic [(ResolvedName, ClassDefinition)]
+checkClassGroup _ _ [] = Right []
+checkClassGroup owner facts headers = do
+  case [h | CyclicSCC (h : _) <- stronglyConnComp [(h, headerCapability h, headerParents h) | h <- headers]] of
+    h : _ -> Left (invalid (headerSpan h) CyclicSuperclassDeclarations)
+    [] -> pure ()
+  let groupKeys = Set.fromList (map headerCapability headers)
+      expected capability
+        | Set.member capability groupKeys = KindVariable (Left capability)
+        | Just definition <- Map.lookup capability (scopeClassFacts (declarationCapabilities facts)) =
+            fmap absurd (classParameterKind definition)
+        | otherwise = invariantFailure "internal declaration invariant: unchecked class dependency"
+      requirements = concatMap (classRequirements expected) headers
+  kinds <-
+    first (\(at, failure) -> invalid at (InvalidClassSignature owner (SignatureKindMismatch failure))) $
+      inferSignatureKinds (Right . nominalKind) requirements
+  pure
+    [ ( headerName h,
+        ClassDefinition
+          ( requireInvariant
+              ("missing class kind for " <> show (headerCapability h))
+              (Map.lookup (Left (headerCapability h)) kinds)
+          )
+          (headerParents h)
+          (Map.fromList (map (finishMethod kinds h) (headerMethods h)))
+      )
+    | h <- headers
+    ]
+  where
+    invalid at = mkInvalidCapabilityDeclarationError at
+
+headerCapability :: ClassHeader -> CapabilityId
+headerCapability = CapabilityId . headerName
+
+finishMethod :: Map.Map ClassKindVariable (Kind Void) -> ClassHeader -> MethodHeader -> (Identifier, ClassMethodType)
+finishMethod kinds header method =
+  (member, ClassMethodScheme receiver scheme hasDefault)
+  where
+    !hasDefault = Set.member member (headerDefaults header)
+    member = resolvedNameIdentifier (methodHeaderName method)
+    receiver = methodHeaderReceiver method
+    scheme =
+      quantifiedScheme
+        [ SchemeBinder
+            variable
+            ( requireInvariant
+                ("missing checked method kind for " <> show (methodHeaderName method, variable))
+                (Map.lookup (methodKindVariable header method variable) kinds)
+            )
+            (Just (methodHeaderSpan method))
+        | variable <- templateBinders (methodHeaderSignature method)
+        ]
+        (templateConstraints (methodHeaderSignature method))
+        (templateResult (methodHeaderSignature method))
+
+methodKindVariable :: ClassHeader -> MethodHeader -> SchemeBinderId -> ClassKindVariable
+methodKindVariable header method variable
+  | variable == receiver = Left capability
+  | otherwise = Right ((capability, resolvedNameIdentifier (methodHeaderName method)), variable)
+  where
+    capability = headerCapability header
+    receiver = methodHeaderReceiver method
+
+classRequirements ::
+  (CapabilityId -> Kind ClassKindVariable) ->
+  ClassHeader ->
+  [(SourceSpan, (SemanticType NominalType ClassKindVariable, Kind ClassKindVariable))]
+classRequirements expected header =
+  map
+    (headerSpan header,)
+    ( (SemanticVariable parameter, KindVariable parameter)
+        : [(SemanticVariable parameter, expected capability) | capability <- headerParents header]
+    )
+    <> concatMap methodRequirements (headerMethods header)
+  where
+    parameter = Left (headerCapability header)
+    methodRequirements method =
+      map (methodHeaderSpan method,) $
+        (rename (templateResult (methodHeaderSignature method)), TypeKind)
+          : [ (rename target, expected capability)
+            | constraint <- templateConstraints (methodHeaderSignature method),
+              let (capability, target) = schemeConstraintIdentity constraint
+            ]
+      where
+        rename = fmap (methodKindVariable header method)
+
+checkClassMethod ::
+  NameResolution ->
+  Set CapabilityId ->
+  DeclarationEnvironment free ->
+  ResolvedName ->
+  Identifier ->
+  ClassMethodSignature 'Resolved ->
+  Either Diagnostic MethodHeader
+checkClassMethod names known facts capabilityName parameter (ClassMethodSignature at methodName payload) = do
+  (variables, shape) <-
+    Elaboration.elaborateSignature
+      (names {nameResolutionSpan = at})
+      methodKey
+      (`Set.member` known)
+      (declarationDataTypes facts)
+      [parameter]
+      payload
+  let receiver =
+        requireInvariant
+          "class parameter is missing from its method"
+          (Map.lookup (identifierText parameter) variables)
+  pure (MethodHeader methodName at receiver shape)
+  where
+    methodKey =
+      renderResolvedNameIn (nameResolutionSourceOwner names) capabilityName
+        <> "::"
+        <> resolvedNameMemberText methodName

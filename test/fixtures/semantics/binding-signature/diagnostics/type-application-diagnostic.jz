@@ -1,0 +1,2 @@
+check : f(a, b) -> Bool.
+check = \(x) -> if x then True else False.

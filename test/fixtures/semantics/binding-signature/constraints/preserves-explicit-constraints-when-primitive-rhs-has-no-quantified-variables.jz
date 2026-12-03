@@ -1,0 +1,3 @@
+class Num(a) { }.
+addSelf : @{Num(Int)}: Int -> Int.
+addSelf = \(x) -> __kernel_addInt64 x x.

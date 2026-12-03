@@ -4,42 +4,40 @@ module Main (main) where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.DiagnosticCatalog (diagnosticCodeText)
 import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
-    diagnosticCode,
+  ( diagnosticCode,
   )
+import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
 import Jazz.Compiler.Driver
-  ( compileErrors,
+  ( CompilerOptions (..),
+    PreludeSource (..),
+    compileErrors,
+    compileModuleGraph,
     compileSource,
-    compileSourceWithPrelude,
+    defaultCompilerOptions,
     runCompileErrors,
     runModuleGraph,
-    runModuleGraphWithPrelude,
     runOutput,
     runRuntimeErrors,
     runSource,
-    runSourceWithPrelude,
   )
-import Jazz.Compiler.ModuleResolver
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Resolver
   ( ModuleResolutionConfig (..),
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
+import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
-    assertSingleDiagnosticCode,
-    assertSingleDiagnosticPrimaryStart,
-    assertSingleDiagnosticRelatedStart,
-    assertSingleDiagnosticSubject,
     assertSingleErrorContains,
+    noPreludeOptions,
     runTestSuite,
+    testModulePath,
   )
 
 main :: IO ()
@@ -47,19 +45,20 @@ main = runTestSuite "PreludeLoading" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("Prelude method values remain visible beside alias imports", testPreludeMethodBesideAliasImport),
+  [ ("source text rejects imports without a loader", testStandaloneImportRejected),
+    ("Prelude rejects imports without a loader", testPreludeImportRejected),
+    ("unit bodies resolve before export failures", testBodyBeforeExport),
+    ("standalone exports require real declarations", testStandalonePhantomExport),
+    ("Prelude selections retain private implementation dependencies", testPreludeExportSelection),
+    ("exported Prelude operators are ambient in source and modules", testPreludeOperatorVisibility),
+    ("Prelude method values remain visible beside alias imports", testPreludeMethodBesideAliasImport),
     ("compile source can reference prelude-defined bindings", testCompileWithPreludeBindingVisibility),
     ("run source can apply prelude-defined section functions", testRunWithPreludeSectionFunction),
     ("explicit type application hints stay source-unit scoped", testExplicitTypeApplicationHintsStaySourceUnitScoped),
     ("bundled default prelude preserves user diagnostic spans", testBundledPreludePreservesUserDiagnosticSpans),
-    ("prelude checking failures preserve independent source diagnostics", testPreludeFailurePreservesSourceDiagnostics),
+    ("Prelude and entry diagnostics follow resolution and checking boundaries", testPreludeFailurePreservesSourceDiagnostics),
     ("invalid prelude source produces prelude parse diagnostic", testPreludeParseDiagnostic),
-    ("prelude bridge with unknown kernel symbol fails conformance checks", testPreludeUnknownBridgeSymbolDiagnostic),
-    ("prelude bridge with missing kernel suffix fails conformance checks", testPreludeBridgeMissingSuffixDiagnostic),
-    ("prelude bridge must be direct symbol reference", testPreludeMalformedBridgeDiagnostic),
-    ("prelude bridge rejects canonical alias in bridge declaration", testPreludeBridgeRejectsCanonicalAlias),
-    ("prelude bridge rebinding reports current and previous bridge spans", testPreludeBridgeRebindingDiagnostic),
-    ("prelude bridge allows canonical alias after kernel self-bridge", testPreludeBridgeAllowsCanonicalAliasAfterBridge),
+    ("kernel names use ordinary Prelude bindings", testPreludeKernelNamesUseOrdinaryBindings),
     ("bundled default prelude exposes capability classes and default impl facts", testBundledPreludeExposesCapabilityClassesAndDefaultImplFacts),
     ("bundled default prelude exposes width-specific numeric impl facts", testBundledPreludeExposesWidthSpecificNumericImplFacts),
     ("prelude exposes numeric conversion aliases", testPreludeExposesNumericConversionAliases),
@@ -81,21 +80,21 @@ tests =
     ("compile without prelude rejects bundled capability facts", testCompileWithoutPreludeRejectsBundledCapabilityFacts),
     ("explicit prelude does not inherit bundled impl facts", testExplicitPreludeDoesNotInheritBundledImplFacts),
     ("explicit prelude does not inherit bundled Equatable equals method bodies", testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies),
-    ("compile without prelude keeps numeric conversion kernel bridges available", testCompileWithoutPreludeKeepsNumericConversionKernelBridgesAvailable),
+    ("compile without prelude keeps numeric conversion kernel builtins available", testCompileWithoutPreludeKeepsNumericConversionKernelBuiltinsAvailable),
     ("compile without prelude rejects public prelude aliases", testCompileWithoutPreludeRejectsPreludeAliases),
-    ("compile without prelude keeps kernel bridge names available", testCompileWithoutPreludeKeepsKernelBridgeNamesAvailable),
+    ("compile without prelude keeps kernel builtin names available", testCompileWithoutPreludeKeepsKernelNamesAvailable),
     ("compile without prelude keeps missing binding behavior unchanged", testCompileWithoutPreludeStillFailsMissingBinding),
     ("explicit-import library APIs stay outside the bundled prelude", testExplicitImportModulesStayOutsideBundledPrelude)
   ]
 
 testCompileWithPreludeBindingVisibility :: IO ()
 testCompileWithPreludeBindingVisibility = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "seed = 41.") "__kernel_add seed 1."
+  result <- compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "seed = 41."}) "__kernel_addInt64 seed 1."
   assertEqual "compile errors" [] (compileErrors result)
 
 testRunWithPreludeSectionFunction :: IO ()
 testRunWithPreludeSectionFunction = do
-  result <- runSourceWithPrelude defaultWarningSettings (Just "add = __kernel_add. inc = (+ 1).") "inc 2."
+  result <- runSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "add = __kernel_addInt64. inc = (+ 1)."}) disabledRuntimeHost "inc 2."
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "3") (runOutput result)
@@ -103,18 +102,26 @@ testRunWithPreludeSectionFunction = do
 testExplicitTypeApplicationHintsStaySourceUnitScoped :: IO ()
 testExplicitTypeApplicationHintsStaySourceUnitScoped = do
   result <-
-    runSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class RuntimeFlag(a) { flag :: [a] -> Bool. }.
-            impl RuntimeFlag(Int) { flag = \\(values) -> True. }.
-            impl RuntimeFlag(Bool) { flag = \\(values) -> False. }.
-            empty = [].
-            fromPrelude = RuntimeFlag::flag (empty @Int).
-            """
-          )
+    runSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class RuntimeFlag(a) { flag : [a] -> Bool. }.
+                      impl RuntimeFlag(Int) { flag = \\(values) -> True. }.
+                      impl RuntimeFlag(Bool) { flag = \\(values) -> False. }.
+                      empty = [].
+                      fromPrelude = RuntimeFlag::flag (empty @Int).
+                      """
+                    )
+                )
+          }
       )
+      disabledRuntimeHost
       ( """
         # pad
         # pad
@@ -130,149 +137,90 @@ testExplicitTypeApplicationHintsStaySourceUnitScoped = do
 
 testBundledPreludePreservesUserDiagnosticSpans :: IO ()
 testBundledPreludePreservesUserDiagnosticSpans = do
-  result <- compileSource defaultWarningSettings "x :: Int. y = 1."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x : Int. y = 1."
   case map renderDiagnostic (compileErrors result) of
     [rendered] -> do
-      assertContains "bundled default prelude keeps signature code" "E1003" rendered
+      assertContains "bundled default prelude keeps signature code" "E1002" rendered
       assertContains "bundled default prelude keeps user spans anchored to user source" "1:1:" rendered
     renderedErrors ->
       assertEqual "single rendered diagnostic" 1 (length renderedErrors)
 
 testPreludeFailurePreservesSourceDiagnostics :: IO ()
 testPreludeFailurePreservesSourceDiagnostics = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "missingPrelude.") "missingSource."
+  result <- compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "missingPrelude."}) "missingSource."
   assertEqual
     "independent source-unit diagnostics"
-    ["error: E1001: unbound variable 'missingPrelude'", "error: E1001: unbound variable 'missingSource'"]
+    ["error: E1001 <explicit-prelude>:1:1: unbound variable 'missingPrelude'"]
     (map renderDiagnostic (compileErrors result))
-  mixed <- compileSourceWithPrelude defaultWarningSettings (Just "bad = __kernel_add True 1.") "missingSource."
+  mixed <- compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "bad = __kernel_addInt64 True 1."}) "badEntry = 1 True."
   assertEqual
-    "scope errors precede type errors across source units"
-    ["E1001", "E2006"]
+    "a rejected prelude blocks its consumer"
+    ["E2006"]
     (map (diagnosticCodeText . diagnosticCode) (compileErrors mixed))
+  assertSingleErrorContains "Prelude type error owns the location" "<explicit-prelude>" (compileErrors mixed)
+  early <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "bad = __kernel_addInt64 True 1."})
+      "missingSource."
+  assertSingleErrorContains "entry resolution precedes Prelude type checking" "E1001 <standalone>" (compileErrors early)
 
 testPreludeParseDiagnostic :: IO ()
 testPreludeParseDiagnostic = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "broken = .") "1."
+  result <- compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "broken = ."}) "1."
   assertSingleErrorContains
     "prelude parse error code"
     "E0002"
     (compileErrors result)
 
-testPreludeUnknownBridgeSymbolDiagnostic :: IO ()
-testPreludeUnknownBridgeSymbolDiagnostic = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "__kernel_unknown = unknown.") "1."
-  let diagnostics = compileErrors result
-  assertSingleDiagnosticCode
-    "unknown kernel bridge symbol code"
-    "E0004"
-    diagnostics
-  assertSingleDiagnosticPrimaryStart
-    "unknown kernel bridge primary span"
-    (SourceSpan 1 1)
-    diagnostics
-  assertSingleDiagnosticSubject
-    "unknown kernel bridge subject"
-    "__kernel_unknown"
-    diagnostics
-
-testPreludeBridgeMissingSuffixDiagnostic :: IO ()
-testPreludeBridgeMissingSuffixDiagnostic = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "__kernel_ = __kernel_map.") "1."
-  assertSingleErrorContains
-    "missing kernel bridge suffix code"
-    "E0005"
-    (compileErrors result)
-
-testPreludeMalformedBridgeDiagnostic :: IO ()
-testPreludeMalformedBridgeDiagnostic = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "__kernel_map = inc. inc = (+ 1).") "1."
-  assertSingleErrorContains
-    "malformed kernel bridge code"
-    "E0005"
-    (compileErrors result)
-
-testPreludeBridgeRejectsCanonicalAlias :: IO ()
-testPreludeBridgeRejectsCanonicalAlias = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "map = (+ 1). __kernel_map = map.") "1."
-  assertSingleErrorContains
-    "bridge cannot reference canonical alias name"
-    "E0005"
-    (compileErrors result)
-
-testPreludeBridgeRebindingDiagnostic :: IO ()
-testPreludeBridgeRebindingDiagnostic = do
+testPreludeKernelNamesUseOrdinaryBindings :: IO ()
+testPreludeKernelNamesUseOrdinaryBindings = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          """
-          __kernel_map = __kernel_map.
-          __kernel_map = __kernel_map.
-          """
-      )
-      "1."
-  let diagnostics = compileErrors result
-  assertSingleDiagnosticCode
-    "bridge rebinding code"
-    "E0005"
-    diagnostics
-  assertSingleDiagnosticPrimaryStart
-    "bridge rebinding primary span"
-    (SourceSpan 2 1)
-    diagnostics
-  assertSingleDiagnosticRelatedStart
-    "bridge rebinding related span"
-    (SourceSpan 1 1)
-    diagnostics
-  assertSingleDiagnosticSubject
-    "bridge rebinding subject"
-    "__kernel_map"
-    diagnostics
-
-testPreludeBridgeAllowsCanonicalAliasAfterBridge :: IO ()
-testPreludeBridgeAllowsCanonicalAliasAfterBridge = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just "__kernel_map = __kernel_map. map = __kernel_map.") "1."
-  assertEqual
-    "bridge validation accepts canonical alias after kernel self-bridge"
-    []
-    (compileErrors result)
+    runSource
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "add = __kernel_addInt64. __kernel_addInt64 = \\(x, y) -> x. __kernel_ = 7."})
+      disabledRuntimeHost
+      "(add 2 3, __kernel_addInt64 2 3, __kernel_)."
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertEqual "runtime errors" [] (runRuntimeErrors result)
+  assertEqual "scope-wide aliases and shadowing" (Just "(2, 2, 7)") (runOutput result)
 
 testBundledPreludeExposesCapabilityClassesAndDefaultImplFacts :: IO ()
 testBundledPreludeExposesCapabilityClassesAndDefaultImplFacts = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       ( """
-        eqInt :: @{Equatable(Int)}: Int.
+        eqInt : @{Equatable(Int)}: Int.
         eqInt = 1.
-        eqFloat :: @{Equatable(Float)}: Float.
+        eqFloat : @{Equatable(Float)}: Float.
         eqFloat = toFloat64 1.
-        eqBool :: @{Equatable(Bool)}: Bool.
+        eqBool : @{Equatable(Bool)}: Bool.
         eqBool = True.
-        ordInt :: @{Comparable(Int)}: Int.
+        ordInt : @{Comparable(Int)}: Int.
         ordInt = 1.
-        ordFloat :: @{Comparable(Float)}: Float.
+        ordFloat : @{Comparable(Float)}: Float.
         ordFloat = toFloat64 1.
-        numInt :: @{Num(Int)}: Int.
+        numInt : @{Num(Int)}: Int.
         numInt = 1.
-        numFloat :: @{Num(Float)}: Float.
+        numFloat : @{Num(Float)}: Float.
         numFloat = toFloat64 1.
-        integralInt :: @{Integral(Int)}: Int.
+        integralInt : @{Integral(Int)}: Int.
         integralInt = 1.
-        fractionalFloat :: @{Fractional(Float)}: Float.
+        fractionalFloat : @{Fractional(Float)}: Float.
         fractionalFloat = toFloat64 1.
-        defaultInt :: @{Default(Int)}: Int.
+        defaultInt : @{Default(Int)}: Int.
         defaultInt = 1.
-        defaultFloat :: @{Default(Float)}: Float.
+        defaultFloat : @{Default(Float)}: Float.
         defaultFloat = toFloat64 1.
-        defaultBool :: @{Default(Bool)}: Bool.
+        defaultBool : @{Default(Bool)}: Bool.
         defaultBool = False.
-        showableInt :: @{Showable(Int)}: Int.
+        showableInt : @{Showable(Int)}: Int.
         showableInt = 1.
-        showableFloat :: @{Showable(Float)}: Float.
+        showableFloat : @{Showable(Float)}: Float.
         showableFloat = toFloat64 1.
-        showableBool :: @{Showable(Bool)}: Bool.
+        showableBool : @{Showable(Bool)}: Bool.
         showableBool = True.
 
         """
@@ -284,7 +232,8 @@ testBundledPreludeExposesWidthSpecificNumericImplFacts = do
   -- Explicit list construction is intentional: this program is generated from the target matrix below.
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       (Text.unlines (concatMap widthSpecificNumericImplFactCases widthSpecificNumericImplTargets))
   assertEqual "bundled prelude width-specific numeric capability facts" [] (compileErrors result)
   where
@@ -308,7 +257,7 @@ testBundledPreludeExposesWidthSpecificNumericImplFacts = do
     widthSpecificNumericImplFactCase targetType expression className =
       let bindingName =
             Text.toLower (className <> targetType)
-       in [ bindingName <> " :: @{" <> className <> "(" <> targetType <> ")}: " <> targetType <> ".",
+       in [ bindingName <> " : @{" <> className <> "(" <> targetType <> ")}: " <> targetType <> ".",
             bindingName <> " = " <> expression <> "."
           ]
 
@@ -316,9 +265,10 @@ testPreludeExposesNumericConversionAliases :: IO ()
 testPreludeExposesNumericConversionAliases = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       """
-      x :: UInt8.
+      x : UInt8.
       x = toUInt8 1.
       """
   assertEqual "bundled prelude exposes toUInt8" [] (compileErrors result)
@@ -327,11 +277,12 @@ testBundledPreludeExposesDefaultNumericConversionAliases :: IO ()
 testBundledPreludeExposesDefaultNumericConversionAliases = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       ( """
-        integer :: Int64.
-        integer = toInt 9223372036854775807.0.
-        floating :: Float64.
+        integer : Int64.
+        integer = toInt 9223372036854775807.
+        floating : Float64.
         floating = toFloat 1.
 
         """
@@ -340,14 +291,14 @@ testBundledPreludeExposesDefaultNumericConversionAliases = do
 
 testBundledPreludeExposesEqIntEqualsMethodBody :: IO ()
 testBundledPreludeExposesEqIntEqualsMethodBody = do
-  result <- runSource defaultWarningSettings "Equatable::equals 1 1."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "Equatable::equals 1 1."
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "True") (runOutput result)
 
 testBundledPreludeExposesEqFloatEqualsMethodBody :: IO ()
 testBundledPreludeExposesEqFloatEqualsMethodBody = do
-  result <- runSource defaultWarningSettings "(Equatable::equals 1.5 1.5, Equatable::equals 1.5 2.25)."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "(Equatable::equals 1.5 1.5, Equatable::equals 1.5 2.25)."
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "(True, False)") (runOutput result)
@@ -356,14 +307,16 @@ testBundledPreludeExposesEqFloat16EqualsMethodBody :: IO ()
 testBundledPreludeExposesEqFloat16EqualsMethodBody = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       ( """
-        left :: Float16.
-        left = 1.5.
-        same :: Float16.
-        same = 1.5.
-        different :: Float16.
-        different = 2.25.
+        left : Float16.
+        left = 1.5f16.
+        same : Float16.
+        same = 1.5f16.
+        different : Float16.
+        different = 2.25f16.
         (Equatable::equals left same, Equatable::equals left different).
 
         """
@@ -376,14 +329,16 @@ testBundledPreludeExposesEqFloat32EqualsMethodBody :: IO ()
 testBundledPreludeExposesEqFloat32EqualsMethodBody = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       ( """
-        left :: Float32.
-        left = 1.5.
-        same :: Float32.
-        same = 1.5.
-        different :: Float32.
-        different = 2.25.
+        left : Float32.
+        left = 1.5f32.
+        same : Float32.
+        same = 1.5f32.
+        different : Float32.
+        different = 2.25f32.
         (Equatable::equals left same, Equatable::equals left different).
 
         """
@@ -396,13 +351,15 @@ testBundledPreludeExposesEqFloat64EqualsMethodBody :: IO ()
 testBundledPreludeExposesEqFloat64EqualsMethodBody = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       ( """
-        left :: Float64.
+        left : Float64.
         left = toFloat64 1.
-        same :: Float64.
+        same : Float64.
         same = toFloat64 1.
-        different :: Float64.
+        different : Float64.
         different = toFloat64 2.
         (Equatable::equals left same, Equatable::equals left different).
 
@@ -414,7 +371,7 @@ testBundledPreludeExposesEqFloat64EqualsMethodBody = do
 
 testBundledPreludeExposesEqBoolEqualsMethodBody :: IO ()
 testBundledPreludeExposesEqBoolEqualsMethodBody = do
-  result <- runSource defaultWarningSettings "(Equatable::equals True True, Equatable::equals True False)."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "(Equatable::equals True True, Equatable::equals True False)."
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "(True, False)") (runOutput result)
@@ -423,23 +380,25 @@ testBundledPreludeEqualsEveryIntegerWidth :: IO ()
 testBundledPreludeEqualsEveryIntegerWidth = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       """
-      int8Value :: Int8.
+      int8Value : Int8.
       int8Value = toInt8 1.
-      int16Value :: Int16.
+      int16Value : Int16.
       int16Value = toInt16 1.
-      int32Value :: Int32.
+      int32Value : Int32.
       int32Value = toInt32 1.
-      int64Value :: Int64.
+      int64Value : Int64.
       int64Value = toInt64 1.
-      uint8Value :: UInt8.
+      uint8Value : UInt8.
       uint8Value = toUInt8 1.
-      uint16Value :: UInt16.
+      uint16Value : UInt16.
       uint16Value = toUInt16 1.
-      uint32Value :: UInt32.
+      uint32Value : UInt32.
       uint32Value = toUInt32 1.
-      uint64Value :: UInt64.
+      uint64Value : UInt64.
       uint64Value = toUInt64 1.
       (Equatable::equals int8Value (toInt8 1), Equatable::equals int8Value (toInt8 2),
        Equatable::equals int16Value (toInt16 1), Equatable::equals int16Value (toInt16 2),
@@ -461,7 +420,9 @@ testBundledPreludeComparesPrimitiveValues :: IO ()
 testBundledPreludeComparesPrimitiveValues = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       "(Comparable::compare 1 2, Comparable::compare 2 2, Comparable::compare 3 2, Comparable::compare 'a' 'b', Comparable::compare \"a🙂\" \"aé\")."
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
@@ -471,9 +432,10 @@ testBundledPreludeExposesOrderingConstructors :: IO ()
 testBundledPreludeExposesOrderingConstructors = do
   result <-
     runModuleGraph
-      defaultWarningSettings
+      defaultCompilerOptions
+      disabledRuntimeHost
       ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
@@ -483,47 +445,49 @@ testBundledPreludeExposesOrderingConstructors = do
       pure $
         case sourcePath of
           "src/App/Main.jz" ->
-            Just
+            SourceLoaded
               """
               module App::Main {
-                compareValues :: Int -> Int -> Ordering.
+                compareValues : Int -> Int -> Ordering.
                 compareValues = \\(left, right) -> if left < right then LT else if left == right then EQ else GT.
                 (compareValues 1 2, compareValues 2 2, compareValues 3 2).
               }
               """
-          _ -> Nothing
+          _ -> SourceMissing
 
 testBundledPreludeComparesEveryNumericWidth :: IO ()
 testBundledPreludeComparesEveryNumericWidth = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       """
-      intLeft :: Int.
+      intLeft : Int.
       intLeft = 1.
-      floatLeft :: Float.
+      floatLeft : Float.
       floatLeft = 1.0.
-      int8Left :: Int8.
+      int8Left : Int8.
       int8Left = 1.
-      int16Left :: Int16.
+      int16Left : Int16.
       int16Left = 1.
-      int32Left :: Int32.
+      int32Left : Int32.
       int32Left = 1.
-      int64Left :: Int64.
+      int64Left : Int64.
       int64Left = 1.
-      uint8Left :: UInt8.
+      uint8Left : UInt8.
       uint8Left = 1.
-      uint16Left :: UInt16.
+      uint16Left : UInt16.
       uint16Left = 1.
-      uint32Left :: UInt32.
+      uint32Left : UInt32.
       uint32Left = 1.
-      uint64Left :: UInt64.
+      uint64Left : UInt64.
       uint64Left = 1.
-      float16Left :: Float16.
-      float16Left = 1.0.
-      float32Left :: Float32.
-      float32Left = 1.0.
-      float64Left :: Float64.
+      float16Left : Float16.
+      float16Left = 1.0f16.
+      float32Left : Float32.
+      float32Left = 1.0f32.
+      float64Left : Float64.
       float64Left = 1.0.
       (Comparable::compare intLeft 2, Comparable::compare floatLeft 2.0,
        Comparable::compare int8Left (toInt8 2), Comparable::compare int16Left (toInt16 2),
@@ -544,7 +508,9 @@ testBundledPreludeShowsPrimitiveValues :: IO ()
 testBundledPreludeShowsPrimitiveValues = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       """
       apostrophe = '\\''.
       backslash = '\\\\'.
@@ -565,39 +531,41 @@ testBundledPreludeSuppliesPrimitiveDefaults :: IO ()
 testBundledPreludeSuppliesPrimitiveDefaults = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       """
-      intDefault :: Int.
+      intDefault : Int.
       intDefault = Default::defaultValue @Int.
-      floatDefault :: Float.
+      floatDefault : Float.
       floatDefault = Default::defaultValue @Float.
-      int8Default :: Int8.
+      int8Default : Int8.
       int8Default = Default::defaultValue @Int8.
-      int16Default :: Int16.
+      int16Default : Int16.
       int16Default = Default::defaultValue @Int16.
-      int32Default :: Int32.
+      int32Default : Int32.
       int32Default = Default::defaultValue @Int32.
-      int64Default :: Int64.
+      int64Default : Int64.
       int64Default = Default::defaultValue @Int64.
-      uint8Default :: UInt8.
+      uint8Default : UInt8.
       uint8Default = Default::defaultValue @UInt8.
-      uint16Default :: UInt16.
+      uint16Default : UInt16.
       uint16Default = Default::defaultValue @UInt16.
-      uint32Default :: UInt32.
+      uint32Default : UInt32.
       uint32Default = Default::defaultValue @UInt32.
-      uint64Default :: UInt64.
+      uint64Default : UInt64.
       uint64Default = Default::defaultValue @UInt64.
-      float16Default :: Float16.
+      float16Default : Float16.
       float16Default = Default::defaultValue @Float16.
-      float32Default :: Float32.
+      float32Default : Float32.
       float32Default = Default::defaultValue @Float32.
-      float64Default :: Float64.
+      float64Default : Float64.
       float64Default = Default::defaultValue @Float64.
-      boolDefault :: Bool.
+      boolDefault : Bool.
       boolDefault = Default::defaultValue @Bool.
-      charDefault :: Char.
+      charDefault : Char.
       charDefault = Default::defaultValue @Char.
-      textDefault :: Text.
+      textDefault : Text.
       textDefault = Default::defaultValue @Text.
       (intDefault == 0, floatDefault == 0.0,
        int8Default == 0, int16Default == 0, int32Default == 0, int64Default == 0,
@@ -615,9 +583,9 @@ testBundledPreludeSuppliesPrimitiveDefaults = do
 testCompileWithoutPreludeRejectsNumericConversionAliases :: IO ()
 testCompileWithoutPreludeRejectsNumericConversionAliases = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         x = toUInt8 1.
         y = toInt 1.
@@ -627,21 +595,18 @@ testCompileWithoutPreludeRejectsNumericConversionAliases = do
       )
   assertEqual
     "public numeric conversion aliases are unavailable without prelude"
-    [ "error: E1001: unbound variable 'toUInt8'",
-      "error: E1001: unbound variable 'toInt'",
-      "error: E1001: unbound variable 'toFloat'"
-    ]
+    ["error: E1001 <standalone>:1:5: unbound variable 'toUInt8'"]
     (map renderDiagnostic (compileErrors result))
 
 testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies :: IO ()
 testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Int) { }.
         True.
@@ -653,12 +618,12 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors result)
   boolResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Bool) { }.
         True.
@@ -670,17 +635,17 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors boolResult)
   floatResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Float) { }.
-        left :: Float.
+        left : Float.
         left = 1.5.
-        right :: Float.
+        right : Float.
         right = 1.5.
         True.
 
@@ -691,18 +656,18 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors floatResult)
   float16Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Float16) { }.
-        left :: Float16.
-        left = 1.5.
-        right :: Float16.
-        right = 1.5.
+        left : Float16.
+        left = 1.5f16.
+        right : Float16.
+        right = 1.5f16.
         True.
 
         """
@@ -712,18 +677,18 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors float16Result)
   float32Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Float32) { }.
-        left :: Float32.
-        left = 1.5.
-        right :: Float32.
-        right = 1.5.
+        left : Float32.
+        left = 1.5f32.
+        right : Float32.
+        right = 1.5f32.
         True.
 
         """
@@ -733,17 +698,17 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors float32Result)
   float64Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       ( """
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         impl Equatable(Float64) { }.
-        left :: Float64.
+        left : Float64.
         left = 1.5.
-        right :: Float64.
+        right : Float64.
         right = 1.5.
         True.
 
@@ -757,11 +722,11 @@ testCompileWithoutPreludeRejectsBundledEqEqualsMethodBodies = do
 testCompileWithoutPreludeRejectsBundledCapabilityFacts :: IO ()
 testCompileWithoutPreludeRejectsBundledCapabilityFacts = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       """
-      x :: @{Equatable(Int)}: Int.
+      x : @{Equatable(Int)}: Int.
       x = 1.
       """
   assertSingleErrorContains
@@ -769,11 +734,11 @@ testCompileWithoutPreludeRejectsBundledCapabilityFacts = do
     "missing class declaration 'Equatable'"
     (compileErrors result)
   widthResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       """
-      x :: @{Num(UInt16)}: UInt16.
+      x : @{Num(UInt16)}: UInt16.
       x = 1.
       """
   assertSingleErrorContains
@@ -784,23 +749,23 @@ testCompileWithoutPreludeRejectsBundledCapabilityFacts = do
 testExplicitPreludeDoesNotInheritBundledImplFacts :: IO ()
 testExplicitPreludeDoesNotInheritBundledImplFacts = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      (Just "class Equatable(a) { }.")
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "class Equatable(a) { }."})
       """
-      x :: @{Equatable(Int)}: Int.
+      x : @{Equatable(Int)}: Int.
       x = 1.
       """
   assertSingleErrorContains
     "explicit prelude uses only supplied impl facts"
-    "missing impl fact 'Equatable(Int)'"
+    "missing impl fact 'Equatable(Int64)'"
     (compileErrors result)
   widthResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      (Just "class Num(a) { }.")
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "class Num(a) { }."})
       """
-      x :: @{Num(UInt16)}: UInt16.
+      x : @{Num(UInt16)}: UInt16.
       x = 1.
       """
   assertSingleErrorContains
@@ -811,17 +776,24 @@ testExplicitPreludeDoesNotInheritBundledImplFacts = do
 testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies :: IO ()
 testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Int) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Int) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       """
       True.
@@ -831,17 +803,24 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors result)
   boolResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Bool) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Bool) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       """
       True.
@@ -851,22 +830,29 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors boolResult)
   floatResult <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Float) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Float) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       ( """
-        left :: Float.
+        left : Float.
         left = 1.5.
-        right :: Float.
+        right : Float.
         right = 1.5.
         True.
 
@@ -877,23 +863,30 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors floatResult)
   float16Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Float16) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Float16) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       ( """
-        left :: Float16.
-        left = 1.5.
-        right :: Float16.
-        right = 1.5.
+        left : Float16.
+        left = 1.5f16.
+        right : Float16.
+        right = 1.5f16.
         True.
 
         """
@@ -903,23 +896,30 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors float16Result)
   float32Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Float32) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Float32) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       ( """
-        left :: Float32.
-        left = 1.5.
-        right :: Float32.
-        right = 1.5.
+        left : Float32.
+        left = 1.5f32.
+        right : Float32.
+        right = 1.5f32.
         True.
 
         """
@@ -929,22 +929,29 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors float32Result)
   float64Result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      ( Just
-          ( """
-            class Equatable(a) {
-            equals :: a -> a -> Bool.
-            }.
-            impl Equatable(Float64) { }.
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              maybe
+                PreludeAbsent
+                (PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>"))
+                ( Just
+                    ( """
+                      class Equatable(a) {
+                      equals : a -> a -> Bool.
+                      }.
+                      impl Equatable(Float64) { }.
 
-            """
-          )
+                      """
+                    )
+                )
+          }
       )
       ( """
-        left :: Float64.
+        left : Float64.
         left = 1.5.
-        right :: Float64.
+        right : Float64.
         right = 1.5.
         True.
 
@@ -955,40 +962,40 @@ testExplicitPreludeDoesNotInheritBundledEqEqualsMethodBodies = do
     "missing impl method body 'Equatable::equals'"
     (compileErrors float64Result)
 
-testCompileWithoutPreludeKeepsNumericConversionKernelBridgesAvailable :: IO ()
-testCompileWithoutPreludeKeepsNumericConversionKernelBridgesAvailable = do
+testCompileWithoutPreludeKeepsNumericConversionKernelBuiltinsAvailable :: IO ()
+testCompileWithoutPreludeKeepsNumericConversionKernelBuiltinsAvailable = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       """
-      x :: UInt8.
-      x = __kernel_toUInt8 1.
+      x : UInt8.
+      x = __kernel_convertInt64ToUInt8 1.
       """
   assertEqual
-    "numeric conversion kernel bridge names remain available without prelude"
+    "numeric conversion kernel builtin names remain available without prelude"
     []
     (compileErrors result)
 
 testCompileWithoutPreludeRejectsPreludeAliases :: IO ()
 testCompileWithoutPreludeRejectsPreludeAliases = do
-  result <- compileSourceWithPrelude defaultWarningSettings Nothing "x = map hd [[1], [2]]."
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x = map hd [[1], [2]]."
   assertEqual
     "public aliases are unavailable without prelude"
-    ["error: E1001: unbound variable 'map'", "error: E1001: unbound variable 'hd'"]
+    ["error: E1001 <standalone>:1:5: unbound variable 'map'"]
     (map renderDiagnostic (compileErrors result))
 
-testCompileWithoutPreludeKeepsKernelBridgeNamesAvailable :: IO ()
-testCompileWithoutPreludeKeepsKernelBridgeNamesAvailable = do
-  result <- compileSourceWithPrelude defaultWarningSettings Nothing "x = __kernel_map __kernel_hd [[1], [2]]."
+testCompileWithoutPreludeKeepsKernelNamesAvailable :: IO ()
+testCompileWithoutPreludeKeepsKernelNamesAvailable = do
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x = __kernel_map __kernel_hd [[1], [2]]."
   assertEqual
-    "kernel bridge names remain available without prelude"
+    "kernel builtin names remain available without prelude"
     []
     (compileErrors result)
 
 testCompileWithoutPreludeStillFailsMissingBinding :: IO ()
 testCompileWithoutPreludeStillFailsMissingBinding = do
-  result <- compileSourceWithPrelude defaultWarningSettings Nothing "__kernel_add seed 1."
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "__kernel_addInt64 seed 1."
   assertSingleErrorContains
     "missing prelude binding still reports unbound variable"
     "E1001"
@@ -1001,14 +1008,14 @@ testExplicitImportModulesStayOutsideBundledPrelude =
     unavailableCases =
       [ ( "Maybe",
           """
-          candidate :: Maybe(Int).
+          candidate : Maybe(Int).
           candidate = 1.
           """,
           "E2009"
         ),
         ( "Result",
           """
-          candidate :: Result(Text, Int).
+          candidate : Result(Text, Int).
           candidate = 1.
           """,
           "E2009"
@@ -1017,20 +1024,20 @@ testExplicitImportModulesStayOutsideBundledPrelude =
         ("Just", "Just 1.", "E1001"),
         ("Err", "Err \"failure\".", "E1001"),
         ("Ok", "Ok 1.", "E1001"),
-        ("Text::empty", "Text::empty.", "E1001"),
-        ("Text::length", "Text::length \"Jazz\".", "E1001"),
-        ("Text::isEmpty", "Text::isEmpty \"\".", "E1001"),
-        ("Text::uncons", "Text::uncons \"Jazz\".", "E1001"),
+        ("Text::empty", "Text::empty.", "E4013"),
+        ("Text::length", "Text::length \"Jazz\".", "E4013"),
+        ("Text::isEmpty", "Text::isEmpty \"\".", "E4013"),
+        ("Text::uncons", "Text::uncons \"Jazz\".", "E4013"),
         ( "IOErrorCategory",
           """
-          candidate :: IOErrorCategory.
+          candidate : IOErrorCategory.
           candidate = 1.
           """,
           "E2009"
         ),
         ( "IOError",
           """
-          candidate :: IOError.
+          candidate : IOError.
           candidate = 1.
           """,
           "E2009"
@@ -1055,7 +1062,7 @@ testExplicitImportModulesStayOutsideBundledPrelude =
 
 assertBundledPreludeNameUnavailable :: (Text, Text, Text) -> IO ()
 assertBundledPreludeNameUnavailable (name, source, expectedCode) = do
-  result <- compileSource defaultWarningSettings source
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions source
   case compileErrors result of
     [diagnostic] -> do
       let rendered = renderDiagnostic diagnostic
@@ -1066,13 +1073,108 @@ assertBundledPreludeNameUnavailable (name, source, expectedCode) = do
 
 testPreludeMethodBesideAliasImport :: IO ()
 testPreludeMethodBesideAliasImport = do
-  result <- runModuleGraphWithPrelude defaultWarningSettings (Just prelude) resolver ["Main"] source
+  result <- runModuleGraph (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") prelude}) disabledRuntimeHost resolver (testModulePath "Main") source
   assertEqual "Prelude method compile errors" [] (runCompileErrors result)
   assertEqual "Prelude method runtime errors" [] (runRuntimeErrors result)
   assertEqual "ordinary Prelude method wins over hidden alias member" (Just "(True, False)") (runOutput result)
   where
-    prelude = "class Inspect(a) { inspect :: a -> Bool. }. impl Inspect(Int) { inspect = \\(item) -> True. }."
+    prelude = "class Inspect(a) { inspect : a -> Bool. }. impl Inspect(Int) { inspect = \\(item) -> True. }."
     resolver = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
-    source "src/Main.jz" = pure (Just "module Main { import Other as Other. (inspect 1, Other::inspect 1). }")
-    source "src/Other.jz" = pure (Just "module Other (value inspect) { inspect = \\(item) -> False. }")
-    source _ = pure Nothing
+    source "src/Main.jz" = pure (SourceLoaded "module Main { import Other as Other. (inspect 1, Other::inspect 1). }")
+    source "src/Other.jz" = pure (SourceLoaded "module Other (value inspect) { inspect = \\(item) -> False. }")
+    source _ = pure SourceMissing
+
+testStandaloneImportRejected :: IO ()
+testStandaloneImportRejected = do
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "import Missing. 1."
+  assertSingleErrorContains "source import" "module loader" (compileErrors result)
+
+testPreludeImportRejected :: IO ()
+testPreludeImportRejected = do
+  result <- compileSource SourceIdentity.standaloneSourceFile (noPreludeOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "import Missing. seed = 1."}) "1."
+  assertSingleErrorContains "Prelude import" "module loader" (compileErrors result)
+
+testStandalonePhantomExport :: IO ()
+testStandalonePhantomExport = do
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "module Main (missing) { 1. }"
+  assertSingleErrorContains "missing export" "E4015" (compileErrors result)
+
+testPreludeExportSelection :: IO ()
+testPreludeExportSelection = do
+  let options =
+        noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                "module Prelude (public) { private = 41. public = __kernel_addInt64 private 1. }"
+          }
+  exposed <- runSource SourceIdentity.standaloneSourceFile options disabledRuntimeHost "public."
+  assertEqual "public binding compiles" [] (runCompileErrors exposed)
+  assertEqual "private dependency evaluates" [] (runRuntimeErrors exposed)
+  assertEqual "public result" (Just "42") (runOutput exposed)
+  hidden <- compileSource SourceIdentity.standaloneSourceFile options "private."
+  assertSingleErrorContains "private name stays private" "E1001" (compileErrors hidden)
+
+testPreludeOperatorVisibility :: IO ()
+testPreludeOperatorVisibility = do
+  let options =
+        noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                "module Prelude ((%%)) { operator %% tier 2. (%%) = __kernel_addInt64. }"
+          }
+      resolver = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
+      source "src/Main.jz" = pure (SourceLoaded "module Main { 1 %% 2. }")
+      source _ = pure SourceMissing
+  standalone <- runSource SourceIdentity.standaloneSourceFile options disabledRuntimeHost "1 %% 2."
+  loaded <- runModuleGraph options disabledRuntimeHost resolver (testModulePath "Main") source
+  mapM_
+    ( \result -> do
+        assertEqual "ambient operator compiles" [] (runCompileErrors result)
+        assertEqual "ambient operator executes" [] (runRuntimeErrors result)
+        assertEqual "ambient operator result" (Just "3") (runOutput result)
+    )
+    [standalone, loaded]
+  let privateOptions =
+        noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                "module Prelude () { operator %% tier 2. (%%) = __kernel_addInt64. }"
+          }
+  hidden <- compileSource SourceIdentity.standaloneSourceFile privateOptions "1 %% 2."
+  assertSingleErrorContains "private fixity stays private" "not declared" (compileErrors hidden)
+
+testBodyBeforeExport :: IO ()
+testBodyBeforeExport = do
+  standalone <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      "module Main (missing) { answer = Missing::answer. }"
+  prelude <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      ( noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                "module Prelude (missing) { answer = Missing::answer. }"
+          }
+      )
+      "1."
+  loaded <-
+    compileModuleGraph
+      noPreludeOptions
+      (ModuleResolutionConfig ["src"] ".jz")
+      (testModulePath "Main")
+      ( \path ->
+          pure $
+            if path == "src/Main.jz"
+              then SourceLoaded "module Main (missing) { answer = Missing::answer. }"
+              else SourceMissing
+      )
+  mapM_
+    (\result -> assertSingleErrorContains "body before export" "E4013" (compileErrors result))
+    [standalone, prelude, loaded]

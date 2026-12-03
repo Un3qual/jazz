@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import zlib
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 
@@ -375,18 +376,23 @@ def verify_docs(archive: CheckedArchive) -> None:
             )
 
 
-def decode_json(archive: CheckedArchive, name: str) -> object:
+def decode_json(read: Callable[[str], bytes], name: str) -> object:
     try:
-        return json.loads(archive.read(name))
+        return json.loads(read(name))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise VerificationError(f"archive JSON is invalid: {name}") from error
 
 
 def verify_evidence(archive: CheckedArchive, version: str) -> None:
-    files = archive.regular_files()
+    verify_evidence_contents(archive.regular_files(), archive.read, f"release-{version}")
+
+
+def verify_evidence_contents(
+    files: set[str], read: Callable[[str], bytes], expected_label: str
+) -> None:
     if "manifest.json" not in files:
         raise VerificationError("benchmark evidence is missing manifest.json")
-    manifest = decode_json(archive, "manifest.json")
+    manifest = decode_json(read, "manifest.json")
     if not isinstance(manifest, dict) or set(manifest) != {"schema_version", "artifacts"}:
         raise VerificationError("artifact manifest has an invalid structure")
     if manifest["schema_version"] != 1 or not isinstance(manifest["artifacts"], list):
@@ -409,15 +415,15 @@ def verify_evidence(archive: CheckedArchive, version: str) -> None:
     if set(entries) != evidence_files:
         raise VerificationError("artifact manifest does not name every evidence file exactly once")
     for path, expected_digest in entries.items():
-        actual_digest = hashlib.sha256(archive.read(path)).hexdigest()
+        actual_digest = hashlib.sha256(read(path)).hexdigest()
         if actual_digest != expected_digest:
             raise VerificationError(f"artifact manifest SHA-256 mismatch: {path}")
 
     missing = sorted(EVIDENCE_FILES - evidence_files)
     if missing:
         raise VerificationError("benchmark evidence is missing required files: " + ", ".join(missing))
-    corpus_one = archive.read("corpus/pass-one.txt")
-    corpus_two = archive.read("corpus/pass-two.txt")
+    corpus_one = read("corpus/pass-one.txt")
+    corpus_two = read("corpus/pass-two.txt")
     if not corpus_one or corpus_one != corpus_two:
         raise VerificationError("program corpus evidence must be nonempty and identical")
 
@@ -454,8 +460,8 @@ def verify_evidence(archive: CheckedArchive, version: str) -> None:
         ),
     )
     for label, first_path, second_path, require_nonempty in determinism_pairs:
-        first_contents = archive.read(first_path)
-        second_contents = archive.read(second_path)
+        first_contents = read(first_path)
+        second_contents = read(second_path)
         if require_nonempty and (not first_contents or not second_contents):
             raise VerificationError(f"determinism evidence must be nonempty: {label}")
         if first_contents != second_contents:
@@ -465,7 +471,7 @@ def verify_evidence(archive: CheckedArchive, version: str) -> None:
         "determinism/profile-one.speedscope.json",
         "determinism/profile-two.speedscope.json",
     ):
-        if not isinstance(decode_json(archive, profile), dict):
+        if not isinstance(decode_json(read, profile), dict):
             raise VerificationError(f"Speedscope evidence must be a JSON object: {profile}")
 
     results_paths = sorted(name for name in evidence_files if name.endswith("/results.csv"))
@@ -476,17 +482,16 @@ def verify_evidence(archive: CheckedArchive, version: str) -> None:
     environment_path = PurePosixPath(environment_paths[0])
     if results_path.parent != environment_path.parent or len(results_path.parts) != 4:
         raise VerificationError("benchmark results and metadata paths do not form one owned run")
-    expected_label = f"release-{version}"
     if results_path.parts[:2] != ("benchmarks", expected_label):
         raise VerificationError("benchmark evidence label does not match the release version")
 
     try:
-        rows = list(csv.reader(archive.read(results_paths[0]).decode("utf-8").splitlines()))
+        rows = list(csv.reader(read(results_paths[0]).decode("utf-8").splitlines()))
     except UnicodeError as error:
         raise VerificationError("benchmark results.csv is not UTF-8") from error
     if len(rows) < 2 or not rows[0] or any(not heading for heading in rows[0]):
         raise VerificationError("benchmark results.csv has no timing data")
-    metadata = decode_json(archive, environment_paths[0])
+    metadata = decode_json(read, environment_paths[0])
     if not isinstance(metadata, dict) or metadata.get("schema_version") != 2:
         raise VerificationError("benchmark environment metadata has an unsupported schema")
     if metadata.get("environment_label") != expected_label:
@@ -540,15 +545,32 @@ def verify_release_directory(release_directory: Path) -> tuple[str, str]:
 
 
 def main(arguments: list[str]) -> int:
-    if len(arguments) != 1:
-        print("usage: verify-artifacts.py <release-directory>", file=sys.stderr)
+    directory_mode = len(arguments) == 3 and arguments[0] == "--evidence-directory"
+    if not directory_mode and len(arguments) != 1:
+        print(
+            "usage: verify-artifacts.py <release-directory>\n"
+            "       verify-artifacts.py --evidence-directory <directory> <label>",
+            file=sys.stderr,
+        )
         return 2
     try:
-        version, system = verify_release_directory(Path(arguments[0]).resolve())
+        if directory_mode:
+            directory = Path(arguments[1]).resolve()
+            files = {
+                path.relative_to(directory).as_posix()
+                for path in directory.rglob("*")
+                if path.is_file()
+            }
+            verify_evidence_contents(
+                files, lambda name: (directory / name).read_bytes(), arguments[2]
+            )
+            print(f"Verified Jazz release evidence for {arguments[2]}.")
+        else:
+            version, system = verify_release_directory(Path(arguments[0]).resolve())
+            print(f"Verified Jazz alpha artifacts for {version} ({system}).")
     except (OSError, VerificationError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    print(f"Verified Jazz alpha artifacts for {version} ({system}).")
     return 0
 
 

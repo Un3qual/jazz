@@ -4,44 +4,45 @@ module Main (main) where
 
 import Control.Applicative ((<|>))
 import qualified Data.Text as Text
-import Jazz.Compiler.DiagnosticCatalog
-  ( ErrorCode (E0001),
-  )
 import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
-    diagnosticPrimarySpan,
+  ( diagnosticPrimarySpan,
     diagnosticSummary,
   )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Keywords (Keyword (..))
 import Jazz.Compiler.Parser.Failure
   ( ParserEncountered (..),
     ParserFailure (..),
     ParserFailureReason (..),
+    parserFailureDiagnostic,
   )
 import Jazz.Compiler.Parser.Lexer
-  ( Token (..),
+  ( LexedSource (..),
+    Token (..),
     TokenKind (..),
-    isImmediatelyAfter,
-    tokenize,
+    tokenizeDetailed,
   )
 import Jazz.Compiler.Parser.TestSupport
   ( lexSource,
+    runTokenParserPrefix,
+    runTokenStreamParserPrefixDetailed,
+    tokenStreamToList,
+    tokenize,
   )
 import Jazz.Compiler.Parser.TokenParser
   ( Parser,
-    parseIdentifier,
-    parseTokenKind,
-    runTokenParser,
+    parseToken,
     runTokenParserDetailed,
-    runTokenParserPrefix,
-    runTokenStreamParserPrefix,
+    withConsumedSpan,
+    withParsedSpan,
   )
 import Jazz.Compiler.Parser.TokenStream
-  ( tokenStreamFromList,
-    tokenStreamToList,
+  ( TokenStream,
+    tokenStreamFromList,
   )
+import Jazz.Compiler.SourceSpan (SourceSpan (..), pointSpan, rangeSpan)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
@@ -49,27 +50,34 @@ import Jazz.TestHarness
     failTest,
     runTestSuite,
   )
+import Text.Megaparsec (Stream (takeN_))
 
 main :: IO ()
 main = runTestSuite "TokenParser" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("runs a Megaparsec token parser over lexer tokens", testRunTokenParser),
+  [ ("reserves declaration and export keywords", testReservedKeywords),
+    ("takes maximal operator runs", testMaximalOperators),
+    ("keeps complete numeric lexemes", testCompleteNumbers),
+    ("runs a Megaparsec token parser over lexer tokens", testRunTokenParser),
+    ("parsed spans use a lazy fallback only for empty consumption", testParsedSpanFallback),
+    ("range adapters preserve unused metadata and payload demand", testRangeAdapterDemand),
     ("prefix parser returns the unconsumed token stream", testRunTokenParserPrefixReturnsRemainder),
     ("indexed prefix parser returns an exact shared remainder", testIndexedPrefixParserReturnsRemainder),
+    ("nonpositive token requests produce an empty chunk without demanding input", testEmptyTokenChunk),
     ("detailed token failures preserve expected and found syntax", testDetailedTokenFailure),
     ("detailed end-of-input failures have no token span", testDetailedEndOfInputFailure),
     ("detailed trailing-token failures preserve the offending token", testDetailedTrailingTokenFailure),
     ("token alternatives preserve consumption and exact error ranges", testTokenAlternativeConsumption),
     ("trailing-token diagnostics preserve the offending token", testTrailingTokenDiagnostic),
-    ("recognizes lexically adjacent tokens", testRecognizesLexicallyAdjacentTokens),
     ("tokenizes then as a reserved keyword", testTokenizesThenKeyword),
     ("tokenizes value as a reserved keyword", testTokenizesValueKeyword),
     ("tokenizes Char and Text literals", testTokenizesCharAndTextLiterals),
     ("decodes Char and Text escapes", testDecodesCharAndTextEscapes),
     ("preserves derived and zero-padded lexemes", testPreservesDerivedAndZeroPaddedLexemes),
     ("preserves quoted literal lexemes and spans", testPreservesQuotedLiteralLexemesAndSpans),
+    ("preserves quoted chunk boundaries and Unicode positions", testQuotedChunkBoundaries),
     ("preserves first-character lexer dispatch contracts", testFirstCharacterLexerDispatch),
     ("preserves standalone and signed-looking minus adjacency", testMinusAdjacency),
     ("accepts ignored input terminated by end of input", testIgnoredInputAtEndOfInput),
@@ -80,16 +88,98 @@ tests =
     ("renders invalid character lexer diagnostics", testInvalidCharacterLexerDiagnostic)
   ]
 
+testEmptyTokenChunk :: IO ()
+testEmptyTokenChunk = mapM_ check [-1, 0]
+  where
+    check requested = case takeN_ requested (error "empty chunk demanded input" :: TokenStream) of
+      Just (chunk, _) -> assertEqual "empty token chunk" [] (tokenStreamToList chunk)
+      Nothing -> failTest "nonpositive token request returned Nothing"
+
+testReservedKeywords :: IO ()
+testReservedKeywords = do
+  tokens <- lexSource "class impl operator of value type constructor"
+  assertEqual "reserved keywords" (replicate 7 False) (map ordinaryIdentifier tokens)
+  where
+    ordinaryIdentifier token = case tokenKind token of
+      TIdentifier _ -> True
+      _ -> False
+
+testMaximalOperators :: IO ()
+testMaximalOperators = do
+  tokens <- lexSource "<=+ ==+ $+ -> => = :: : @"
+  assertEqual
+    "maximal operators"
+    ["<=+", "==+", "$+", "->", "=>", "=", "::", ":", "@"]
+    (map tokenLexeme tokens)
+
+testCompleteNumbers :: IO ()
+testCompleteNumbers = do
+  tokens <- lexSource "001.020f32 3.0f16 4.0f64 1. 2 . 3 4.0 f32"
+  assertEqual
+    "complete numeric lexemes"
+    ["001.020f32", "3.0f16", "4.0f64", "1", ".", "2", ".", "3", "4.0", "f32"]
+    (map tokenLexeme tokens)
+
 testRunTokenParser :: IO ()
 testRunTokenParser = do
   tokens <- lexSource "entry = 42."
   assertEqual
     "parsed token stream"
     (Right ("entry", TEquals, 42, TDot))
-    ( runTokenParser
+    ( runTokenParserDetailed
         "token parser spec"
-        ((,,,) <$> parseIdentifier <*> parseTokenKind TEquals <*> parseInteger <*> parseTokenKind TDot)
+        ((,,,) <$> parseEntry <*> parseTokenKind TEquals <*> parseInteger <*> parseTokenKind TDot)
         tokens
+    )
+
+testParsedSpanFallback :: IO ()
+testParsedSpanFallback = do
+  assertEqual
+    "empty consumption uses the fallback"
+    (Right (pointSpan 3 7, ()))
+    (runTokenParserDetailed "empty span" (withParsedSpan (pointSpan 3 7) (pure ())) [])
+  tokens <- either (failTest . renderDiagnostic) pure (tokenize "\n  module")
+  assertEqual
+    "consumed range does not demand the fallback"
+    (Right (rangeSpan 2 3 2 9, TKeyword KeywordModule))
+    ( runTokenParserDetailed
+        "consumed span"
+        ( withParsedSpan
+            (error "consumed parser demanded the fallback")
+            (tokenKind <$> parseToken (TKeyword KeywordModule))
+        )
+        tokens
+    )
+
+testRangeAdapterDemand :: IO ()
+testRangeAdapterDemand = do
+  let at = SourceSpan 3 7 (error "unused endpoint") (error "unused source path")
+      tokens = [Token TDot (error "unused lexeme") at]
+      value = 17 <$ parseToken TDot :: Parser Int
+      run parser = runTokenParserDetailed "range demand" parser tokens
+  assertEqual
+    "unused consumed span fields"
+    (Right 17)
+    (run (withConsumedSpan (\_ result -> result) value))
+  assertEqual
+    "unused parsed span and fallback"
+    (Right 17)
+    (run (snd <$> withParsedSpan (error "unused fallback") value))
+  assertEqual
+    "empty consumption skips locate"
+    (Right 17)
+    ( runTokenParserDetailed
+        "empty range"
+        (withConsumedSpan (error "empty locate") (pure (17 :: Int)))
+        []
+    )
+  assertEqual
+    "empty range leaves its payload deferred"
+    (Right (pointSpan 3 7))
+    ( runTokenParserDetailed
+        "empty payload"
+        (fst <$> withParsedSpan (pointSpan 3 7) (pure (error "unused payload" :: Int)))
+        []
     )
 
 testRunTokenParserPrefixReturnsRemainder :: IO ()
@@ -98,7 +188,7 @@ testRunTokenParserPrefixReturnsRemainder = do
   assertEqual
     "prefix result"
     (Right ("entry", [TDot]))
-    (fmap (fmap (map tokenKind)) (runTokenParserPrefix "identifier prefix" parseIdentifier tokens))
+    (fmap (fmap (map tokenKind)) (runTokenParserPrefix "identifier prefix" parseEntry tokens))
 
 testIndexedPrefixParserReturnsRemainder :: IO ()
 testIndexedPrefixParserReturnsRemainder = do
@@ -108,9 +198,9 @@ testIndexedPrefixParserReturnsRemainder = do
     (Right ("entry", [TDot, TIdentifier "trailing", TDot]))
     ( fmap
         (fmap (map tokenKind . tokenStreamToList))
-        ( runTokenStreamParserPrefix
+        ( runTokenStreamParserPrefixDetailed
             "indexed identifier prefix"
-            parseIdentifier
+            parseEntry
             (tokenStreamFromList tokens)
         )
     )
@@ -122,15 +212,14 @@ testDetailedTokenFailure = do
     "detailed token failure"
     ( Left
         ParserFailure
-          { parserFailureCode = E0001,
-            parserFailureSpan = Just (SourceSpan 1 7),
+          { parserFailureSpan = Just (pointSpan 1 7),
             parserFailureReason =
               ExpectedSyntax
-                "'='"
-                (ParserFoundToken (TInt 42) "42")
+                ["'='"]
+                (ParserFoundToken "42")
           }
     )
-    (runTokenParserDetailed "token parser spec" (parseIdentifier *> parseTokenKind TEquals) tokens)
+    (runTokenParserDetailed "token parser spec" (parseEntry *> parseTokenKind TEquals) tokens)
 
 testDetailedEndOfInputFailure :: IO ()
 testDetailedEndOfInputFailure = do
@@ -139,12 +228,11 @@ testDetailedEndOfInputFailure = do
     "detailed end-of-input failure"
     ( Left
         ParserFailure
-          { parserFailureCode = E0001,
-            parserFailureSpan = Nothing,
-            parserFailureReason = ExpectedSyntax "'='" ParserEndOfInput
+          { parserFailureSpan = Nothing,
+            parserFailureReason = ExpectedSyntax ["'='"] ParserEndOfInput
           }
     )
-    (runTokenParserDetailed "token parser spec" (parseIdentifier *> parseTokenKind TEquals) tokens)
+    (runTokenParserDetailed "token parser spec" (parseEntry *> parseTokenKind TEquals) tokens)
 
 testDetailedTrailingTokenFailure :: IO ()
 testDetailedTrailingTokenFailure = do
@@ -153,15 +241,14 @@ testDetailedTrailingTokenFailure = do
     "detailed trailing-token failure"
     ( Left
         ParserFailure
-          { parserFailureCode = E0001,
-            parserFailureSpan = Just (SourceSpan 1 7),
+          { parserFailureSpan = Just (pointSpan 1 7),
             parserFailureReason =
               ExpectedSyntax
-                "end of input"
-                (ParserFoundToken (TInt 42) "42")
+                ["end of input"]
+                (ParserFoundToken "42")
           }
     )
-    (runTokenParserDetailed "token parser spec" parseIdentifier tokens)
+    (runTokenParserDetailed "token parser spec" parseEntry tokens)
 
 testTokenAlternativeConsumption :: IO ()
 testTokenAlternativeConsumption =
@@ -171,37 +258,33 @@ testTokenAlternativeConsumption =
       assertEqual
         "non-consuming mismatch permits the next alternative"
         (Right (TInt 42))
-        (runTokenParserDetailed "alternative" ((parseTokenKind TEquals <|> (TEquals <$ parseIdentifier)) *> parseTokenKind (TInt 42)) tokens)
+        (runTokenParserDetailed "alternative" ((parseTokenKind TEquals <|> (TEquals <$ parseEntry)) *> parseTokenKind (TInt 42)) tokens)
       assertEqual
         "consumed identifier commits the failure and retains its range"
-        (Left (ParserFailure E0001 (Just (SourceRange 1 7 1 9)) (ExpectedSyntax "'='" (ParserFoundToken (TInt 42) "42"))))
-        (runTokenParserDetailed "committed alternative" ((parseIdentifier *> parseTokenKind TEquals) <|> (TEquals <$ parseIdentifier <* parseTokenKind (TInt 42))) tokens)
+        (Left (ParserFailure (Just (rangeSpan 1 7 1 9)) (ExpectedSyntax ["'='"] (ParserFoundToken "42"))))
+        (runTokenParserDetailed "committed alternative" ((parseEntry *> parseTokenKind TEquals) <|> (TEquals <$ parseEntry <* parseTokenKind (TInt 42))) tokens)
+      assertEqual
+        "tied alternatives keep a useful expected/found diagnostic and range"
+        (Left (ParserFailure (Just (rangeSpan 1 7 1 9)) (ExpectedSyntax ["'('", "'='"] (ParserFoundToken "42"))))
+        (runTokenParserDetailed "tied alternatives" (parseEntry *> (parseTokenKind TEquals <|> parseTokenKind TLParen)) tokens)
 
 testTrailingTokenDiagnostic :: IO ()
 testTrailingTokenDiagnostic = do
   tokens <- lexSource "entry 42."
-  case runTokenParser "token parser spec" parseIdentifier tokens of
-    Left diagnostic -> do
-      assertEqual "trailing-token diagnostic span" (Just (SourceSpan 1 7)) (diagnosticPrimarySpan diagnostic)
+  case runTokenParserDetailed "token parser spec" parseEntry tokens of
+    Left failure -> do
+      let diagnostic = parserFailureDiagnostic failure
+      assertEqual "trailing-token diagnostic span" (Just (pointSpan 1 7)) (diagnosticPrimarySpan diagnostic)
       assertContains "trailing-token diagnostic summary" "expected end of input, found '42'" (diagnosticSummary diagnostic)
     Right value ->
       failTest ("expected trailing-token diagnostic, got " <> value)
-
-testRecognizesLexicallyAdjacentTokens :: IO ()
-testRecognizesLexicallyAdjacentTokens = do
-  tokens <- lexSource "left::member right :: member"
-  case tokens of
-    left : compactColon : _ : right : spacedColon : _ -> do
-      assertEqual "compact separator adjacency" True (isImmediatelyAfter left compactColon)
-      assertEqual "spaced separator adjacency" False (isImmediatelyAfter right spacedColon)
-    _ -> failTest "expected two qualified-name token groups"
 
 testTokenizesThenKeyword :: IO ()
 testTokenizesThenKeyword = do
   tokens <- lexSource "if condition then yes else no"
   assertEqual
     "conditional keyword token kinds"
-    [TIf, TIdentifier "condition", TThen, TIdentifier "yes", TElse, TIdentifier "no"]
+    [(TKeyword KeywordIf), TIdentifier "condition", (TKeyword KeywordThen), TIdentifier "yes", (TKeyword KeywordElse), TIdentifier "no"]
     (map tokenKind tokens)
 
 testTokenizesValueKeyword :: IO ()
@@ -209,7 +292,7 @@ testTokenizesValueKeyword = do
   tokens <- lexSource "value answer"
   assertEqual
     "value keyword token kinds"
-    [TValue, TIdentifier "answer"]
+    [(TKeyword KeywordValue), TIdentifier "answer"]
     (map tokenKind tokens)
 
 testTokenizesCharAndTextLiterals :: IO ()
@@ -244,8 +327,27 @@ testPreservesQuotedLiteralLexemesAndSpans = do
   tokens <- lexSource "'\\u{41}' \"a\\n\""
   assertEqual
     "literal lexemes and spans"
-    [("'\\u{41}'", SourceSpan 1 1), ("\"a\\n\"", SourceSpan 1 10)]
+    [("'\\u{41}'", pointSpan 1 1), ("\"a\\n\"", pointSpan 1 10)]
     [(tokenLexeme token, tokenSpan token) | token <- tokens]
+
+testQuotedChunkBoundaries :: IO ()
+testQuotedChunkBoundaries = do
+  let run = Text.replicate 256 "λ漢🎷"
+      raw = "\"" <> run <> "\\n\\u{1F3B7}\\t" <> run <> "\""
+      -- λ occupies one source column; 漢 and 🎷 occupy two each.
+      endColumn = 9 + 2 * 256 * 5 + Text.length "\"\\n\\u{1F3B7}\\t\""
+      source = "\t" <> raw <> " '🎷' next"
+  case tokenizeDetailed source of
+    Left failure -> failTest (Text.pack (show failure))
+    Right lexed -> do
+      assertEqual
+        "decoded chunks, original lexemes and complete spans"
+        [ (TText (run <> "\n🎷\t" <> run), raw, rangeSpan 1 9 1 endColumn),
+          (TChar '🎷', "'🎷'", rangeSpan 1 (endColumn + 1) 1 (endColumn + 5)),
+          (TIdentifier "next", "next", rangeSpan 1 (endColumn + 6) 1 (endColumn + 10))
+        ]
+        [(tokenKind token, tokenLexeme token, tokenSpan token) | token <- lexedTokens lexed]
+      assertEqual "EOF position after quoted chunks" (pointSpan 1 (endColumn + 10)) (lexedEnd lexed)
 
 testFirstCharacterLexerDispatch :: IO ()
 testFirstCharacterLexerDispatch = do
@@ -263,44 +365,44 @@ testFirstCharacterLexerDispatch = do
   tokens <- lexSource source
   assertEqual
     "ordered lexer dispatch tokens"
-    [ (TChar 'a', "'a'", SourceSpan 2 3),
-      (TText "text", "\"text\"", SourceSpan 3 1),
-      (TInt 7, "007", SourceSpan 4 1),
-      (TIdentifier "alpha_2", "alpha_2", SourceSpan 5 1),
-      (TIdentifier "_private", "_private", SourceSpan 5 9),
-      (TColonColon, "::", SourceSpan 6 1),
-      (TColon, ":", SourceSpan 6 4),
-      (TAt, "@", SourceSpan 6 6),
-      (TEquals, "=", SourceSpan 6 8),
-      (TLambda, "\\", SourceSpan 6 10),
-      (TDot, ".", SourceSpan 6 12),
-      (TLBrace, "{", SourceSpan 6 14),
-      (TRBrace, "}", SourceSpan 6 16),
-      (TLParen, "(", SourceSpan 6 18),
-      (TRParen, ")", SourceSpan 6 20),
-      (TLBracket, "[", SourceSpan 6 22),
-      (TRBracket, "]", SourceSpan 6 24),
-      (TComma, ",", SourceSpan 6 26),
-      (TOperator "==", "==", SourceSpan 7 1),
-      (TOperator "=>", "=>", SourceSpan 7 4),
-      (TOperator "!=", "!=", SourceSpan 7 7),
-      (TOperator "!~", "!~", SourceSpan 7 10),
-      (TOperator "<=", "<=", SourceSpan 7 13),
-      (TOperator "<<", "<<", SourceSpan 7 16),
-      (TOperator ">=", ">=", SourceSpan 7 19),
-      (TOperator ">>", ">>", SourceSpan 7 22),
-      (TOperator "+++", "+++", SourceSpan 7 25),
-      (TArrow, "->", SourceSpan 7 29),
-      (TOperator "--", "--", SourceSpan 7 32),
-      (TOperator "**", "**", SourceSpan 7 35),
-      (TOperator "//", "//", SourceSpan 7 38),
-      (TOperator "||", "||", SourceSpan 7 41),
-      (TOperator "%%", "%%", SourceSpan 7 44),
-      (TOperator "&&", "&&", SourceSpan 7 47),
-      (TOperator "??", "??", SourceSpan 7 50),
-      (TOperator "^^", "^^", SourceSpan 7 53),
-      (TOperator "~~", "~~", SourceSpan 7 56),
-      (TOperator "$", "$", SourceSpan 7 59)
+    [ (TChar 'a', "'a'", pointSpan 2 3),
+      (TText "text", "\"text\"", pointSpan 3 1),
+      (TInt 7, "007", pointSpan 4 1),
+      (TIdentifier "alpha_2", "alpha_2", pointSpan 5 1),
+      (TIdentifier "_private", "_private", pointSpan 5 9),
+      (TColonColon, "::", pointSpan 6 1),
+      (TColon, ":", pointSpan 6 4),
+      (TAt, "@", pointSpan 6 6),
+      (TEquals, "=", pointSpan 6 8),
+      (TLambda, "\\", pointSpan 6 10),
+      (TDot, ".", pointSpan 6 12),
+      (TLBrace, "{", pointSpan 6 14),
+      (TRBrace, "}", pointSpan 6 16),
+      (TLParen, "(", pointSpan 6 18),
+      (TRParen, ")", pointSpan 6 20),
+      (TLBracket, "[", pointSpan 6 22),
+      (TRBracket, "]", pointSpan 6 24),
+      (TComma, ",", pointSpan 6 26),
+      (TOperator "==", "==", pointSpan 7 1),
+      (TOperator "=>", "=>", pointSpan 7 4),
+      (TOperator "!=", "!=", pointSpan 7 7),
+      (TOperator "!~", "!~", pointSpan 7 10),
+      (TOperator "<=", "<=", pointSpan 7 13),
+      (TOperator "<<", "<<", pointSpan 7 16),
+      (TOperator ">=", ">=", pointSpan 7 19),
+      (TOperator ">>", ">>", pointSpan 7 22),
+      (TOperator "+++", "+++", pointSpan 7 25),
+      (TArrow, "->", pointSpan 7 29),
+      (TOperator "--", "--", pointSpan 7 32),
+      (TOperator "**", "**", pointSpan 7 35),
+      (TOperator "//", "//", pointSpan 7 38),
+      (TOperator "||", "||", pointSpan 7 41),
+      (TOperator "%%", "%%", pointSpan 7 44),
+      (TOperator "&&", "&&", pointSpan 7 47),
+      (TOperator "??", "??", pointSpan 7 50),
+      (TOperator "^^", "^^", pointSpan 7 53),
+      (TOperator "~~", "~~", pointSpan 7 56),
+      (TOperator "$", "$", pointSpan 7 59)
     ]
     [(tokenKind token, tokenLexeme token, tokenSpan token) | token <- tokens]
 
@@ -309,18 +411,13 @@ testMinusAdjacency = do
   tokens <- lexSource "- -1 - 1"
   assertEqual
     "minus token kinds, lexemes, and spans"
-    [ (TOperator "-", "-", SourceSpan 1 1),
-      (TOperator "-", "-", SourceSpan 1 3),
-      (TInt 1, "1", SourceSpan 1 4),
-      (TOperator "-", "-", SourceSpan 1 6),
-      (TInt 1, "1", SourceSpan 1 8)
+    [ (TOperator "-", "-", pointSpan 1 1),
+      (TOperator "-", "-", pointSpan 1 3),
+      (TInt 1, "1", pointSpan 1 4),
+      (TOperator "-", "-", pointSpan 1 6),
+      (TInt 1, "1", pointSpan 1 8)
     ]
     [(tokenKind token, tokenLexeme token, tokenSpan token) | token <- tokens]
-  case tokens of
-    _ : compactMinus : compactInteger : spacedMinus : spacedInteger : [] -> do
-      assertEqual "signed-looking integer adjacency" True (isImmediatelyAfter compactMinus compactInteger)
-      assertEqual "spaced integer adjacency" False (isImmediatelyAfter spacedMinus spacedInteger)
-    _ -> failTest "expected standalone, compact, and spaced minus token groups"
 
 testIgnoredInputAtEndOfInput :: IO ()
 testIgnoredInputAtEndOfInput =
@@ -350,17 +447,17 @@ testLexerDispatchFailureDiagnostics =
     )
     [ ( "malformed character literal",
         "'ab'",
-        SourceSpan 1 1,
+        pointSpan 1 1,
         "character literal must contain exactly one Unicode scalar"
       ),
       ( "unterminated text literal",
         "  \"text",
-        SourceSpan 1 3,
+        pointSpan 1 3,
         "unterminated text literal"
       ),
       ( "unexpected character after ignored input",
         "# ignored\n  `",
-        SourceSpan 2 3,
+        pointSpan 2 3,
         "unexpected character '`'"
       )
     ]
@@ -398,11 +495,12 @@ testRejectsMalformedCharAndTextLiterals = do
 testTokenParserDiagnostic :: IO ()
 testTokenParserDiagnostic = do
   tokens <- lexSource "entry 42."
-  let result = runTokenParser "token parser spec" (parseIdentifier *> parseTokenKind TEquals) tokens
+  let result = runTokenParserDetailed "token parser spec" (parseEntry *> parseTokenKind TEquals) tokens
   case result of
-    Left diagnostic -> do
+    Left failure -> do
+      let diagnostic = parserFailureDiagnostic failure
       assertContains "diagnostic" "expected '='" (renderDiagnostic diagnostic)
-      assertEqual "diagnostic primary span" (Just (SourceSpan 1 7)) (diagnosticPrimarySpan diagnostic)
+      assertEqual "diagnostic primary span" (Just (pointSpan 1 7)) (diagnosticPrimarySpan diagnostic)
       assertEqual "diagnostic summary excludes rendered coordinates" False ("1:7" `Text.isInfixOf` diagnosticSummary diagnostic)
     Right value ->
       fail ("expected diagnostic, got " <> show value)
@@ -416,9 +514,9 @@ testLiteralTokenParserDiagnostics = do
         ]
   mapM_
     ( \(label, expectedKind, expectedMessage) ->
-        case runTokenParser "literal token diagnostic" (parseTokenKind expectedKind) tokens of
-          Left diagnostic ->
-            assertContains label expectedMessage (renderDiagnostic diagnostic)
+        case runTokenParserDetailed "literal token diagnostic" (parseTokenKind expectedKind) tokens of
+          Left failure ->
+            assertContains label expectedMessage (renderDiagnostic (parserFailureDiagnostic failure))
           Right value ->
             failTest (label <> ": expected diagnostic, got " <> Text.pack (show value))
     )
@@ -429,10 +527,13 @@ testInvalidCharacterLexerDiagnostic =
   case tokenize "entry ` 42." of
     Left diagnostic -> do
       assertContains "lexer diagnostic" "unexpected character '`'" (renderDiagnostic diagnostic)
-      assertEqual "lexer diagnostic primary span" (Just (SourceSpan 1 7)) (diagnosticPrimarySpan diagnostic)
+      assertEqual "lexer diagnostic primary span" (Just (pointSpan 1 7)) (diagnosticPrimarySpan diagnostic)
       assertEqual "lexer summary excludes rendered coordinates" False ("1:7" `Text.isInfixOf` diagnosticSummary diagnostic)
     Right tokens ->
       failTest ("expected invalid character diagnostic, got tokens " <> Text.pack (show tokens))
+
+parseTokenKind :: TokenKind -> Parser TokenKind
+parseTokenKind expected = tokenKind <$> parseToken expected
 
 parseInteger :: Parser Integer
 parseInteger = do
@@ -440,3 +541,6 @@ parseInteger = do
   case token of
     TInt value -> pure value
     _ -> fail "expected integer token"
+
+parseEntry :: Parser Text.Text
+parseEntry = tokenLexeme <$> parseToken (TIdentifier "entry")

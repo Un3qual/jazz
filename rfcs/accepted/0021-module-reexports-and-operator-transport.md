@@ -261,4 +261,4 @@ operator characters, package resolution, cyclic modules, and effect-system
 changes require separate contracts.
 
 Implementation ownership, Haskell feature research, test cases, and execution
-steps live in the [implementation plan](../../.codex/plans/2026-09-15-module-reexports-and-operator-transport.md).
+steps are indexed in the [integration record](../../.codex/plans/compiler-integration.md#module-apis-and-operators).

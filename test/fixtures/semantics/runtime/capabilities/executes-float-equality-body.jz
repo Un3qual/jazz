@@ -1,0 +1,13 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+}.
+impl RuntimeEq(Float) {
+equals = __kernel_equalsFloat64.
+}.
+left : Float.
+left = 1.5.
+same : Float.
+same = 1.5.
+different : Float.
+different = 2.25.
+(RuntimeEq::equals left same, RuntimeEq::equals left different).

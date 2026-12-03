@@ -1,25 +1,49 @@
 ---
-title: Purity
-description: Follow the current name-based purity contract for effectful Jazz functions.
+title: Effect markers
+description: Explicit callable-reference rules for Jazz declarations marked with !.
 sidebar_position: 10
 ---
 
-Jazz separates known effectful calls from ordinary functions. It currently
-tracks that boundary through names: a name ending in `!` is impure, while every
-other binding is pure by default.
+Jazz uses a trailing `!` as an interim effect marker. The compiler enforces
+these rules for bindings and methods:
 
-The compiler enforces three rules:
+- An unmarked declaration cannot explicitly reference a known callable whose
+  name ends in `!`. This includes calls, aliases, passing, storing, returning and
+  capturing the callable, including in unreachable branches.
+- The restriction extends through nested declarations and lambdas. A nested
+  marked declaration cannot lift an enclosing unmarked restriction.
+- A marked declaration may reference either kind of name when it is outside an
+  enclosing unmarked declaration. Top-level expression statements are permissive.
 
-- a pure binding body cannot directly call a known impure callee;
-- an impure binding may call pure or impure callees; and
-- top-level expression statements may call impure names so programs can
-  perform entry-point effects.
+Fragment:
 
-The host-I/O functions in the [IO module](../standard-library/io.md) follow this
-naming contract.
+<!-- jazz-example: fragment -->
 
-**Partial:** this is direct-call analysis, not an effect type system. It does
-not prove the purity of unknown higher-order callables, propagate effects
-polymorphically, analyze a cross-module call graph, or enforce purity at
-runtime. Because `$` calls the ordinary higher-order function `apply`, it follows
-these same limits. Those areas remain [planned](../project/roadmap.md).
+```jazz
+import IO as Console.
+emit! = \(item) -> Console::writeStdout! item.
+direct! = \(item) -> emit! item.
+emitAlias! = emit!.
+```
+
+Naming either `direct!` or `emitAlias!` without the final `!` is an `E1010`
+error. Callable classification uses checked declaration identities and types,
+including forward and recursive references. A failed enclosing expression still
+allows independent declarations to be checked. Checking a rejected body can stop
+before collecting further callable facts, so secondary marker diagnostics can be
+omitted. The restrictions above still apply to every otherwise well-typed body.
+
+Marked scalar values remain valid: `n! = 1. n = n!.` is accepted. Applying the
+scalar, as in `n! 0`, produces the ordinary application type error `E2006`,
+without `E1010`. A trailing marker alone does not make a value callable.
+
+The [IO module](../standard-library/io.md) follows this naming convention.
+The absence of a marker does not prove that a function is free of effects.
+
+A full effect system remains deferred. The bounded rule rejects
+`alias = identity emit!.` because it explicitly mentions a known marked callable.
+It also covers ordinary higher-order calls and `$` in unmarked declarations.
+It does not infer effects through an unmarked function parameter: a helper
+`invoke = \(f, x) -> f x.` remains valid, and a marked entry point can pass
+`emit!` to that helper. Effect types, effect polymorphism, effects hidden inside
+returned values or containers, and runtime marker checks are outside this rule.

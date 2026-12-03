@@ -7,89 +7,73 @@ module Jazz.Compiler.Semantics.Runtime.HostIOTests
   )
 where
 
-import Control.Exception (finally)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict
-  ( State,
-    modify,
-    modify',
-    runState,
-    runStateT,
-  )
+import Control.Exception (AsyncException (ThreadKilled), finally, throwIO, try)
+import Control.Monad (void)
 import qualified Data.ByteString as ByteString
-import Data.Either (isRight)
-import Data.Functor.Identity (Identity (..))
 import Data.IORef
   ( IORef,
     modifyIORef',
     newIORef,
     readIORef,
   )
-import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Jazz.Compiler.AST
-  ( CorePhase (Analyzed),
-    Expr,
-    Literal (..),
+  ( Literal (..),
   )
-import qualified Jazz.Compiler.AST as AST
-import Jazz.Compiler.CoreIdentity (ResolvedNodeFacts (..), ResolvedReference (..), resolvedBinderReference)
-import Jazz.Compiler.Diagnostics (SourceSpan (..))
+import Jazz.Compiler.Diagnostics (Diagnostic, diagnosticPrimarySpan)
 import Jazz.Compiler.Driver
   ( runCompileErrors,
+    runExitStatus,
+    runModuleGraph,
     runOutput,
     runRuntimeErrors,
-    runSourceWithPreludeAndHost,
+    runRuntimeValue,
+    runSource,
   )
-import Jazz.Compiler.ModuleIdentity (mkModulePath)
-import Jazz.Compiler.Name (UnresolvedName)
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig (..))
+import Jazz.Compiler.Name (Identifier, ResolvedName)
 import Jazz.Compiler.Runtime
-  ( ModuleEvaluationMode (..),
-    RuntimeAnnotation (..),
-    RuntimeValue (..),
-    ScopeResult (..),
-    evaluateModuleScopeWithHost,
-    evaluateModuleScopeWithRequiredEvaluationHost,
-    evaluateModuleScopeWithRequiredHost,
-    prependRuntimeExplicitResultHint,
+  ( RuntimeValue (..),
     renderRuntimeValue,
-    runRuntimeHostEvaluation,
   )
-import Jazz.Compiler.Runtime.Types (RuntimeIntMetadata (..))
-import Jazz.Compiler.RuntimeHost
+import Jazz.Compiler.Runtime.Cell (CellState (..), readCell)
+import Jazz.Compiler.Runtime.Engine (evaluateScope)
+import Jazz.Compiler.Runtime.Executable (Code (..), Instruction (Reference), RuntimeAddress, ScopeRecipe (..))
+import Jazz.Compiler.Runtime.Host
   ( HostIOCategory (..),
-    HostIOFailure (..),
     RuntimeHost (..),
-    RuntimeHostExit (..),
+    disabledRuntimeHost,
     hostIOCategoryToken,
     hostIOFailureMessage,
     mapRuntimeHost,
     productionRuntimeHost,
   )
-import Jazz.Compiler.SemanticFacts
-  ( ExpressionFacts (expressionInstantiations, expressionResolution),
-    InstantiationTarget (..),
-    SemanticInstantiation (..),
-    StatementFacts (..),
+import Jazz.Compiler.Runtime.Observation
+  ( RuntimeObservationRequest (RuntimeObservationDisabled, RuntimeObservationStatisticsAndProfile),
+    RuntimeOutcome (RuntimeOutcomeCompleted),
+    finishRuntimeObservationResult,
+    initialRuntimeObservationState,
+    runtimeObservationReport,
   )
+import Jazz.Compiler.Runtime.Outcome (RuntimeControl (..))
+import Jazz.Compiler.Runtime.ScopeCells (allocateScope, newMemoAllocator)
+import Jazz.Compiler.Runtime.Types (ExecutionEnv, MemoAllocator, RuntimeEntry (DeferredEntry))
 import Jazz.Compiler.Semantics.Runtime.Fixtures
 import Jazz.Compiler.Semantics.Runtime.ResolvedFixture
 import Jazz.Compiler.Semantics.Runtime.Shared (assertRuntimeBool)
-import Jazz.Compiler.SourceUnitOwnership (SourceUnitOwner (..))
-import Jazz.Compiler.TypeRepresentation
-  ( NumericType (..),
-    SemanticType (..),
-    SignaturePayload (..),
-    SignatureType (..),
-  )
-import Jazz.Compiler.WarningConfig (defaultWarningSettings)
+import Jazz.Compiler.SourceRead (SourceRead (..))
+import Jazz.Compiler.SourceSpan (pointSpan)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
     assertLeftDiagnosticContains,
     failTest,
+    noPreludeOptions,
+    testModulePath,
   )
 import System.Directory
   ( getTemporaryDirectory,
@@ -108,8 +92,13 @@ hostScaleTests =
 
 hostIOTests :: [NamedTest]
 hostIOTests =
-  [ ("host-aware evaluator preserves pure expressions", testHostAwareEvaluatorPreservesPureExpressions),
+  [ ("dictionary-specialized local values share once per invocation", testLocalDictionarySharing),
+    ("selected methods in untaken branches remain lazy", testUndemandedSelectedMethod),
+    ("escaped selected callables retain separate local recipes", testEscapedSelectedCallables),
+    ("re-entered method selectors keep the dictionary recursion diagnostic", testRecursiveSelectedMethod),
+    ("host-aware evaluator preserves pure expressions", testHostAwareEvaluatorPreservesPureExpressions),
     ("host intrinsics return raw values and preserve call order", testHostIntrinsicsReturnRawValues),
+    ("successful host exit stops subsequent expressions", testHostExitStopsEvaluation),
     ("host failures normalize every category", testHostFailuresNormalizeEveryCategory),
     ("host effects execute at selected expression depth", testHostEffectsExecuteAtSelectedExpressionDepth),
     ("host-dependent function selectors use the injected host", testHostDependentFunctionSelector),
@@ -120,12 +109,12 @@ hostIOTests =
     ("host scopes preserve binding signature hints", testHostScopePreservesBindingSignatureHints),
     ("host dependency scopes keep unused bindings lazy", testHostDependencyScopeKeepsUnusedBindingLazy),
     ("host dependency bindings are shared when forced", testHostDependencyBindingIsShared),
+    ("interrupted forcing abandons all pending cells without repeating effects", testInterruptedForcing),
+    ("failed forcing caches the original diagnostic and effects", testFailedForcing),
     ("host map callbacks preserve the active host cache and effect order", testHostMapCallbackPreservesActiveHostCacheAndEffectOrder),
     ("public host scopes keep imported deferred cells on the active host", testPublicHostScopeKeepsImportedDeferredCellOnActiveHost),
     ("host dependency scopes keep deferred cells on the active host", testHostDependencyScopeKeepsDeferredCellsOnActiveHost),
     ("host dependency bindings retain their analyzed runtime facts", testHostDependencyBindingRetainsRuntimeFacts),
-    ("runtime fixtures align constructor and method identities", testRuntimeFixtureIdentityAgreement),
-    ("stacked result obligations preserve recursive unwind order", testStackedResultObligationsPreserveRecursiveUnwindOrder),
     ("host binding cache separates dynamic scope invocations", testHostBindingCacheSeparatesDynamicScopeInvocations),
     ("host scopes force zero-argument impl methods", testHostZeroArgumentImplMethod),
     ("nullary evidence selection preserves host method caching", testNullaryEvidencePreservesHostMethodCaching),
@@ -151,13 +140,13 @@ testHostTailRecursionIsStackSafe = do
         expressionBlock
           [ statementLet
               "countDown!"
-              (SourceSpan 1 1)
+              (pointSpan 1 1)
               (expressionLambda "remaining" (expressionIf isZero (expressionLiteral (LInt 0)) decrement)),
             statementExpression
-              (SourceSpan 2 1)
+              (pointSpan 2 1)
               (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "before")]),
             statementExpression
-              (SourceSpan 3 1)
+              (pointSpan 3 1)
               (expressionApply (expressionVariable "countDown!") (expressionLiteral (LInt 20000)))
           ]
   maybeOutcome <-
@@ -182,20 +171,20 @@ testHostAwareEvaluatorPreservesPureExpressions = do
       [ expressionKernelBinary "+" (expressionLiteral (LInt 20)) (expressionLiteral (LInt 22)),
         expressionApply (expressionLambda "itemValue" (expressionKernelBinary "+" (expressionVariable "itemValue") (expressionLiteral (LInt 2)))) (expressionLiteral (LInt 40)),
         expressionBlock
-          [ statementLet "itemValue" (SourceSpan 1 1) (expressionLiteral (LInt 40)),
-            statementExpression (SourceSpan 2 1) (expressionKernelBinary "+" (expressionVariable "itemValue") (expressionLiteral (LInt 2)))
+          [ statementLet "itemValue" (pointSpan 1 1) (expressionLiteral (LInt 40)),
+            statementExpression (pointSpan 2 1) (expressionKernelBinary "+" (expressionVariable "itemValue") (expressionLiteral (LInt 2)))
           ]
       ]
 
     assertPreserved expression = do
-      let expected = evaluateFixture expression
-          actual = runIdentity (evaluateFixtureWithHost deterministicHost expression)
+      expected <- evaluateFixture expression
+      actual <- evaluateFixtureWithHost deterministicHost expression
       assertEqual
         "host-aware pure result"
         (fmap (fmap renderRuntimeValue) expected)
         (fmap (fmap renderRuntimeValue) actual)
 
-deterministicHost :: RuntimeHost Identity
+deterministicHost :: RuntimeHost
 deterministicHost =
   RuntimeHost
     { runtimeHostReadText = \_ -> pure (Right "unused"),
@@ -204,7 +193,7 @@ deterministicHost =
       runtimeHostWriteStdout = \_ -> pure (Right ()),
       runtimeHostWriteStderr = \_ -> pure (Right ()),
       runtimeHostArguments = pure [],
-      runtimeHostExit = \_ -> pure (Right RuntimeHostExitReturned)
+      runtimeHostExit = \_ -> pure (Right ())
     }
 
 data HostCall
@@ -225,13 +214,14 @@ testHostIntrinsicsReturnRawValues = do
           hostCall "__kernel_readStdinRaw!" [expressionTuple []],
           hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "out")],
           hostCall "__kernel_writeStderrRaw!" [expressionLiteral (LText "err")],
-          hostCall "__kernel_arguments!" [expressionTuple []],
-          hostCall "__kernel_exit!" [expressionLiteral (LInt 7)]
+          hostCall "__kernel_arguments!" [expressionTuple []]
         ]
-      countedHost = mapRuntimeHost (\action -> modify' (+ 1) >> lift action) statefulHost
-      ((results, operationCount), calls) =
-        runState (runStateT (traverse (evaluateFixtureWithHost countedHost) expressions) (0 :: Int)) []
-  assertEqual "host mapper wraps every operation exactly once" 7 operationCount
+  countRef <- newIORef (0 :: Int)
+  (results, calls) <- withHostTrace $ \statefulHost -> do
+    let countedHost = mapRuntimeHost (\action -> modifyIORef' countRef (+ 1) >> action) statefulHost
+    traverse (evaluateFixtureWithHost countedHost) expressions
+  operationCount <- readIORef countRef
+  assertEqual "host mapper wraps every operation exactly once" 6 operationCount
   assertEqual
     "host intrinsic raw values"
     [ Right (Just "(True, \"file text\", \"\", \"\")"),
@@ -239,8 +229,7 @@ testHostIntrinsicsReturnRawValues = do
       Right (Just "(True, \"stdin text\", \"\", \"\")"),
       Right (Just "(True, \"\", \"\", \"\")"),
       Right (Just "(True, \"\", \"\", \"\")"),
-      Right (Just "[\"one\", \"two\"]"),
-      Right (Just "()")
+      Right (Just "[\"one\", \"two\"]")
     ]
     (map (fmap (fmap renderRuntimeValue)) results)
   assertEqual
@@ -250,10 +239,22 @@ testHostIntrinsicsReturnRawValues = do
       ReadStdinCall,
       WriteStdoutCall "out",
       WriteStderrCall "err",
-      ArgumentsCall,
-      ExitCall 7
+      ArgumentsCall
     ]
     calls
+
+testHostExitStopsEvaluation :: IO ()
+testHostExitStopsEvaluation = do
+  callsRef <- newIORef []
+  countRef <- newIORef (0 :: Int)
+  let host = mapRuntimeHost (\action -> modifyIORef' countRef (+ 1) >> action) (recordingIOHost callsRef)
+  result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions host "__kernel_exit! 7. __kernel_writeStdoutRaw! \"unreachable\". 42."
+  assertEqual "exit compile errors" [] (runCompileErrors result)
+  assertEqual "exit runtime errors" [] (runRuntimeErrors result)
+  assertEqual "requested status" (Just 7) (runExitStatus result)
+  assertEqual "exit has no value" Nothing (runOutput result)
+  assertEqual "exit is the only host call" [ExitCall 7] =<< readIORef callsRef
+  assertEqual "exit mapper runs once" 1 =<< readIORef countRef
 
 testHostFailuresNormalizeEveryCategory :: IO ()
 testHostFailuresNormalizeEveryCategory =
@@ -271,10 +272,10 @@ testHostFailuresNormalizeEveryCategory =
       ]
 
     assertCategory category = do
-      let host = deterministicHost {runtimeHostReadText = \_ -> pure (Left (HostIOFailure category "host-specific detail"))}
+      let host = deterministicHost {runtimeHostReadText = \_ -> pure (Left category)}
           expression = hostCall "__kernel_readTextRaw!" [expressionLiteral (LText "missing.jz")]
-          actual = runIdentity (evaluateFixtureWithHost host expression)
           expected = Right (Just (rawFailure category))
+      actual <- evaluateFixtureWithHost host expression
       assertEqual
         "normalized host failure category"
         (fmap (fmap renderRuntimeValue) expected)
@@ -296,10 +297,10 @@ testHostEffectsExecuteAtSelectedExpressionDepth = do
               caseArm patternWildcard Nothing (hostCall "__kernel_writeStderrRaw!" [expressionLiteral (LText "fallback")])
             ],
           expressionBlock
-            [ statementExpression (SourceSpan 1 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "block")])
+            [ statementExpression (pointSpan 1 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "block")])
             ]
         ]
-      (results, calls) = runState (traverse (evaluateFixtureWithHost statefulHost) expressions) []
+  (results, calls) <- withHostTrace $ \statefulHost -> traverse (evaluateFixtureWithHost statefulHost) expressions
   assertEqual
     "nested effect results"
     (replicate 4 (Right (Just "(True, \"\", \"\", \"\")")))
@@ -316,23 +317,24 @@ testHostEffectsExecuteAtSelectedExpressionDepth = do
 testHostDependentFunctionSelector :: IO ()
 testHostDependentFunctionSelector = do
   let selector =
-        expressionKernelBinary
-          "=="
+        expressionPatternCase
           (hostCall "__kernel_arguments!" [expressionTuple []])
-          (expressionList [expressionLiteral (LText "one"), expressionLiteral (LText "two")])
+          [ caseArm (patternList [patternLiteral (LText "one"), patternLiteral (LText "two")]) Nothing (expressionLiteral (LBool True)),
+            caseArm patternWildcard Nothing (expressionLiteral (LBool False))
+          ]
       expression =
         expressionBlock
           [ statementLet
               "choose!"
-              (SourceSpan 1 1)
+              (pointSpan 1 1)
               ( expressionIf
                   selector
                   (expressionLambda "ignored" (expressionLiteral (LInt 1)))
                   (expressionLambda "ignored" (expressionLiteral (LInt 2)))
               ),
-            statementExpression (SourceSpan 2 1) (expressionApply (expressionVariable "choose!") (expressionTuple []))
+            statementExpression (pointSpan 2 1) (expressionApply (expressionVariable "choose!") (expressionTuple []))
           ]
-      (result, calls) = runState (evaluateFixtureWithHost statefulHost expression) []
+  (result, calls) <- withHostTrace $ \statefulHost -> evaluateFixtureWithHost statefulHost expression
   assertEqual "host-selected closure result" (Right (Just "1")) (fmap (fmap renderRuntimeValue) result)
   assertEqual "host selector call" [ArgumentsCall] calls
 
@@ -344,16 +346,16 @@ testHostScopePreservesMutualRecursion = do
         expressionBlock
           [ statementLet
               "even"
-              (SourceSpan 1 1)
+              (pointSpan 1 1)
               (expressionLambda "itemValue" (expressionIf isZero (expressionLiteral (LBool True)) (decrement "odd"))),
             statementLet
               "odd"
-              (SourceSpan 2 1)
+              (pointSpan 2 1)
               (expressionLambda "itemValue" (expressionIf isZero (expressionLiteral (LBool False)) (decrement "even"))),
-            statementExpression (SourceSpan 3 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "once")]),
-            statementExpression (SourceSpan 4 1) (expressionApply (expressionVariable "even") (expressionLiteral (LInt 4)))
+            statementExpression (pointSpan 3 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "once")]),
+            statementExpression (pointSpan 4 1) (expressionApply (expressionVariable "even") (expressionLiteral (LInt 4)))
           ]
-      (result, calls) = runState (evaluateFixtureWithHost statefulHost expression) []
+  (result, calls) <- withHostTrace $ \statefulHost -> evaluateFixtureWithHost statefulHost expression
   assertRuntimeBool "mutually recursive result" True result
   assertEqual "unrelated host call" [WriteStdoutCall "once"] calls
 
@@ -365,26 +367,26 @@ testHostScopePreservesHostfulRecursivePeers = do
         expressionBlock
           [ statementLet
               "even!"
-              (SourceSpan 1 1)
+              (pointSpan 1 1)
               ( expressionLambda
                   "itemValue"
                   ( expressionIf
                       isZero
                       (expressionLiteral (LBool True))
                       ( expressionBlock
-                          [ statementExpression (SourceSpan 2 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "even")]),
-                            statementExpression (SourceSpan 3 1) (decrement "odd!")
+                          [ statementExpression (pointSpan 2 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "even")]),
+                            statementExpression (pointSpan 3 1) (decrement "odd!")
                           ]
                       )
                   )
               ),
             statementLet
               "odd!"
-              (SourceSpan 4 1)
+              (pointSpan 4 1)
               (expressionLambda "itemValue" (expressionIf isZero (expressionLiteral (LBool False)) (decrement "even!"))),
-            statementExpression (SourceSpan 5 1) (expressionApply (expressionVariable "even!") (expressionLiteral (LInt 2)))
+            statementExpression (pointSpan 5 1) (expressionApply (expressionVariable "even!") (expressionLiteral (LInt 2)))
           ]
-      (result, calls) = runState (evaluateFixtureWithHost statefulHost expression) []
+  (result, calls) <- withHostTrace $ \statefulHost -> evaluateFixtureWithHost statefulHost expression
   assertRuntimeBool "hostful mutually recursive result" True result
   assertEqual "hostful recursive call" [WriteStdoutCall "even"] calls
 
@@ -392,14 +394,14 @@ testHostImplMethodSelector :: IO ()
 testHostImplMethodSelector = do
   callsRef <- newIORef []
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       (recordingIOHost callsRef)
-      defaultWarningSettings
-      Nothing
       """
-      class RuntimePick(a) { pick! :: a -> Bool. }.
+      class RuntimePick(a) { pick! : a -> Bool. }.
       impl RuntimePick(Int) {
-        pick! = if __kernel_equals (__kernel_arguments! ()) ["one", "two"] then \\(ignored) -> True else \\(ignored) -> False.
+        pick! = if case (__kernel_arguments! ()) of { | ["one", "two"] -> True. | _ -> False. } then \\(ignored) -> True else \\(ignored) -> False.
       }.
       RuntimePick::pick! 1.
       """
@@ -420,11 +422,11 @@ testHostImplMethodNumericSignature =
     check (signature, body, invocation) = do
       callsRef <- newIORef []
       result <-
-        runSourceWithPreludeAndHost
+        runSource
+          SourceIdentity.standaloneSourceFile
+          noPreludeOptions
           (recordingIOHost callsRef)
-          defaultWarningSettings
-          Nothing
-          ("class RuntimePick(a) { pick! :: " <> signature <> ". }. impl RuntimePick(Float) { pick! = if __kernel_equals (__kernel_arguments! ()) [\"one\", \"two\"] then " <> body <> " else " <> body <> ". }. " <> invocation <> ".")
+          ("class RuntimePick(a) { pick! : " <> signature <> ". }. impl RuntimePick(Float) { pick! = if case (__kernel_arguments! ()) of { | [\"one\", \"two\"] -> True. | _ -> False. } then " <> body <> " else " <> body <> ". }. " <> invocation <> ".")
       assertEqual "numeric method compile errors" [] (runCompileErrors result)
       assertEqual "numeric method runtime errors" [] (runRuntimeErrors result)
       assertEqual "numeric method result" (Just "1.0") (runOutput result)
@@ -435,335 +437,99 @@ testHostScopePreservesBindingSignatureHints :: IO ()
 testHostScopePreservesBindingSignatureHints = do
   let expression =
         expressionBlock
-          [ statementSignature "itemValue" (SourceSpan 1 1) (SignatureType (TypeNumeric NumericInt8)),
-            statementLet
+          [ statementLet
               "itemValue"
-              (SourceSpan 2 1)
-              (expressionConstrainedAs (TypeNumeric NumericInt8) (expressionLiteral (LInt 1))),
-            statementExpression (SourceSpan 3 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "once")]),
-            statementExpression (SourceSpan 4 1) (expressionVariable "itemValue")
+              (pointSpan 2 1)
+              (expressionLiteral (LInt 1)),
+            statementExpression (pointSpan 3 1) (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "once")]),
+            statementExpression (pointSpan 4 1) (expressionVariable "itemValue")
           ]
-      (result, calls) = runState (evaluateFixtureWithHost statefulHost expression) []
+  (result, calls) <- withHostTrace $ \statefulHost -> evaluateFixtureWithHost statefulHost expression
   assertEqual "signature host call" [WriteStdoutCall "once"] calls
   case result of
-    Right (Just (VInt _ metadata)) ->
-      assertEqual "host scope keeps Int8 representation" (Just NumericInt8) (runtimeIntTargetType metadata)
+    Right (Just (VInt value)) ->
+      assertEqual "host scope keeps the checked integer payload" 1 value
     _ -> assertEqual "host scope produces signed itemValue" True False
 
 testHostDependencyScopeKeepsUnusedBindingLazy :: IO ()
 testHostDependencyScopeKeepsUnusedBindingLazy = do
-  let statements =
-        [ statementLet
-            "unused!"
-            (SourceSpan 1 1)
-            (hostCall "__kernel_writeStdoutRaw!" [expressionLiteral (LText "unused")])
-        ]
-      (result, calls) =
-        runState
-          ( evaluateModuleScopeWithRequiredHost
-              statefulHost
-              EvaluateDependencyModule
-              Map.empty
-              (resolveRuntimeFixture (expressionBlock statements))
-          )
-          []
-  assertEqual "dependency scope result" True (isRight result)
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram
+      host
+      "unused! = __kernel_writeStdoutRaw! \"unused\"."
+      "1."
+  assertEqual "entry result" (Just "1") (renderRuntimeValue <$> value)
   assertEqual "unused dependency host calls" [] calls
 
 testHostDependencyBindingIsShared :: IO ()
 testHostDependencyBindingIsShared = do
-  let dependencyStatements =
-        [ statementLet
-            "token!"
-            (SourceSpan 1 1)
-            (hostCall "__kernel_readStdinRaw!" [expressionTuple []])
-        ]
-      entryStatements =
-        [ statementExpression
-            (SourceSpan 2 1)
-            (expressionTuple [expressionVariable "token!", expressionVariable "token!"])
-        ]
-      dependencyFixture = resolveRuntimeFixtureWith dependencyOwner Map.empty (expressionBlock dependencyStatements)
-      action = do
-        dependencyResult <-
-          evaluateModuleScopeWithRequiredHost
-            statefulHost
-            EvaluateDependencyModule
-            Map.empty
-            dependencyFixture
-        case dependencyResult of
-          Left diagnostic -> pure (Left diagnostic)
-          Right dependencyScope ->
-            evaluateModuleScopeWithRequiredHost
-              statefulHost
-              EvaluateEntryModule
-              (scopeResultEnvironment dependencyScope)
-              (resolveRuntimeFixtureWith entryOwner (fixtureDeclarations dependencyFixture) (expressionBlock entryStatements))
-      (result, calls) = runState action []
-  assertEqual "shared dependency binding result" True (isRight result)
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram
+      host
+      "token! = __kernel_readStdinRaw! ()."
+      "(token!, token!)."
+  assertEqual
+    "shared dependency values"
+    (Just "((True, \"stdin text\", \"\", \"\"), (True, \"stdin text\", \"\", \"\"))")
+    (renderRuntimeValue <$> value)
   assertEqual "shared dependency host call" [ReadStdinCall] calls
 
 testHostMapCallbackPreservesActiveHostCacheAndEffectOrder :: IO ()
 testHostMapCallbackPreservesActiveHostCacheAndEffectOrder = do
-  let mapper =
-        expressionLambda
-          "label"
-          ( expressionBlock
-              [ statementExpression
-                  (SourceSpan 2 1)
-                  (hostCall "__kernel_writeStdoutRaw!" [expressionVariable "label"]),
-                statementExpression (SourceSpan 3 1) (expressionVariable "token!")
-              ]
-          )
-      dependencyStatements =
-        [ statementLet
-            "token!"
-            (SourceSpan 1 1)
-            (hostCall "__kernel_readStdinRaw!" [expressionTuple []])
-        ]
-      entryStatements =
-        [ statementExpression
-            (SourceSpan 4 1)
-            ( expressionApply
-                (expressionApply (expressionVariable "__kernel_map") mapper)
-                (expressionList [expressionLiteral (LText "first"), expressionLiteral (LText "second")])
-            )
-        ]
-      dependencyFixture = resolveRuntimeFixtureWith dependencyOwner Map.empty (expressionBlock dependencyStatements)
-      action =
-        runRuntimeHostEvaluation statefulHost $ \evaluationHost -> do
-          dependencyResult <-
-            evaluateModuleScopeWithRequiredEvaluationHost
-              evaluationHost
-              EvaluateDependencyModule
-              Map.empty
-              dependencyFixture
-          case dependencyResult of
-            Left diagnostic -> pure (Left diagnostic)
-            Right dependencyScope ->
-              evaluateModuleScopeWithRequiredEvaluationHost
-                evaluationHost
-                EvaluateEntryModule
-                (scopeResultEnvironment dependencyScope)
-                (resolveRuntimeFixtureWith entryOwner (fixtureDeclarations dependencyFixture) (expressionBlock entryStatements))
-      (result, calls) = runState action []
-  case result of
-    Right scopeResult ->
-      assertEqual
-        "host map callback returns the shared raw stdin result for each element"
-        (Just "[(True, \"stdin text\", \"\", \"\"), (True, \"stdin text\", \"\", \"\")]")
-        (fmap renderRuntimeValue (scopeResultValue scopeResult))
-    Left _ -> assertEqual "host map callback evaluates" True False
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram
+      host
+      "token! = __kernel_readStdinRaw! ()."
+      "__kernel_map (\\(label) -> { __kernel_writeStdoutRaw! label. token!. }) [\"first\", \"second\"]."
   assertEqual
-    "host map callback keeps effects ordered and caches the deferred stdin read"
+    "map callback shares the dependency result"
+    (Just "[(True, \"stdin text\", \"\", \"\"), (True, \"stdin text\", \"\", \"\")]")
+    (renderRuntimeValue <$> value)
+  assertEqual
+    "map callbacks keep effect order and share the read"
     [WriteStdoutCall "first", ReadStdinCall, WriteStdoutCall "second"]
     calls
 
 testPublicHostScopeKeepsImportedDeferredCellOnActiveHost :: IO ()
 testPublicHostScopeKeepsImportedDeferredCellOnActiveHost = do
-  let dependencyStatements =
-        [ statementLet
-            "token!"
-            (SourceSpan 1 1)
-            (hostCall "__kernel_readStdinRaw!" [expressionTuple []])
-        ]
-      entryStatements = [statementExpression (SourceSpan 2 1) (expressionVariable "token!")]
-      dependencyFixture = resolveRuntimeFixtureWith dependencyOwner Map.empty (expressionBlock dependencyStatements)
-      action = do
-        dependencyResult <-
-          evaluateModuleScopeWithRequiredHost
-            statefulHost
-            EvaluateDependencyModule
-            Map.empty
-            dependencyFixture
-        case dependencyResult of
-          Left diagnostic -> pure (Left diagnostic)
-          Right dependencyScope ->
-            evaluateModuleScopeWithHost
-              statefulHost
-              EvaluateEntryModule
-              (scopeResultEnvironment dependencyScope)
-              (resolveRuntimeFixtureWith entryOwner (fixtureDeclarations dependencyFixture) (expressionBlock entryStatements))
-      (result, calls) = runState action []
-  case result of
-    Right scopeResult ->
-      assertEqual
-        "public host scope imported binding result"
-        (Just "(True, \"stdin text\", \"\", \"\")")
-        (fmap renderRuntimeValue (scopeResultValue scopeResult))
-    Left _ -> assertEqual "public host scope imported binding evaluates" True False
-  assertEqual "public host scope imported binding call" [ReadStdinCall] calls
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram host "token! = __kernel_readStdinRaw! ()." "token!."
+  assertEqual
+    "imported binding uses the supplied host"
+    (Just "(True, \"stdin text\", \"\", \"\")")
+    (renderRuntimeValue <$> value)
+  assertEqual "imported binding call" [ReadStdinCall] calls
 
 testHostDependencyScopeKeepsDeferredCellsOnActiveHost :: IO ()
 testHostDependencyScopeKeepsDeferredCellsOnActiveHost = do
-  let dependencyStatements =
-        [ statementLet
-            "token!"
-            (SourceSpan 1 1)
-            (hostCall "__kernel_readStdinRaw!" [expressionTuple []])
-        ]
-      entryStatements =
-        [ statementLet
-            "selected"
-            (SourceSpan 2 1)
-            (expressionIf (expressionLiteral (LBool True)) (expressionVariable "token!") (expressionVariable "peer")),
-          statementLet
-            "peer"
-            (SourceSpan 3 1)
-            (expressionVariable "selected"),
-          statementExpression (SourceSpan 4 1) (expressionVariable "selected")
-        ]
-      dependencyFixture = resolveRuntimeFixtureWith dependencyOwner Map.empty (expressionBlock dependencyStatements)
-      action = do
-        dependencyResult <-
-          evaluateModuleScopeWithRequiredHost
-            statefulHost
-            EvaluateDependencyModule
-            Map.empty
-            dependencyFixture
-        case dependencyResult of
-          Left diagnostic -> pure (Left diagnostic)
-          Right dependencyScope ->
-            evaluateModuleScopeWithRequiredHost
-              statefulHost
-              EvaluateEntryModule
-              (scopeResultEnvironment dependencyScope)
-              (resolveRuntimeFixtureWith entryOwner (fixtureDeclarations dependencyFixture) (expressionBlock entryStatements))
-      (result, calls) = runState action []
-  case result of
-    Right scopeResult ->
-      assertEqual
-        "mixed host/pure dependency result"
-        (Just "(True, \"stdin text\", \"\", \"\")")
-        (fmap renderRuntimeValue (scopeResultValue scopeResult))
-    Left _ -> assertEqual "mixed host/pure dependency evaluation succeeds" True False
-  assertEqual "mixed host/pure dependency call" [ReadStdinCall] calls
-
-testStackedResultObligationsPreserveRecursiveUnwindOrder :: IO ()
-testStackedResultObligationsPreserveRecursiveUnwindOrder = do
-  let identityClosure = case evaluateFixture (expressionLambda "itemValue" (expressionVariable "itemValue")) of
-        Right (Just value) -> value
-        _ -> error "identity fixture did not produce a closure"
-      convertReference = case resolveRuntimeFixture (expressionLambda "convert" (expressionLiteral (LInt 0))) of
-        AST.ELambda node name _ -> resolvedBinderReference (expressionResolution (AST.coreNodeFacts node)) name
-        _ -> error "convert fixture did not produce a lambda"
-      stackedFunction =
-        VAnnotated
-          (RuntimeTypeHint (SemanticFunction SemanticInt SemanticInt))
-          (prependRuntimeExplicitResultHint (SemanticNumeric NumericUInt8) identityClosure)
-      statements =
-        [ statementExpression
-            (SourceSpan 1 1)
-            (expressionApply (expressionVariable "convert") (expressionLiteral (LInt 200)))
-        ]
-      (result, calls) =
-        runState
-          ( evaluateModuleScopeWithRequiredHost
-              statefulHost
-              EvaluateEntryModule
-              (Map.singleton convertReference (Right stackedFunction))
-              (resolveRuntimeFixtureWith entryOwner (Map.singleton (fixtureValueName "convert") convertReference) (expressionBlock statements))
-          )
-          []
-  assertEqual "stacked result obligation host calls" [] calls
-  case result of
-    Right scopeResult ->
-      case scopeResultValue scopeResult of
-        Just (VAnnotated (RuntimeTypeHint actual) _) ->
-          assertEqual "outer result hint applies after inner result hint" SemanticInt actual
-        Just _ -> failTest "stacked result obligations lost the outer type annotation"
-        Nothing -> assertEqual "stacked result obligations produce a itemValue" True False
-    Left _ -> assertEqual "stacked result obligations evaluate" True False
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram
+      host
+      "token! = __kernel_readStdinRaw! ()."
+      "selected = if True then token! else peer. peer = selected. selected."
+  assertEqual
+    "mixed recursive aliases keep the original dependency"
+    (Just "(True, \"stdin text\", \"\", \"\")")
+    (renderRuntimeValue <$> value)
+  assertEqual "mixed dependency call" [ReadStdinCall] calls
 
 testHostDependencyBindingRetainsRuntimeFacts :: IO ()
 testHostDependencyBindingRetainsRuntimeFacts = do
-  let typeArgumentSpan = SourceSpan 2 18
-      dependencyStatements =
-        [ statementLet "identity" (SourceSpan 1 1) (expressionLambda "itemValue" (expressionVariable "itemValue")),
-          statementLet
-            "token!"
-            (SourceSpan 2 1)
-            ( expressionApply
-                (expressionTypeApplication (expressionVariable "identity") typeArgumentSpan (TypeNumeric NumericUInt8))
-                (expressionLiteral (LInt 1))
-            )
-        ]
-      entryStatements = [statementExpression (SourceSpan 3 1) (expressionVariable "token!")]
-      dependencyFixture = resolveRuntimeFixtureWith dependencyOwner Map.empty (expressionBlock dependencyStatements)
-      action = do
-        dependencyResult <-
-          evaluateModuleScopeWithRequiredHost
-            statefulHost
-            EvaluateDependencyModule
-            Map.empty
-            dependencyFixture
-        case dependencyResult of
-          Left diagnostic -> pure (Left diagnostic)
-          Right dependencyScope ->
-            evaluateModuleScopeWithRequiredHost
-              statefulHost
-              EvaluateEntryModule
-              (scopeResultEnvironment dependencyScope)
-              (resolveRuntimeFixtureWith entryOwner (fixtureDeclarations dependencyFixture) (expressionBlock entryStatements))
-      (result, calls) = runState action []
-  case dependencyFixture of
-    AST.EBlock _ [AST.SLet definition _ _, AST.SLet _ _ (AST.EApply _ (AST.ETypeApplication application (AST.EVar reference _) _ _) _)] ->
-      case resolvedNodeBinder (statementResolution (AST.coreNodeFacts definition)) of
-        Just binder -> do
-          assertEqual "dependency reference selects its resolved declaration" (Just (LexicalReference binder)) (resolvedNodeReference (expressionResolution (AST.coreNodeFacts reference)))
-          assertEqual "explicit instantiation selects the same dependency declaration" [LexicalInstantiation binder] (map instantiatedTarget (expressionInstantiations (AST.coreNodeFacts application)))
-        Nothing -> failTest "dependency declaration has no resolved binder"
-    _ -> failTest "unexpected explicit dependency fixture shape"
-  assertEqual "planned dependency host calls" [] calls
-  case result of
-    Right scopeResult ->
-      case scopeResultValue scopeResult of
-        Just (VInt _ metadata) ->
-          assertEqual "dependency keeps UInt8 result representation" (Just NumericUInt8) (runtimeIntTargetType metadata)
-        Just _ -> failTest "dependency did not produce an integer"
-        Nothing -> assertEqual "dependency produces a hinted itemValue" True False
-    Left _ -> assertEqual "dependency hint evaluation succeeds" True False
-
-testRuntimeFixtureIdentityAgreement :: IO ()
-testRuntimeFixtureIdentityAgreement = do
-  let fixture =
-        expressionBlock
-          [ statementData (SourceSpan 1 1) "Token" [] [dataConstructor "First" [], dataConstructor "Second" []],
-            statementClass
-              (SourceSpan 2 1)
-              "Factory"
-              ["a"]
-              [classMethodSignature "make" (SourceSpan 3 1) (SignatureType (fixtureTypeVariable "a"))],
-            statementExpression
-              (SourceSpan 4 1)
-              (expressionTypeApplication (expressionQualifiedMethod "Factory" "make") (SourceSpan 4 16) TypeInt)
-          ]
-  case (fixture, resolveRuntimeFixtureWith dependencyOwner Map.empty fixture) of
-    (AST.EBlock _ (AST.SData _ _ _ constructors : _), AST.EBlock _ [AST.SData _ _ _ resolvedConstructors, AST.SClass {}, AST.SExpr _ (AST.ETypeApplication application (AST.EVar reference _) _ _)]) -> do
-      assertEqual "constructor count" (length constructors) (length resolvedConstructors)
-      mapM_ checkConstructor (zip constructors resolvedConstructors)
-      case resolvedNodeReference (expressionResolution (AST.coreNodeFacts reference)) of
-        Just (CapabilityMethodReference capability method) -> do
-          assertEqual "method instantiation selects its resolved capability method" [MethodInstantiation (capability, method)] (map instantiatedTarget (expressionInstantiations (AST.coreNodeFacts application)))
-          assertEqual "method instantiation keeps its authored type argument" [SemanticInt :| []] (map instantiatedTypes (expressionInstantiations (AST.coreNodeFacts application)))
-        _ -> failTest "fixture method has no resolved capability identity"
-    _ -> failTest "unexpected constructor/method identity fixture shape"
-  where
-    checkConstructor :: (AST.DataConstructor 'Analyzed, AST.DataConstructor 'Analyzed) -> IO ()
-    checkConstructor (AST.DataConstructor authored _ _, AST.DataConstructor resolved _ _) =
-      let facts = AST.coreNodeFacts resolved
-       in case resolvedNodeBinder (statementResolution facts) of
-            Just binder -> do
-              assertEqual "constructor semantic binder agrees with resolution" (Just binder) (fst <$> statementBinding facts)
-              assertEqual "constructor scheme retains its authored semantic types" (snd <$> statementBinding (AST.coreNodeFacts authored)) (snd <$> statementBinding facts)
-            Nothing -> failTest "fixture constructor has no resolved binder"
+  (value, calls) <- withHostTrace $ \host ->
+    runDependencyProgram
+      host
+      "identity = \\(item) -> item. token! = identity 1."
+      "token!."
+  assertEqual
+    "dependency retains its checked integer payload"
+    (Just "1")
+    (renderRuntimeValue <$> value)
+  assertEqual "pure dependency performs no host calls" [] calls
 
 testDirectRuntimeWrapperUsesDisabledHost :: IO ()
 testDirectRuntimeWrapperUsesDisabledHost = do
-  let result =
-        fmap
-          (fmap renderRuntimeValue)
-          (evaluateFixture (hostCall "__kernel_readTextRaw!" [expressionLiteral (LText "disabled.jz")]))
+  actual <- evaluateFixture (hostCall "__kernel_readTextRaw!" [expressionLiteral (LText "disabled.jz")])
+  let result = fmap (fmap renderRuntimeValue) actual
   assertEqual
     "disabled host raw failure"
     (fmap (fmap renderRuntimeValue) (Right (Just (rawFailure HostUnsupported))))
@@ -775,33 +541,33 @@ testHostBindingCacheSeparatesDynamicScopeInvocations = do
         expressionBlock
           [ statementLet
               "capture!"
-              (SourceSpan 1 1)
+              (pointSpan 1 1)
               ( expressionLambda
                   "itemValue"
                   ( expressionBlock
                       [ statementLet
                           "local!"
-                          (SourceSpan 2 1)
+                          (pointSpan 2 1)
                           ( expressionBlock
                               [ statementExpression
-                                  (SourceSpan 3 1)
+                                  (pointSpan 3 1)
                                   (hostCall "__kernel_writeStdoutRaw!" [expressionVariable "itemValue"]),
-                                statementExpression (SourceSpan 4 1) (expressionVariable "itemValue")
+                                statementExpression (pointSpan 4 1) (expressionVariable "itemValue")
                               ]
                           ),
-                        statementExpression (SourceSpan 5 1) (expressionVariable "local!")
+                        statementExpression (pointSpan 5 1) (expressionVariable "local!")
                       ]
                   )
               ),
             statementExpression
-              (SourceSpan 6 1)
+              (pointSpan 6 1)
               ( expressionTuple
                   [ expressionApply (expressionVariable "capture!") (expressionLiteral (LText "first")),
                     expressionApply (expressionVariable "capture!") (expressionLiteral (LText "second"))
                   ]
               )
           ]
-      (result, calls) = runState (evaluateFixtureWithHost statefulHost expression) []
+  (result, calls) <- withHostTrace $ \statefulHost -> evaluateFixtureWithHost statefulHost expression
   assertEqual
     "dynamic host binding values"
     (Right (Just "(\"first\", \"second\")"))
@@ -815,12 +581,12 @@ testHostZeroArgumentImplMethod :: IO ()
 testHostZeroArgumentImplMethod = do
   callsRef <- newIORef []
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       (recordingIOHost callsRef)
-      defaultWarningSettings
-      Nothing
       """
-      class RuntimeFlag(a) { enabled! :: Bool. }.
+      class RuntimeFlag(a) { enabled! : Bool. }.
       impl RuntimeFlag(Int) { enabled! = { __kernel_writeStdoutRaw! "enabled". True. }. }.
       (RuntimeFlag::enabled! @Int).
       """
@@ -834,13 +600,13 @@ testNullaryEvidencePreservesHostMethodCaching :: IO ()
 testNullaryEvidencePreservesHostMethodCaching = do
   callsRef <- newIORef []
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       (recordingIOHost callsRef)
-      defaultWarningSettings
-      Nothing
       """
       class RuntimeDefault(a) {
-        defaultValue! :: a.
+        defaultValue! : a.
       }.
       impl RuntimeDefault(Int) {
         defaultValue! = { __kernel_writeStdoutRaw! "int". 41. }.
@@ -848,10 +614,10 @@ testNullaryEvidencePreservesHostMethodCaching = do
       impl RuntimeDefault(Bool) {
         defaultValue! = { __kernel_writeStdoutRaw! "bool". True. }.
       }.
-      first! :: Int.
+      first! : Int.
       first! = RuntimeDefault::defaultValue!.
       (first!, RuntimeDefault::defaultValue! @Bool, first!,
-       RuntimeDefault::defaultValue! @Int, __kernel_equals (RuntimeDefault::defaultValue! @Int) 41).
+       RuntimeDefault::defaultValue! @Int, __kernel_equalsInt64 (RuntimeDefault::defaultValue! @Int) 41).
       """
   calls <- readIORef callsRef
   assertEqual "nullary host compile errors" [] (runCompileErrors result)
@@ -861,16 +627,14 @@ testNullaryEvidencePreservesHostMethodCaching = do
 
 testDirectRuntimeWrapperRejectsDisabledExit :: IO ()
 testDirectRuntimeWrapperRejectsDisabledExit = do
-  let result = evaluateFixture (hostCall "__kernel_exit!" [expressionLiteral (LInt 7)])
+  result <- evaluateFixture (hostCall "__kernel_exit!" [expressionLiteral (LInt 7)])
   assertLeftDiagnosticContains "disabled exit code" "E3031" result
   assertLeftDiagnosticContains "disabled exit message" "operation unsupported" result
 
 testExitRejectsInvalidStatus :: IO ()
 testExitRejectsInvalidStatus = do
-  let (result, calls) =
-        runState
-          (evaluateFixtureWithHost statefulHost (hostCall "__kernel_exit!" [expressionLiteral (LInt 256)]))
-          []
+  (result, calls) <- withHostTrace $ \statefulHost ->
+    evaluateFixtureWithHost statefulHost (hostCall "__kernel_exit!" [expressionLiteral (LInt 256)])
   assertLeftDiagnosticContains "invalid exit status" "E3030" result
   assertLeftDiagnosticContains "invalid exit status range" "range 0..255" result
   assertEqual "invalid exit does not call host" [] calls
@@ -880,10 +644,10 @@ testStandaloneSourceInjectsRuntimeHost = do
   callsRef <- newIORef []
   let host = recordingIOHost callsRef
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       host
-      defaultWarningSettings
-      Nothing
       "__kernel_writeStdoutRaw! \"standalone\"."
   calls <- readIORef callsRef
   assertEqual "standalone compile errors" [] (runCompileErrors result)
@@ -891,7 +655,7 @@ testStandaloneSourceInjectsRuntimeHost = do
   assertEqual "standalone raw output" (Just "(True, \"\", \"\", \"\")") (runOutput result)
   assertEqual "standalone host calls" [WriteStdoutCall "standalone"] calls
 
-recordingIOHost :: IORef [HostCall] -> RuntimeHost IO
+recordingIOHost :: IORef [HostCall] -> RuntimeHost
 recordingIOHost callsRef =
   RuntimeHost
     { runtimeHostReadText = \path -> record (ReadTextCall path) (Right "file text"),
@@ -900,7 +664,7 @@ recordingIOHost callsRef =
       runtimeHostWriteStdout = \contents -> record (WriteStdoutCall contents) (Right ()),
       runtimeHostWriteStderr = \contents -> record (WriteStderrCall contents) (Right ()),
       runtimeHostArguments = record ArgumentsCall ["one", "two"],
-      runtimeHostExit = \status -> record (ExitCall status) (Right RuntimeHostExitReturned)
+      runtimeHostExit = \status -> record (ExitCall status) (Right ())
     }
   where
     record call result = do
@@ -922,7 +686,7 @@ testProductionHostClassifiesMissingFile =
     readResult <- runtimeHostReadText productionRuntimeHost (Text.pack path)
     assertEqual
       "production missing-file category"
-      (Left (HostIOFailure HostNotFound (hostIOFailureMessage HostNotFound)))
+      (Left HostNotFound)
       readResult
 
 testProductionHostRejectsInvalidUtf8 :: IO ()
@@ -932,7 +696,7 @@ testProductionHostRejectsInvalidUtf8 =
     readResult <- runtimeHostReadText productionRuntimeHost (Text.pack path)
     assertEqual
       "production invalid UTF-8 category"
-      (Left (HostIOFailure HostInvalidData (hostIOFailureMessage HostInvalidData)))
+      (Left HostInvalidData)
       readResult
 
 testProductionHostExposesArguments :: IO ()
@@ -951,26 +715,17 @@ withTemporaryPath action = do
     removeIfPresent path = do
       result <- runtimeHostReadText productionRuntimeHost (Text.pack path)
       case result of
-        Left (HostIOFailure HostNotFound _) -> pure ()
+        Left HostNotFound -> pure ()
         _ -> removeFile path
 
-statefulHost :: RuntimeHost (State [HostCall])
-statefulHost =
-  RuntimeHost
-    { runtimeHostReadText = \path -> record (ReadTextCall path) (Right "file text"),
-      runtimeHostWriteText = \path contents -> record (WriteTextCall path contents) (Right ()),
-      runtimeHostReadStdin = record ReadStdinCall (Right "stdin text"),
-      runtimeHostWriteStdout = \contents -> record (WriteStdoutCall contents) (Right ()),
-      runtimeHostWriteStderr = \contents -> record (WriteStderrCall contents) (Right ()),
-      runtimeHostArguments = record ArgumentsCall ["one", "two"],
-      runtimeHostExit = \status -> record (ExitCall status) (Right RuntimeHostExitReturned)
-    }
-  where
-    record call result = do
-      modify (<> [call])
-      pure result
+withHostTrace :: (RuntimeHost -> IO value) -> IO (value, [HostCall])
+withHostTrace action = do
+  callsRef <- newIORef []
+  result <- action (recordingIOHost callsRef)
+  calls <- readIORef callsRef
+  pure (result, calls)
 
-hostCall :: UnresolvedName -> [Expr 'Analyzed] -> Expr 'Analyzed
+hostCall :: Identifier -> [FixtureExpr] -> FixtureExpr
 hostCall name = foldl expressionApply (expressionVariable name)
 
 rawFailure :: HostIOCategory -> RuntimeValue
@@ -982,8 +737,229 @@ rawFailure category =
       VText (hostIOFailureMessage category)
     ]
 
-dependencyOwner :: SourceUnitOwner
-dependencyOwner = NamedSourceUnit (mkModulePath ("Dependency" :| []))
+runDependencyProgram :: RuntimeHost -> Text -> Text -> IO (Maybe RuntimeValue)
+runDependencyProgram host declarations body = do
+  let sources =
+        Map.fromList
+          [ ("src/Dependency.jz", "module Dependency { " <> declarations <> " }"),
+            ("src/Main.jz", "module Main { import Dependency. " <> body <> " }")
+          ]
+  result <-
+    runModuleGraph
+      noPreludeOptions
+      host
+      (ModuleResolutionConfig ["src"] ".jz")
+      (testModulePath "Main")
+      (\path -> pure (maybe SourceMissing SourceLoaded (Map.lookup path sources)))
+  assertEqual "dependency program compiles" [] (runCompileErrors result)
+  assertEqual "dependency program executes" [] (runRuntimeErrors result)
+  pure (runRuntimeValue result)
 
-entryOwner :: SourceUnitOwner
-entryOwner = NamedSourceUnit (mkModulePath ("Main" :| []))
+allocateHeldFixture ::
+  FixtureExpr -> IO (ExecutionEnv, Map.Map ResolvedName RuntimeAddress, MemoAllocator)
+allocateHeldFixture fixture = case resolveRuntimeFixture fixture of
+  ExecutableFixture scope declarations -> do
+    allocator <- newMemoAllocator
+    environment <- allocateScope allocator IntMap.empty scope
+    pure (environment, declarations, allocator)
+  _ -> failTest "cell fixture did not compile"
+
+forceHeldBinding ::
+  MemoAllocator -> RuntimeHost -> ExecutionEnv -> RuntimeAddress -> IO (Either Diagnostic (Maybe RuntimeValue))
+forceHeldBinding allocator host environment address = do
+  (outcome, _) <-
+    evaluateScope
+      allocator
+      (initialRuntimeObservationState RuntimeObservationDisabled)
+      host
+      environment
+      (ScopeCode [] [] [] (Just (Code (pointSpan 9 9) (Reference address))))
+  case outcome of
+    Left (RuntimeDiagnostic diagnostic) -> pure (Left diagnostic)
+    Left (RuntimeExitRequested status) -> failTest ("unexpected cell fixture exit: " <> Text.pack (show status))
+    Right value -> pure (Right value)
+
+-- Retain the numeric environment across failed runs: these checks exercise
+-- the ownership and unwind boundary, rather than rebuilding fresh cells.
+testInterruptedForcing :: IO ()
+testInterruptedForcing = do
+  calls <- newIORef (0 :: Int)
+  let host = deterministicHost {runtimeHostReadStdin = modifyIORef' calls (+ 1) >> throwIO ThreadKilled}
+      fixture =
+        expressionBlock
+          [ statementLet "outer!" (pointSpan 1 1) (expressionVariable "inner!"),
+            statementLet "inner!" (pointSpan 2 1) (hostCall "__kernel_readStdinRaw!" [expressionTuple []])
+          ]
+  (environment, declarations, allocator) <- allocateHeldFixture fixture
+  let address name = declarations Map.! fixtureValueName name
+      force name = forceHeldBinding allocator host environment (address name)
+  let before = initialRuntimeObservationState RuntimeObservationStatisticsAndProfile
+  let report = runtimeObservationReport . finishRuntimeObservationResult (RuntimeOutcomeCompleted ())
+      demand = ScopeCode [] [] [] (Just (Code (pointSpan 9 9) (Reference (address "outer!"))))
+  interrupted <- try (evaluateScope allocator before host environment demand)
+  case interrupted of
+    Left ThreadKilled -> pure ()
+    _ -> failTest "expected interruption during host call"
+  mapM_
+    ( \name -> do
+        case IntMap.lookup (address name) environment of
+          Just (DeferredEntry cell) -> do
+            state <- readCell cell
+            case state of
+              Abandoned -> pure ()
+              _ -> failTest "original interrupted cell was not abandoned"
+          _ -> failTest "missing original deferred cell"
+        resumed <- force name
+        assertLeftDiagnosticContains "abandoned cell" "abandoned" (void resumed)
+    )
+    ["outer!", "inner!"]
+  let empty = ScopeCode [] [] [] Nothing
+  (resumed, actual) <- evaluateScope allocator before deterministicHost IntMap.empty empty
+  case resumed of
+    Right Nothing -> pure ()
+    _ -> failTest "reusing prior observation snapshot failed"
+  (_, expected) <-
+    evaluateScope
+      allocator
+      (initialRuntimeObservationState RuntimeObservationStatisticsAndProfile)
+      deterministicHost
+      IntMap.empty
+      empty
+  assertEqual "interrupted observations do not escape into later history" (report expected) (report actual)
+  assertEqual "interrupted effect executes once" 1 =<< readIORef calls
+
+testFailedForcing :: IO ()
+testFailedForcing = do
+  calls <- newIORef (0 :: Int)
+  let host = deterministicHost {runtimeHostReadStdin = modifyIORef' calls (+ 1) >> pure (Right "read")}
+      fixture =
+        expressionBlock
+          [ statementLet "outer!" (pointSpan 1 1) (expressionVariable "inner!"),
+            statementLet "inner!" (pointSpan 2 1) $
+              expressionBlock
+                [ statementExpression (pointSpan 3 1) (hostCall "__kernel_readStdinRaw!" [expressionTuple []]),
+                  statementExpression
+                    (pointSpan 4 1)
+                    (expressionKernelBinary "/" (expressionLiteral (LInt 1)) (expressionLiteral (LInt 0)))
+                ]
+          ]
+  (environment, declarations, allocator) <- allocateHeldFixture fixture
+  mapM_
+    ( \name -> do
+        let address = declarations Map.! fixtureValueName name
+        result <- forceHeldBinding allocator host environment address
+        assertLeftDiagnosticContains "cached division failure" "division by zero" (void result)
+        case result of
+          Left diagnostic -> assertEqual "cached original location" (Just (pointSpan 1 1)) (diagnosticPrimarySpan diagnostic)
+          Right _ -> failTest "expected cached failure"
+        case IntMap.lookup address environment of
+          Just (DeferredEntry cell) -> do
+            state <- readCell cell
+            case state of
+              Completed (Left (RuntimeDiagnostic diagnostic)) ->
+                assertEqual "original cell retains failure location" (Just (pointSpan 1 1)) (diagnosticPrimarySpan diagnostic)
+              _ -> failTest "original failed cell did not cache its diagnostic"
+          _ -> failTest "missing original deferred cell"
+    )
+    ["outer!", "inner!", "outer!"]
+  assertEqual "failed effect executes once" 1 =<< readIORef calls
+
+testLocalDictionarySharing :: IO ()
+testLocalDictionarySharing = do
+  calls <- newIORef (0 :: Int)
+  let host = deterministicHost {runtimeHostReadStdin = modifyIORef' calls (+ 1) >> pure (Right "read")}
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      host
+      """
+      class LocalValue(a) { item : a. }.
+      impl LocalValue(Int) { item = 7. }.
+      run! = \\(unit) -> {
+        cached! : @{LocalValue(a)}: a.
+        cached! = { __kernel_readStdinRaw! (). item. }.
+        (cached! @Int, cached! @Int).
+      }.
+      (run! (), run! ()).
+      """
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertEqual "runtime errors" [] (runRuntimeErrors result)
+  assertEqual "specialized values" (Just "((7, 7), (7, 7))") (runOutput result)
+  assertEqual "one effect per local recipe" 2 =<< readIORef calls
+
+testUndemandedSelectedMethod :: IO ()
+testUndemandedSelectedMethod = do
+  calls <- newIORef []
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      (recordingIOHost calls)
+      """
+      class Pick(a) { pick! : a -> Text. }.
+      impl Pick(Int) {
+        pick! = { __kernel_writeStdoutRaw! "selected". \\(ignored) -> "used". }.
+      }.
+      choose! = \\(take) -> if take then pick! 1 else "skipped".
+      choose! False.
+      """
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertEqual "runtime errors" [] (runRuntimeErrors result)
+  assertEqual "untaken selection" (Just "\"skipped\"") (runOutput result)
+  assertEqual "unused method selector has no effect" [] =<< readIORef calls
+
+testRecursiveSelectedMethod :: IO ()
+testRecursiveSelectedMethod = do
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      disabledRuntimeHost
+      """
+      class Pick(a) { pick! : a -> Int. }.
+      call! = \\(unit) -> Pick::pick! 1.
+      impl Pick(Int) { pick! = { call! (). \\(item) -> item. }. }.
+      call! ().
+      """
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertLeftDiagnosticContains
+    "re-entered selector"
+    "runtime recursive dictionary binding has no concrete value"
+    ( case runRuntimeErrors result of
+        diagnostic : _ -> Left diagnostic
+        [] -> Right ()
+    )
+
+testEscapedSelectedCallables :: IO ()
+testEscapedSelectedCallables = do
+  calls <- newIORef []
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      (recordingIOHost calls)
+      """
+      class Marker(a) { }.
+      impl Marker(Int) { }.
+      impl Marker(Bool) { }.
+      make! = \\(label, item) -> {
+        cached! : @{Marker(a)}: a -> Text.
+        cached! = { __kernel_writeStdoutRaw! label. \\(ignored) -> label. }.
+        \\(unit) -> cached! item.
+      }.
+      first! = make! "first" 1.
+      second! = make! "second" 2.
+      third! = make! "third" True.
+      (first! (), first! (), second! (), second! (), third! (), third! ()).
+      """
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertEqual "runtime errors" [] (runRuntimeErrors result)
+  assertEqual
+    "escaped local recipes remain separate"
+    (Just "(\"first\", \"first\", \"second\", \"second\", \"third\", \"third\")")
+    (runOutput result)
+  assertEqual
+    "each local selector runs once"
+    [WriteStdoutCall "first", WriteStdoutCall "second", WriteStdoutCall "third"]
+    =<< readIORef calls

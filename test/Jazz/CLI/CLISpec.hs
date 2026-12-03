@@ -4,6 +4,7 @@ module Main (main) where
 
 import Control.Exception (finally, try)
 import Data.Aeson (Value, eitherDecode)
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LazyByteString
 import Data.IORef
   ( IORef,
@@ -26,6 +27,7 @@ import Jazz.CLI.Main
     RuntimeProfileWriter,
     RuntimeStatisticsFormat (..),
     cliExecutionMode,
+    cliImplementations,
     cliInput,
     cliPreludeSelection,
     cliWarningFlags,
@@ -34,31 +36,37 @@ import Jazz.CLI.Main
     runCliWith,
     runCliWithHost,
     runCliWithHostAndProfileWriter,
+    writeCliOutput,
   )
 import Jazz.Compiler.BundledPrelude
-  ( bundledPreludeSource,
-  )
-import Jazz.Compiler.DiagnosticCatalog
-  ( ErrorCode (..),
+  ( Implementation (..),
+    LibraryImplementations (..),
+    bundledPreludeSource,
+    selectBundledLibrarySource,
   )
 import Jazz.Compiler.Diagnostics
   ( DiagnosticOrigin (..),
     mkErrorDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( ErrorCode (..),
+  )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
-import Jazz.Compiler.RuntimeHost
+import Jazz.Compiler.Runtime.Host
   ( RuntimeHost (..),
     disabledRuntimeHost,
     productionRuntimeHost,
   )
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile, readSourceHandle)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     failTest,
     runTestSuite,
+    testModulePath,
   )
 import System.Directory
   ( createDirectory,
@@ -72,8 +80,11 @@ import System.Directory
 import System.Exit (ExitCode)
 import System.FilePath ((</>))
 import System.IO
-  ( hClose,
+  ( IOMode (ReadMode, WriteMode),
+    hClose,
+    openBinaryFile,
     openTempFile,
+    withBinaryFile,
   )
 
 main :: IO ()
@@ -81,8 +92,17 @@ main = runTestSuite "CLISpec" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("parseCliOptions captures warning flags and config path", testParseOptions),
+  [ ("source files and stdin share complete UTF-8 decoding", testUtf8Sources),
+    ("final CLI output is UTF-8 and write failures return status 2", testFinalOutput),
+    ("parseCliOptions captures warning flags and config path", testParseOptions),
+    ("required CLI values reject following options before input IO", testRequiredValues),
     ("parseCliOptions captures run mode", testParseRunMode),
+    ("list implementation options select validated backends", testListImplementationOptions),
+    ("both list implementations preserve results and expose their actual calls", testListImplementations),
+    ("Jazz list selection rejects a custom or absent Prelude", testListImplementationPreludeRejection),
+    ("list source selection preserves custom source and failed reads", testListSourceSelection),
+    ("standard-library choices preserve results and expose selected routes", testStdlibImplementations),
+    ("standard-library hd/tl preserve empty-list errors", testStdlibEmptyAccess),
     ("parseCliOptions captures runtime statistics formats", testParseRuntimeStatistics),
     ("parseCliOptions captures runtime profile paths", testParseRuntimeProfile),
     ("parseCliOptions rejects invalid runtime observation flags", testParseInvalidRuntimeObservation),
@@ -109,6 +129,8 @@ tests =
     ("cli explicit stdin sentinel compiles stdin quietly", testCliCompileExplicitStdinSuccess),
     ("cli --run explicit stdin sentinel executes stdin", testCliRunExplicitStdinSuccess),
     ("cli positional source file reports missing file", testCliSourceFileMissing),
+    ("cli diagnostics retain source and explicit Prelude paths", testCliDiagnosticPaths),
+    ("cli reports read failures for optional and required files", testCliReadFailures),
     ("cli --run prints evaluated section runtime output", testCliRunModeSectionSuccess),
     ("cli --run prints evaluated list primitive output", testCliRunModeListPrimitiveSuccess),
     ("cli --run prints evaluated filter primitive output", testCliRunModeFilterPrimitiveSuccess),
@@ -122,12 +144,12 @@ tests =
     ("cli loads bundled default prelude when no flag or env override is set", testCliLoadsBundledDefaultPrelude),
     ("cli bundled default prelude preserves user diagnostic spans", testCliBundledPreludePreservesUserDiagnosticSpans),
     ("cli loads bundled default prelude without path lookup fallback", testCliLoadsBundledPreludeWithoutPathLookup),
-    ("cli explicit prelude matching bundled source still emits rebinding warnings", testCliExplicitPreludeMatchingBundledSourceEmitsWarnings),
+    ("cli explicit prelude matching bundled source has ambient scope", testCliExplicitPreludeMatchingBundledSourceHasAmbientScope),
     ("cli --run composes explicit prelude source before user source", testCliRunModePreludeFromFlag),
     ("cli --no-prelude disables bundled default prelude", testCliNoPreludeDisablesBundledDefault),
     ("cli prelude load failures return argument/config error", testCliPreludeLoadFailure),
     ("cli prelude parse failures return compile diagnostics", testCliPreludeParseFailure),
-    ("cli prelude bridge conformance failures return compile diagnostics", testCliPreludeBridgeFailure),
+    ("cli prelude bridge conformance failures return compile diagnostics", testCliPreludeNameFailure),
     ("cli --no-prelude disables env-selected prelude path", testCliNoPreludeOverridesEnvPath),
     ("cli --run reports runtime fatal errors", testCliRunModeFatalRuntimeError),
     ("cli --run reports hd empty-list fatal runtime error", testCliRunModeHdEmptyListRuntimeError),
@@ -160,10 +182,10 @@ tests =
 testParseOptions :: IO ()
 testParseOptions = do
   options <-
-    case parseCliOptions ["-Wsame-scope-rebinding", "--warnings-config", "config/warnings.txt"] of
+    case parseCliOptions ["-Wunused-binding", "--warnings-config", "config/warnings.txt"] of
       Left err -> failTest ("parseCliOptions failed: " <> renderDiagnostic err)
       Right parsed -> pure parsed
-  assertEqual "warning flags" ["-Wsame-scope-rebinding"] (cliWarningFlags options)
+  assertEqual "warning flags" ["-Wunused-binding"] (cliWarningFlags options)
   assertEqual "config path" (Just "config/warnings.txt") (cliWarningsConfigPath options)
   assertEqual "implicit stdin input" CliStdin (cliInput options)
   assertEqual "compile mode" CliCompile (cliExecutionMode options)
@@ -175,10 +197,301 @@ testParseRunMode = do
     case parseCliOptions ["--run"] of
       Left err -> failTest ("parseCliOptions failed: " <> renderDiagnostic err)
       Right parsed -> pure parsed
-  assertEqual "run mode" CliRun (cliExecutionMode options)
+  assertEqual "run mode" (CliRun Nothing Nothing) (cliExecutionMode options)
   assertEqual "warning flags" [] (cliWarningFlags options)
   assertEqual "implicit stdin input" CliStdin (cliInput options)
   assertEqual "default prelude selection" CliDefaultPrelude (cliPreludeSelection options)
+
+testListImplementationOptions :: IO ()
+testListImplementationOptions = do
+  defaultOptions <- requireParsedOptions []
+  assertEqual "default implementation" HaskellImplementation (listImplementation (cliImplementations defaultOptions))
+  mapM_
+    ( \arguments -> do
+        options <- requireParsedOptions arguments
+        assertEqual "Jazz implementation" JazzImplementation (listImplementation (cliImplementations options))
+    )
+    [["--list-implementation=jazz"], ["--list-implementation", "jazz"]]
+  assertEqual
+    "default standard-library implementation"
+    HaskellImplementation
+    (stdlibImplementation (cliImplementations defaultOptions))
+  mapM_
+    ( \arguments -> do
+        options <- requireParsedOptions arguments
+        assertEqual
+          "independent library selection"
+          (LibraryImplementations HaskellImplementation JazzImplementation)
+          (cliImplementations options)
+    )
+    [["--stdlib-implementation=jazz"], ["--stdlib-implementation", "jazz"]]
+  both <- requireParsedOptions ["--stdlib-implementation=jazz", "--list-implementation=jazz"]
+  assertEqual "both selections" (LibraryImplementations JazzImplementation JazzImplementation) (cliImplementations both)
+  assertParseErrorContains "invalid stdlib implementation" "expected haskell or jazz" ["--stdlib-implementation=other"]
+  assertParseErrorContains "missing stdlib implementation" "requires haskell or jazz" ["--stdlib-implementation"]
+  assertParseErrorContains "invalid implementation" "expected haskell or jazz" ["--list-implementation=other"]
+  assertParseErrorContains "missing implementation" "requires haskell or jazz" ["--list-implementation"]
+
+testListImplementations :: IO ()
+testListImplementations = do
+  mapM_ check ["haskell", "jazz"]
+  where
+    check implementation = do
+      profile <- newIORef Nothing
+      let source =
+            """
+            module App::Main {
+              import List as List.
+              increment : Int -> Int.
+              increment = \\(item) -> item + 1.
+              keep : Int -> Bool.
+              keep = \\(item) -> item > 2.
+              mapped = map increment.
+              selected = List::filter keep.
+              (mapped [1, 2, 3], filter keep [1, 2, 3],
+               List::map increment [3, 2, 1], selected [3, 2, 1],
+               mapped [], selected []).
+            }
+            """
+          lookupSource path
+            | path == "src/App/Main.jz" = pure (SourceLoaded source)
+            | otherwise = readSourceFile path
+      output <-
+        runCliWithHostAndProfileWriter
+          (capturingProfileWriter profile)
+          disabledRuntimeHost
+          [ "--run",
+            "--list-implementation=" <> implementation,
+            "--runtime-profile=lists.json",
+            "--entry-module",
+            "App::Main",
+            "--module-root",
+            "src",
+            "--module-root",
+            "jazz/stdlib"
+          ]
+          (const (pure Nothing))
+          lookupSource
+          (pure SourceMissing)
+      assertEqual ("implementation exit: " <> cliStderr output) 0 (cliExitCode output)
+      assertEqual
+        "ordered, partial and empty results"
+        "([2, 3, 4], [3], [4, 3, 2], [3], [], [])\n"
+        (cliStdout output)
+      assertEqual "no diagnostics" "" (cliStderr output)
+      captured <- readIORef profile
+      case captured of
+        Nothing -> failTest "missing list profile"
+        Just (_, bytes) -> do
+          assertJsonBytes "list profile" bytes
+          let encoded = TextEncoding.decodeUtf8 (LazyByteString.toStrict bytes)
+          if implementation == "jazz"
+            then do
+              assertContains "interpreted map loop" "function __prelude_listMapFrom" encoded
+              assertContains "interpreted filter loop" "function __prelude_listFilterFrom" encoded
+              assertEqual "map kernel bypassed" False ("builtin map" `Text.isInfixOf` encoded)
+              assertEqual "filter kernel bypassed" False ("builtin filter" `Text.isInfixOf` encoded)
+            else do
+              assertContains "map kernel" "builtin map" encoded
+              assertContains "filter kernel" "builtin filter" encoded
+              assertEqual "Jazz map loop unused" False ("function __prelude_listMapFrom" `Text.isInfixOf` encoded)
+              assertEqual "Jazz filter loop unused" False ("function __prelude_listFilterFrom" `Text.isInfixOf` encoded)
+
+testListImplementationPreludeRejection :: IO ()
+testListImplementationPreludeRejection =
+  mapM_ checkFlag ["--list-implementation=jazz", "--stdlib-implementation=jazz"]
+  where
+    checkFlag flag =
+      mapM_
+        ( \(arguments, environment) -> do
+            output <-
+              runCliWith
+                (["--run", flag] <> arguments)
+                environment
+                (const (pure SourceMissing))
+                (pure (SourceLoaded "1."))
+            assertEqual "unsupported Prelude exit" 2 (cliExitCode output)
+            assertContains "bundled Prelude requirement" "requires the bundled Prelude" (cliStderr output)
+        )
+        [ (["--no-prelude"], const (pure Nothing)),
+          (["--prelude", "custom.jz"], const (pure Nothing)),
+          ([], \name -> pure (if name == "JAZZ_PRELUDE" then Just "custom.jz" else Nothing))
+        ]
+
+testListSourceSelection :: IO ()
+testListSourceSelection = do
+  let implementations = LibraryImplementations JazzImplementation JazzImplementation
+      custom = "module Custom { note = \"map = __kernel_map. length = __kernel_textLength.\". }"
+  case selectBundledLibrarySource implementations (SourceLoaded custom) of
+    SourceLoaded result -> assertEqual "custom text is untouched" custom result
+    _ -> failTest "source selection changed a loaded custom source into a failure"
+  case selectBundledLibrarySource implementations SourceMissing of
+    SourceMissing -> pure ()
+    _ -> failTest "source selection lost the missing-file result"
+  case selectBundledLibrarySource implementations (SourceReadFailed "read failed") of
+    SourceReadFailed message -> assertEqual "read failure preserved" "read failed" message
+    _ -> failTest "source selection lost a read failure"
+  mapM_
+    ( \(file, selectedBinding) -> do
+        source <- TextIO.readFile file
+        case selectBundledLibrarySource implementations (SourceLoaded (Text.replace "\n" "\r\n" source)) of
+          SourceLoaded result -> assertContains "CRLF library selection" selectedBinding result
+          _ -> failTest "source selection failed on CRLF standard-library text"
+        case selectBundledLibrarySource implementations (SourceLoaded (source <> "\n# customized\n")) of
+          SourceLoaded result -> assertEqual "modified standard library is untouched" (source <> "\n# customized\n") result
+          _ -> failTest "customized standard-library source was lost"
+    )
+    [ ("jazz/stdlib/List.jz", "reverse = __prelude_listReverseJazz."),
+      ("jazz/stdlib/Text.jz", "fromChars = textFromCharsJazz."),
+      ("jazz/stdlib/Char.jz", "isHexDigit = isHexDigitJazz.")
+    ]
+
+testStdlibImplementations :: IO ()
+testStdlibImplementations = mapM_ check [(lists, stdlib) | lists <- ["haskell", "jazz"], stdlib <- ["haskell", "jazz"]]
+  where
+    check (lists, stdlib) = do
+      profile <- newIORef Nothing
+      let source =
+            """
+            module App::Main {
+              import List as List.
+              import Text as Text.
+              import Char as Char.
+              same = equals "é🙂".
+              ([List::reverse [1, 2, 3], List::reverse [], tl [7, 8], tl [1]],
+               [Text::length "é🙂é", Text::length "", List::length [1, 2]],
+               [Text::concat ["é", "", "🙂"], Text::concat [],
+                Text::fromChars ['é', '🙂'], Text::fromChars [], show True, show False],
+               ["" == "", "" == "a", "a" == "", same "é🙂", same "é🙃", "a" == "ab",
+                True == True, True == False, False == True, False == False,
+                True != False, not False],
+               [Char::isHexDigit '/', Char::isHexDigit '0', Char::isHexDigit '9',
+                Char::isHexDigit ':', Char::isHexDigit '@', Char::isHexDigit 'A',
+                Char::isHexDigit 'F', Char::isHexDigit 'G', Char::isHexDigit '`',
+                Char::isHexDigit 'a', Char::isHexDigit 'f', Char::isHexDigit 'g',
+                Char::isHexDigit '９', Char::isHexDigit '١'],
+               hd [7, 8], map (\\(item) -> item + 1) [1, 2],
+               List::filter (\\(item) -> item > 1) [1, 2], Text::reverse "é🙂").
+            }
+            """
+          lookupSource path
+            | path == "src/App/Main.jz" = pure (SourceLoaded source)
+            | otherwise = readSourceFile path
+      output <-
+        runCliWithHostAndProfileWriter
+          (capturingProfileWriter profile)
+          disabledRuntimeHost
+          [ "--run",
+            "--list-implementation=" <> lists,
+            "--stdlib-implementation=" <> stdlib,
+            "--runtime-profile=stdlib.json",
+            "--entry-module",
+            "App::Main",
+            "--module-root",
+            "src",
+            "--module-root",
+            "jazz/stdlib"
+          ]
+          (const (pure Nothing))
+          lookupSource
+          (pure SourceMissing)
+      assertEqual ("selected library exit: " <> cliStderr output) 0 (cliExitCode output)
+      assertEqual
+        "library results"
+        "([[3, 2, 1], [], [8], []], [4, 0, 2], [\"é🙂\", \"\", \"é🙂\", \"\", \"True\", \"False\"], [True, False, False, True, False, False, True, False, False, True, True, True], [False, True, True, False, False, True, True, False, False, True, True, False, False, False], 7, [2, 3], [2], \"🙂é\")\n"
+        (cliStdout output)
+      assertEqual "library diagnostics" "" (cliStderr output)
+      captured <- readIORef profile
+      case captured of
+        Nothing -> failTest "missing library profile"
+        Just (_, bytes) -> do
+          assertJsonBytes "library profile" bytes
+          let encoded = TextEncoding.decodeUtf8 (LazyByteString.toStrict bytes)
+          mapM_
+            ( \(kernel, helper) -> do
+                assertEqual ("kernel route " <> kernel) (stdlib == "haskell") (kernel `Text.isInfixOf` encoded)
+                assertEqual ("Jazz route " <> helper) (stdlib == "jazz") (helper `Text.isInfixOf` encoded)
+            )
+            [ ("builtin listReverseRaw", "function __prelude_listReverseFrom"),
+              ("builtin textLength", "textLengthFrom [stage"),
+              ("builtin equalsText", "function __prelude_equalsTextJazz"),
+              ("builtin equalsBool", "function __prelude_equalsBoolJazz"),
+              ("builtin textConcat", "textConcatJazz [stage"),
+              ("builtin textFromChars", "textFromCharsJazz [stage"),
+              ("builtin hd", "function __prelude_hdJazz"),
+              ("builtin tl", "function __prelude_tlJazz"),
+              ("builtin renderValue", "function __prelude_showBoolJazz"),
+              ("builtin charIsHexDigit", "isHexDigitJazz [stage")
+            ]
+          mapM_
+            ( \kernel ->
+                assertEqual
+                  ("independent map/filter route " <> kernel)
+                  (lists == "haskell")
+                  (kernel `Text.isInfixOf` encoded)
+            )
+            ["builtin map", "builtin filter"]
+
+testStdlibEmptyAccess :: IO ()
+testStdlibEmptyAccess =
+  mapM_
+    check
+    [ (mode, operation, code)
+    | mode <- ["haskell", "jazz"],
+      (operation, code) <- [("hd", "E3009"), ("tl", "E3010")]
+    ]
+  where
+    check (mode, operation, code) = do
+      output <-
+        runCliWith
+          ["--run", "--stdlib-implementation=" <> mode]
+          (const (pure Nothing))
+          (const (pure SourceMissing))
+          (pure (SourceLoaded ("values : [Int]. values = []. " <> operation <> " values.")))
+      assertEqual "empty access exit" 1 (cliExitCode output)
+      assertContains "empty access code" code (cliStderr output)
+      assertContains
+        "empty access message"
+        ("runtime primitive '" <> operation <> "' failed: empty list")
+        (cliStderr output)
+
+testRequiredValues :: IO ()
+testRequiredValues = do
+  mapM_
+    checkOption
+    [ ("--warnings-config", "missing path after --warnings-config"),
+      ("--prelude", "missing path after --prelude"),
+      ("--list-implementation", "--list-implementation requires haskell or jazz"),
+      ("--stdlib-implementation", "--stdlib-implementation requires haskell or jazz"),
+      ("--runtime-profile", "missing path in --runtime-profile=PATH"),
+      ("--entry-module", "missing module path after --entry-module"),
+      ("--module-root", "missing path after --module-root")
+    ]
+  options <- requireParsedOptions ["--run", "--runtime-profile=--trace.json", "-"]
+  assertEqual "explicit leading-dash profile path" (CliRun Nothing (Just "--trace.json")) (cliExecutionMode options)
+  dashOptions <- requireParsedOptions ["--prelude", "-", "--warnings-config", "./-warnings"]
+  assertEqual "single-dash value" (CliExplicitPrelude "-") (cliPreludeSelection dashOptions)
+  assertEqual "relative leading-dash path" (Just "./-warnings") (cliWarningsConfigPath dashOptions)
+  where
+    checkOption (flag, message) = do
+      mapM_ (checkFailure message) [[flag], [flag, "--run"], [flag, "--no-prelude"], [flag, "-Wnone"]]
+      output <- run [flag, "-h"]
+      assertHelpOutput "help following required value" output
+    checkFailure message args = do
+      case parseCliOptions args of
+        Left diagnostic -> assertContains "required value diagnostic" message (renderDiagnostic diagnostic)
+        Right _ -> failTest ("accepted missing value: " <> Text.pack (show args))
+      output <- run args
+      assertEqual "argument failure exit" 2 (cliExitCode output)
+      assertContains "CLI required value diagnostic" message (cliStderr output)
+    run args =
+      runCliWithHostAndProfileWriter
+        (\_ _ -> failTest "profile write on invalid input")
+        disabledRuntimeHost
+        args
+        (\_ -> failTest "environment read on invalid input")
+        (\_ -> failTest "file read on invalid input")
+        (failTest "stdin read on invalid input")
 
 testParseRuntimeStatistics :: IO ()
 testParseRuntimeStatistics = do
@@ -187,15 +500,15 @@ testParseRuntimeStatistics = do
   jsonOptions <- requireParsedOptions ["--run", "--runtime-stats=json", "--runtime-stats=json"]
   assertEqual
     "default runtime statistics format"
-    (CliRunWithStatistics RuntimeStatisticsHuman)
+    (CliRun (Just RuntimeStatisticsHuman) Nothing)
     (cliExecutionMode defaultOptions)
   assertEqual
     "explicit human runtime statistics format"
-    (CliRunWithStatistics RuntimeStatisticsHuman)
+    (CliRun (Just RuntimeStatisticsHuman) Nothing)
     (cliExecutionMode humanOptions)
   assertEqual
     "JSON runtime statistics format"
-    (CliRunWithStatistics RuntimeStatisticsJson)
+    (CliRun (Just RuntimeStatisticsJson) Nothing)
     (cliExecutionMode jsonOptions)
 
 testParseRuntimeProfile :: IO ()
@@ -208,11 +521,11 @@ testParseRuntimeProfile = do
       ["--run", "--runtime-profile", "profiles/program.speedscope.json"]
   assertEqual
     "equals runtime profile path"
-    (CliRunWithProfile "profiles/program.speedscope.json")
+    (CliRun Nothing (Just "profiles/program.speedscope.json"))
     (cliExecutionMode equalsOptions)
   assertEqual
     "space-separated runtime profile path"
-    (CliRunWithProfile "profiles/program.speedscope.json")
+    (CliRun Nothing (Just "profiles/program.speedscope.json"))
     (cliExecutionMode spacedOptions)
   combinedOptions <-
     requireParsedOptions
@@ -222,7 +535,7 @@ testParseRuntimeProfile = do
       ]
   assertEqual
     "combined runtime observation mode"
-    (CliRunWithStatisticsAndProfile RuntimeStatisticsJson "profiles/program.speedscope.json")
+    (CliRun (Just RuntimeStatisticsJson) (Just "profiles/program.speedscope.json"))
     (cliExecutionMode combinedOptions)
 
 testParseInvalidRuntimeObservation :: IO ()
@@ -269,7 +582,7 @@ testParseSourcePath = do
     case parseCliOptions ["--run", "first.jz"] of
       Left err -> failTest ("parseCliOptions failed: " <> renderDiagnostic err)
       Right parsed -> pure parsed
-  assertEqual "run mode" CliRun (cliExecutionMode options)
+  assertEqual "run mode" (CliRun Nothing Nothing) (cliExecutionMode options)
   assertEqual "source input" (CliSourceFile "first.jz") (cliInput options)
 
 testParseMultipleSourcePaths :: IO ()
@@ -286,7 +599,7 @@ testParseExplicitStdinSentinel = do
     case parseCliOptions ["--run", "-"] of
       Left err -> failTest ("parseCliOptions failed: " <> renderDiagnostic err)
       Right parsed -> pure parsed
-  assertEqual "run mode" CliRun (cliExecutionMode options)
+  assertEqual "run mode" (CliRun Nothing Nothing) (cliExecutionMode options)
   assertEqual "explicit stdin input" CliStdin (cliInput options)
 
 testParseExplicitStdinWithSourcePath :: IO ()
@@ -329,15 +642,15 @@ testParseModuleGraphOptions = do
     case parseCliOptions ["--run", "--entry-module", "App::Main", "--module-root", "src", "--module-root", "stdlib"] of
       Left err -> failTest ("parseCliOptions failed: " <> renderDiagnostic err)
       Right parsed -> pure parsed
-  assertEqual "run mode" CliRun (cliExecutionMode options)
+  assertEqual "run mode" (CliRun Nothing Nothing) (cliExecutionMode options)
   assertEqual
     "module graph input"
-    (CliModuleGraph ["App", "Main"] ["src", "stdlib"])
+    (CliModuleGraph (testModulePath "App::Main") ["src", "stdlib"])
     (cliInput options)
   defaultRootOptions <- requireParsedOptions ["--entry-module", "App::Main"]
   assertEqual
     "module graph default root"
-    (CliModuleGraph ["App", "Main"] ["."])
+    (CliModuleGraph (testModulePath "App::Main") ["."])
     (cliInput defaultRootOptions)
 
 testParsePreludePath :: IO ()
@@ -375,40 +688,40 @@ testParsePreludeConflict =
 
 testCliWarningOnlyBehavior :: IO ()
 testCliWarningOnlyBehavior = do
-  output <- runCliWith ["-Wsame-scope-rebinding"] envLookup configLookup (pure sampleSource)
+  output <- runCliWith ["-Wunused-binding"] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual
     "warning line"
-    "warning: W0001 [same-scope-rebinding] 1:8: same-scope rebinding: 'x' shadows previous same-scope binding (last declaration wins) (warning emitted here; previous 1:1)\n"
+    "warning: W0003 [unused-binding] <standalone>:1:1: unused binding: 'unused' is not reachable from a use in this lexical block (binding declared here)\n"
     (cliStderr output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliPromotedWarningBehavior :: IO ()
 testCliPromotedWarningBehavior = do
-  output <- runCliWith ["-Werror=same-scope-rebinding"] envLookup configLookup (pure sampleSource)
+  output <- runCliWith ["-Werror=unused-binding"] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertEqual
     "promoted warning line"
-    "error: W0001 [same-scope-rebinding] 1:8: same-scope rebinding: 'x' shadows previous same-scope binding (last declaration wins) (warning emitted here; previous 1:1)\n"
+    "error: W0003 [unused-binding] <standalone>:1:1: unused binding: 'unused' is not reachable from a use in this lexical block (binding declared here)\n"
     (cliStderr output)
-  assertEqual "promoted warning is rendered once" 1 (Text.count "W0001" (cliStderr output))
+  assertEqual "promoted warning is rendered once" 1 (Text.count "W0003" (cliStderr output))
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRunModeSuccess :: IO ()
 testCliRunModeSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeSuccessSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeSuccessSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "1\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliInjectsHostOnlyInRunMode :: IO ()
 testCliInjectsHostOnlyInRunMode =
@@ -419,12 +732,12 @@ testCliInjectsHostOnlyInRunMode =
             <> Text.pack path
             <> "\" \"Jazz λ\"."
         envLookup _ = pure Nothing
-        fileLookup _ = pure Nothing
+        fileLookup _ = pure SourceMissing
     compileOutput <-
-      runCliWithHost productionRuntimeHost ["--no-prelude"] envLookup fileLookup (pure source)
+      runCliWithHost productionRuntimeHost ["--no-prelude"] envLookup fileLookup (pure (SourceLoaded source))
     afterCompile <- TextIO.readFile path
     runOutput <-
-      runCliWithHost productionRuntimeHost ["--run", "--no-prelude"] envLookup fileLookup (pure source)
+      runCliWithHost productionRuntimeHost ["--run", "--no-prelude"] envLookup fileLookup (pure (SourceLoaded source))
     afterRun <- TextIO.readFile path
     assertEqual "compile-only file contents" "before" afterCompile
     assertEqual "compile-only exit" 0 (cliExitCode compileOutput)
@@ -456,7 +769,7 @@ testCliHelpOutput = do
       ["--help"]
       envLookup
       (recordConfigRead configRead)
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didReadSource <- readIORef sourceRead
   didReadConfig <- readIORef configRead
   assertHelpOutput "--help" output
@@ -476,7 +789,7 @@ testCliShortHelpOutput = do
       ["-h"]
       envLookup
       (recordConfigRead configRead)
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didReadSource <- readIORef sourceRead
   didReadConfig <- readIORef configRead
   assertHelpOutput "-h" output
@@ -496,19 +809,19 @@ testCliHelpPreemptsOtherArgs = do
       ["--help", "--bad-arg"]
       envLookup
       (recordConfigRead configRead)
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   missingSourceOutput <-
     runCliWith
       ["--help", "missing.jz"]
       envLookup
       (recordConfigRead configRead)
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   moduleGraphOutput <-
     runCliWith
       ["--help", "--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       (recordConfigRead configRead)
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didReadSource <- readIORef sourceRead
   didReadConfig <- readIORef configRead
   assertHelpOutput "invalid arg help" invalidOutput
@@ -529,7 +842,7 @@ testCliCompileSourceFileSuccess = do
       ["first.jz"]
       envLookup
       fileLookup
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "compile stdout stays empty" "" (cliStdout output)
@@ -537,19 +850,19 @@ testCliCompileSourceFileSuccess = do
   assertEqual "stdin source is ignored when source file is present" False didRead
   where
     envLookup _ = pure Nothing
-    fileLookup "first.jz" = pure (Just firstProgramSource)
-    fileLookup _ = pure Nothing
+    fileLookup "first.jz" = pure (SourceLoaded firstProgramSource)
+    fileLookup _ = pure SourceMissing
 
 testCliRunSourceFileSuccess :: IO ()
 testCliRunSourceFileSuccess = do
-  output <- runCliWith ["--run", "first.jz"] envLookup fileLookup (pure "ignored = 1.")
+  output <- runCliWith ["--run", "first.jz"] envLookup fileLookup (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "42\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    fileLookup "first.jz" = pure (Just firstProgramSource)
-    fileLookup _ = pure Nothing
+    fileLookup "first.jz" = pure (SourceLoaded firstProgramSource)
+    fileLookup _ = pure SourceMissing
 
 testCliCompileExplicitStdinSuccess :: IO ()
 testCliCompileExplicitStdinSuccess = do
@@ -560,7 +873,7 @@ testCliCompileExplicitStdinSuccess = do
       ["-"]
       envLookup
       (recordLookupPath lookedUpPaths fileLookup)
-      (recordSourceReadWith sourceRead firstProgramSource)
+      (SourceLoaded <$> (recordSourceReadWith sourceRead firstProgramSource))
   didRead <- readIORef sourceRead
   paths <- readIORef lookedUpPaths
   assertEqual "exit code" 0 (cliExitCode output)
@@ -570,7 +883,7 @@ testCliCompileExplicitStdinSuccess = do
   assertEqual "stdin sentinel is not file-looked-up" False ("-" `elem` paths)
   where
     envLookup _ = pure Nothing
-    fileLookup _ = pure Nothing
+    fileLookup _ = pure SourceMissing
 
 testCliRunExplicitStdinSuccess :: IO ()
 testCliRunExplicitStdinSuccess = do
@@ -581,7 +894,7 @@ testCliRunExplicitStdinSuccess = do
       ["--run", "-"]
       envLookup
       (recordLookupPath lookedUpPaths fileLookup)
-      (recordSourceReadWith sourceRead firstProgramSource)
+      (SourceLoaded <$> (recordSourceReadWith sourceRead firstProgramSource))
   didRead <- readIORef sourceRead
   paths <- readIORef lookedUpPaths
   assertEqual "exit code" 0 (cliExitCode output)
@@ -591,53 +904,98 @@ testCliRunExplicitStdinSuccess = do
   assertEqual "stdin sentinel is not file-looked-up" False ("-" `elem` paths)
   where
     envLookup _ = pure Nothing
-    fileLookup _ = pure Nothing
+    fileLookup _ = pure SourceMissing
 
 testCliSourceFileMissing :: IO ()
 testCliSourceFileMissing = do
-  output <- runCliWith ["--run", "missing.jz"] envLookup fileLookup (pure "ignored = 1.")
+  output <- runCliWith ["--run", "missing.jz"] envLookup fileLookup (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "missing source diagnostic code" "E5004" (cliStderr output)
   assertContains "missing source diagnostic" "source file could not be read at 'missing.jz'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  compileOutput <- runCliWith ["missing.jz"] envLookup fileLookup (pure "ignored = 1.")
+  compileOutput <- runCliWith ["missing.jz"] envLookup fileLookup (pure (SourceLoaded "ignored = 1."))
   assertEqual "compile exit code" 2 (cliExitCode compileOutput)
   assertContains "compile missing source diagnostic code" "E5004" (cliStderr compileOutput)
   assertContains "compile missing source diagnostic" "source file could not be read at 'missing.jz'" (cliStderr compileOutput)
   assertEqual "compile stdout is suppressed" "" (cliStdout compileOutput)
   where
     envLookup _ = pure Nothing
-    fileLookup _ = pure Nothing
+    fileLookup _ = pure SourceMissing
+
+testCliDiagnosticPaths :: IO ()
+testCliDiagnosticPaths = do
+  source <-
+    runCliWith
+      ["--no-prelude", "real/source.jz"]
+      noEnvironment
+      (\path -> pure $ if path == "real/source.jz" then SourceLoaded "missing." else SourceMissing)
+      (pure (SourceLoaded ""))
+  assertContains "source diagnostic path" "real/source.jz" (cliStderr source)
+  prelude <-
+    runCliWith
+      ["--prelude", "real/Prelude.jz"]
+      noEnvironment
+      (\path -> pure $ if path == "real/Prelude.jz" then SourceLoaded "missing." else SourceMissing)
+      (pure (SourceLoaded "1."))
+  assertContains "Prelude diagnostic path" "real/Prelude.jz" (cliStderr prelude)
+  explicitBundledPath <-
+    runCliWith
+      ["--prelude", "jazz/stdlib/Prelude.jz", "-Wunused-binding"]
+      noEnvironment
+      (\path -> pure $ if path == "jazz/stdlib/Prelude.jz" then SourceLoaded "unused = 1." else SourceMissing)
+      (pure (SourceLoaded "0."))
+  assertContains "an explicit path does not imply bundled warning policy" "unused" (cliStderr explicitBundledPath)
+
+testCliReadFailures :: IO ()
+testCliReadFailures =
+  mapM_
+    check
+    [ ([], ".jazz-warnings"),
+      (["--warnings-config", "settings"], "settings"),
+      (["--no-prelude", "source.jz"], "source.jz"),
+      (["--prelude", "Prelude.jz"], "Prelude.jz")
+    ]
+  where
+    check (arguments, failedPath) = do
+      result <-
+        runCliWith
+          arguments
+          noEnvironment
+          (\path -> pure $ if path == failedPath then SourceReadFailed "permission denied" else SourceMissing)
+          (pure (SourceLoaded "1."))
+      assertEqual "failed input is rejected" 2 (cliExitCode result)
+      assertContains "failed path" (Text.pack failedPath) (cliStderr result)
+      assertContains "read failure reason" "permission denied" (cliStderr result)
 
 testCliRunModeSectionSuccess :: IO ()
 testCliRunModeSectionSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeSectionSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeSectionSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "3\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRunModeListPrimitiveSuccess :: IO ()
 testCliRunModeListPrimitiveSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeListPrimitiveSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeListPrimitiveSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "[1, 3, 4]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRunModeFilterPrimitiveSuccess :: IO ()
 testCliRunModeFilterPrimitiveSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeFilterPrimitiveSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeFilterPrimitiveSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "[2, 3]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRunModeModuleGraphSuccess :: IO ()
 testCliRunModeModuleGraphSuccess = do
@@ -647,7 +1005,7 @@ testCliRunModeModuleGraphSuccess = do
       ["--run", "--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "1\n" (cliStdout output)
@@ -657,26 +1015,27 @@ testCliRunModeModuleGraphSuccess = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "src/App/Main.jz",
-                    """
-                    module App::Main {
-                    import Lib::Util.
-                    util.
-                    }
-                    """
-                  ),
-                  ( "src/Lib/Util.jz",
-                    """
-                    module Lib::Util {
-                    util = 1.
-                    }
-                    """
-                  )
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "src/App/Main.jz",
+                      """
+                      module App::Main {
+                      import Lib::Util.
+                      util.
+                      }
+                      """
+                    ),
+                    ( "src/Lib/Util.jz",
+                      """
+                      module Lib::Util {
+                      util = 1.
+                      }
+                      """
+                    )
+                  ]
+              )
         )
 
 testCliModuleGraphDefaultRootSuccess :: IO ()
@@ -687,7 +1046,7 @@ testCliModuleGraphDefaultRootSuccess = do
       ["--entry-module", "App::Main"]
       envLookup
       fileLookup
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "compile stdout stays empty" "" (cliStdout output)
@@ -697,26 +1056,27 @@ testCliModuleGraphDefaultRootSuccess = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "App/Main.jz",
-                    """
-                    module App::Main {
-                    import Lib::Util.
-                    util.
-                    }
-                    """
-                  ),
-                  ( "Lib/Util.jz",
-                    """
-                    module Lib::Util {
-                    util = 1.
-                    }
-                    """
-                  )
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "App/Main.jz",
+                      """
+                      module App::Main {
+                      import Lib::Util.
+                      util.
+                      }
+                      """
+                    ),
+                    ( "Lib/Util.jz",
+                      """
+                      module Lib::Util {
+                      util = 1.
+                      }
+                      """
+                    )
+                  ]
+              )
         )
 
 testCliModuleGraphCompileSuccess :: IO ()
@@ -726,7 +1086,7 @@ testCliModuleGraphCompileSuccess = do
       ["--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (pure "ignored = 1.")
+      (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "compile stdout stays empty" "" (cliStdout output)
   assertEqual "compile stderr stays empty" "" (cliStderr output)
@@ -734,26 +1094,27 @@ testCliModuleGraphCompileSuccess = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "src/App/Main.jz",
-                    """
-                    module App::Main {
-                    import Lib::Util.
-                    util.
-                    }
-                    """
-                  ),
-                  ( "src/Lib/Util.jz",
-                    """
-                    module Lib::Util {
-                    util = 1.
-                    }
-                    """
-                  )
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "src/App/Main.jz",
+                      """
+                      module App::Main {
+                      import Lib::Util.
+                      util.
+                      }
+                      """
+                    ),
+                    ( "src/Lib/Util.jz",
+                      """
+                      module Lib::Util {
+                      util = 1.
+                      }
+                      """
+                    )
+                  ]
+              )
         )
 
 testCliModuleGraphCompileError :: IO ()
@@ -763,7 +1124,7 @@ testCliModuleGraphCompileError = do
       ["--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (pure "ignored = 1.")
+      (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "resolver error code" "E4001" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
@@ -771,17 +1132,20 @@ testCliModuleGraphCompileError = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "src/App/Main.jz",
-                    """
-                    import Missing::Thing.
-                    1.
-                    """
-                  )
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "src/App/Main.jz",
+                      """
+                      module App::Main {
+                      import Missing::Thing.
+                      1.
+                      }
+                      """
+                    )
+                  ]
+              )
         )
 
 testCliModuleGraphMissingImportSymbol :: IO ()
@@ -791,7 +1155,7 @@ testCliModuleGraphMissingImportSymbol = do
       ["--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (pure "ignored = 1.")
+      (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "missing symbol code" "E4007" (cliStderr output)
   assertContains "missing symbol text" "subtract" (cliStderr output)
@@ -801,18 +1165,21 @@ testCliModuleGraphMissingImportSymbol = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "src/App/Main.jz",
-                    """
-                    import Lib::Math (subtract).
-                    1.
-                    """
-                  ),
-                  ("src/Lib/Math.jz", "add = 1.")
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "src/App/Main.jz",
+                      """
+                      module App::Main {
+                      import Lib::Math (subtract).
+                      1.
+                      }
+                      """
+                    ),
+                    ("src/Lib/Math.jz", "module Lib::Math {\nadd = 1.\n}")
+                  ]
+              )
         )
 
 testCliModuleGraphDeclarationMismatch :: IO ()
@@ -822,7 +1189,7 @@ testCliModuleGraphDeclarationMismatch = do
       ["--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (pure "ignored = 1.")
+      (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "module declaration mismatch code" "E4006" (cliStderr output)
   assertContains "module declaration mismatch details" "Wrong::Name" (cliStderr output)
@@ -832,18 +1199,19 @@ testCliModuleGraphDeclarationMismatch = do
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        ( Map.lookup
-            key
-            ( Map.fromList
-                [ ( "src/App/Main.jz",
-                    """
-                    module Wrong::Name {
-                    1.
-                    }
-                    """
-                  )
-                ]
-            )
+        ( maybe SourceMissing SourceLoaded $
+            Map.lookup
+              key
+              ( Map.fromList
+                  [ ( "src/App/Main.jz",
+                      """
+                      module Wrong::Name {
+                      1.
+                      }
+                      """
+                    )
+                  ]
+              )
         )
 
 testCliModuleGraphParseFailure :: IO ()
@@ -853,38 +1221,38 @@ testCliModuleGraphParseFailure = do
       ["--entry-module", "App::Main", "--module-root", "src"]
       envLookup
       fileLookup
-      (pure "ignored = 1.")
+      (pure (SourceLoaded "ignored = 1."))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "module parse diagnostic code" "E4004" (cliStderr output)
   assertContains "module parse diagnostic path" "src/App/Main.jz" (cliStderr output)
-  assertContains "fail-fast module syntax" "expected '{'" (cliStderr output)
+  assertContains "fail-fast module syntax" "expected '(' or '::' or '{'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
     fileLookup key =
       pure
-        (Map.lookup key (Map.fromList [("src/App/Main.jz", "module App::Main.")]))
+        (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("src/App/Main.jz", "module App::Main.")]))
 
 testCliLoadsBundledDefaultPrelude :: IO ()
 testCliLoadsBundledDefaultPrelude = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure bundledPreludeConsumerSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded bundledPreludeConsumerSource))
   assertEqual "exit code" 0 (cliExitCode output)
-  assertEqual "runtime stdout" "<function>\n" (cliStdout output)
+  assertEqual "runtime stdout" "[]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliBundledPreludePreservesUserDiagnosticSpans :: IO ()
 testCliBundledPreludePreservesUserDiagnosticSpans = do
-  output <- runCliWith [] envLookup configLookup (pure signatureNameMismatchSource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded signatureNameMismatchSource))
   assertEqual "exit code" 1 (cliExitCode output)
-  assertContains "stderr includes signature mismatch code" "E1003" (cliStderr output)
-  assertContains "stderr keeps user line numbers" "error: E1003 1:1:" (cliStderr output)
+  assertContains "stderr includes signature mismatch code" "E1002" (cliStderr output)
+  assertContains "stderr keeps user line numbers" "error: E1002 <standalone>:1:1:" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliLoadsBundledPreludeWithoutPathLookup :: IO ()
 testCliLoadsBundledPreludeWithoutPathLookup = do
@@ -892,8 +1260,8 @@ testCliLoadsBundledPreludeWithoutPathLookup = do
   let envLookup _ = pure Nothing
       configLookup path = do
         writeIORef lookupPaths . (path :) =<< readIORef lookupPaths
-        pure Nothing
-  output <- runCliWith ["--run"] envLookup configLookup (pure bundledPreludeKernelConsumerSource)
+        pure SourceMissing
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded bundledPreludeKernelConsumerSource))
   lookedUpPaths <- readIORef lookupPaths
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "<function>\n" (cliStdout output)
@@ -903,30 +1271,30 @@ testCliLoadsBundledPreludeWithoutPathLookup = do
     []
     (filter isBundledPreludePath lookedUpPaths)
 
-testCliExplicitPreludeMatchingBundledSourceEmitsWarnings :: IO ()
-testCliExplicitPreludeMatchingBundledSourceEmitsWarnings = do
+testCliExplicitPreludeMatchingBundledSourceHasAmbientScope :: IO ()
+testCliExplicitPreludeMatchingBundledSourceHasAmbientScope = do
   output <-
     runCliWith
-      ["-Werror=same-scope-rebinding", "--prelude", "tmp/Prelude.jz"]
+      ["--run", "-Werror=shadowing-outer-scope", "--prelude", "tmp/Prelude.jz"]
       envLookup
       configLookup
-      (pure "filter = (+ 1). filter 2.")
-  assertEqual "exit code" 1 (cliExitCode output)
-  assertContains "stderr includes warning code" "W0001" (cliStderr output)
-  assertEqual "stdout is suppressed" "" (cliStdout output)
+      (pure (SourceLoaded "filter = (+ 1). filter 2."))
+  assertEqual "exit code" 0 (cliExitCode output)
+  assertEqual "stderr is empty" "" (cliStderr output)
+  assertEqual "user binding is evaluated" "3\n" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup key = pure (Map.lookup key (Map.fromList [("tmp/Prelude.jz", bundledPreludeSource)]))
+    configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("tmp/Prelude.jz", bundledPreludeSource)]))
 
 testCliRunModePreludeFromFlag :: IO ()
 testCliRunModePreludeFromFlag = do
-  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure preludeConsumerSource)
+  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure (SourceLoaded preludeConsumerSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "3\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup key = pure (Map.lookup key (Map.fromList [("tmp/Prelude.jz", preludeSource)]))
+    configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("tmp/Prelude.jz", preludeSource)]))
 
 testCliPreludeLoadFailure :: IO ()
 testCliPreludeLoadFailure = do
@@ -936,34 +1304,34 @@ testCliPreludeLoadFailure = do
       ["--run", "--prelude", "tmp/missing.jz"]
       envLookup
       configLookup
-      (recordSourceRead sourceRead)
+      (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "prelude load diagnostic code" "E0003" (cliStderr output)
   assertEqual "source should not be read when prelude load fails" False didRead
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliPreludeParseFailure :: IO ()
 testCliPreludeParseFailure = do
-  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure runtimeSuccessSource)
+  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure (SourceLoaded runtimeSuccessSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "prelude parse diagnostic code" "E0002" (cliStderr output)
   assertEqual "stdout is suppressed on compile failure" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup key = pure (Map.lookup key (Map.fromList [("tmp/Prelude.jz", "broken = .")]))
+    configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("tmp/Prelude.jz", "broken = .")]))
 
-testCliPreludeBridgeFailure :: IO ()
-testCliPreludeBridgeFailure = do
-  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure runtimeSuccessSource)
+testCliPreludeNameFailure :: IO ()
+testCliPreludeNameFailure = do
+  output <- runCliWith ["--run", "--prelude", "tmp/Prelude.jz"] envLookup configLookup (pure (SourceLoaded runtimeSuccessSource))
   assertEqual "exit code" 1 (cliExitCode output)
-  assertContains "prelude bridge diagnostic code" "E0004" (cliStderr output)
+  assertContains "prelude name diagnostic code" "E1001" (cliStderr output)
   assertEqual "stdout is suppressed on compile failure" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup key = pure (Map.lookup key (Map.fromList [("tmp/Prelude.jz", "__kernel_unknown = unknown.")]))
+    configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("tmp/Prelude.jz", "__kernel_unknown = unknown.")]))
 
 testCliNoPreludeDisablesBundledDefault :: IO ()
 testCliNoPreludeDisablesBundledDefault = do
@@ -971,8 +1339,8 @@ testCliNoPreludeDisablesBundledDefault = do
   let envLookup _ = pure Nothing
       configLookup path = do
         writeIORef lookupPaths . (path :) =<< readIORef lookupPaths
-        pure Nothing
-  output <- runCliWith ["--run", "--no-prelude"] envLookup configLookup (pure bundledPreludeKernelConsumerSource)
+        pure SourceMissing
+  output <- runCliWith ["--run", "--no-prelude"] envLookup configLookup (pure (SourceLoaded bundledPreludeKernelConsumerSource))
   lookedUpPaths <- readIORef lookupPaths
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "kernel bridge runtime stdout" "<function>\n" (cliStdout output)
@@ -984,34 +1352,34 @@ testCliNoPreludeDisablesBundledDefault = do
 
 testCliNoPreludeOverridesEnvPath :: IO ()
 testCliNoPreludeOverridesEnvPath = do
-  output <- runCliWith ["--run", "--no-prelude"] envLookup configLookup (pure preludeConsumerSource)
+  output <- runCliWith ["--run", "--no-prelude"] envLookup configLookup (pure (SourceLoaded preludeConsumerSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "unbound variable when prelude disabled" "E1001" (cliStderr output)
   where
     envLookup key = pure (Map.lookup key (Map.fromList [("JAZZ_PRELUDE", "tmp/Prelude.jz")]))
-    configLookup key = pure (Map.lookup key (Map.fromList [("tmp/Prelude.jz", preludeSource)]))
+    configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key (Map.fromList [("tmp/Prelude.jz", preludeSource)]))
 
 testCliRunModeFatalRuntimeError :: IO ()
 testCliRunModeFatalRuntimeError = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeDivisionByZeroSource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeDivisionByZeroSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "runtime fatal code" "E3001" (cliStderr output)
   assertContains "stderr includes error marker" "error:" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRunModeHdEmptyListRuntimeError :: IO ()
 testCliRunModeHdEmptyListRuntimeError = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure runtimeHdEmptySource)
+  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeHdEmptySource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "runtime fatal code" "E3009" (cliStderr output)
   assertContains "runtime fatal message" "empty list" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRuntimeStatisticsOutput :: IO ()
 testCliRuntimeStatisticsOutput = do
@@ -1032,12 +1400,8 @@ testCliRuntimeObservationPreservesAliasDiagnostics = do
   observed <- runAliasFixture ["--runtime-stats=json"]
   assertEqual "baseline recursive-alias exit" 1 (cliExitCode baseline)
   assertEqual "observed recursive-alias exit" 1 (cliExitCode observed)
-  assertContains "baseline recursive-alias diagnostic" "recursive alias cycle" (cliStderr baseline)
-  assertContains "observed recursive-alias diagnostic" "recursive alias cycle" (cliStderr observed)
-  assertEqual
-    "observation does not substitute the host-recursion diagnostic"
-    False
-    ("recursive host binding" `Text.isInfixOf` cliStderr observed)
+  assertContains "baseline recursive-alias diagnostic" "recursive binding" (cliStderr baseline)
+  assertContains "observed recursive-alias diagnostic" "recursive binding" (cliStderr observed)
   assertFinalStderrJson "recursive-alias runtime statistics" observed
   where
     runAliasFixture observationArguments =
@@ -1045,8 +1409,8 @@ testCliRuntimeObservationPreservesAliasDiagnostics = do
         disabledRuntimeHost
         (["--run", "--no-prelude"] <> observationArguments)
         noEnvironment
-        (const (pure Nothing))
-        (pure "f = if True then f else 0. f.")
+        (const (pure SourceMissing))
+        (pure (SourceLoaded " f = if True then f else 0.  f."))
 
 testCliRuntimeStatisticsAfterHostStderr :: IO ()
 testCliRuntimeStatisticsAfterHostStderr = do
@@ -1063,8 +1427,8 @@ testCliRuntimeStatisticsAfterHostStderr = do
       host
       ["--run", "--no-prelude", "--runtime-stats=json"]
       noEnvironment
-      (const (pure Nothing))
-      (pure source)
+      (const (pure SourceMissing))
+      (pure (SourceLoaded source))
   writtenByHost <- readIORef hostStderr
   assertEqual "host stderr remains byte-for-byte unchanged" "unterminated" writtenByHost
   assertEqual "buffered stderr starts with a separating newline" "\n" (Text.take 1 (cliStderr output))
@@ -1126,8 +1490,8 @@ testCliObservedExitFinalizesArtifacts = do
             "--runtime-profile=exit.speedscope.json"
           ]
           noEnvironment
-          (const (pure Nothing))
-          (pure source)
+          (const (pure SourceMissing))
+          (pure (SourceLoaded source))
       ) ::
       IO (Either ExitCode CliOutput)
   output <-
@@ -1156,7 +1520,7 @@ testCliModuleGraphRuntimeObservation = do
   let fixtureRoot = "test/fixtures/runtime-observation/module-success"
       fileLookup path = do
         exists <- doesFileExist path
-        if exists then Just <$> TextIO.readFile path else pure Nothing
+        if exists then readSourceFile path else pure SourceMissing
   output <-
     runCliWithHostAndProfileWriter
       (capturingProfileWriter capturedProfile)
@@ -1171,7 +1535,7 @@ testCliModuleGraphRuntimeObservation = do
       ]
       noEnvironment
       fileLookup
-      (pure "")
+      (pure (SourceLoaded ""))
   assertEqual "module observation exit" 0 (cliExitCode output)
   assertEqual "module observation stdout" "42\n" (cliStdout output)
   assertFinalStderrJson "module runtime statistics" output
@@ -1258,65 +1622,65 @@ testCliPrecedenceBehavior :: IO ()
 testCliPrecedenceBehavior = do
   let envMap =
         Map.fromList
-          [("JAZZ_WARNING_FLAGS", "-same-scope-rebinding")]
-      configMap = Map.fromList [(".jazz-warnings", "same-scope-rebinding")]
+          [("JAZZ_WARNING_FLAGS", "-unused-binding")]
+      configMap = Map.fromList [(".jazz-warnings", "unused-binding")]
       envLookup key = pure (Map.lookup key envMap)
-      configLookup key = pure (Map.lookup key configMap)
-  output <- runCliWith ["-Wsame-scope-rebinding"] envLookup configLookup (pure sampleSource)
+      configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key configMap)
+  output <- runCliWith ["-Wunused-binding"] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 0 (cliExitCode output)
-  assertContains "CLI precedence keeps warning enabled" "W0001" (cliStderr output)
+  assertContains "CLI precedence keeps warning enabled" "W0003" (cliStderr output)
 
 testCliConfigPathOverride :: IO ()
 testCliConfigPathOverride = do
   let configMap =
         Map.fromList
           [ (".jazz-warnings", ""),
-            ("config/warnings.txt", "same-scope-rebinding")
+            ("config/warnings.txt", "unused-binding")
           ]
       envLookup _ = pure Nothing
-      configLookup key = pure (Map.lookup key configMap)
-  output <- runCliWith ["--warnings-config", "config/warnings.txt"] envLookup configLookup (pure sampleSource)
+      configLookup key = pure (maybe SourceMissing SourceLoaded $ Map.lookup key configMap)
+  output <- runCliWith ["--warnings-config", "config/warnings.txt"] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 0 (cliExitCode output)
-  assertContains "custom config enables warning" "W0001" (cliStderr output)
+  assertContains "custom config enables warning" "W0003" (cliStderr output)
 
 testCliExplicitConfigPathFailure :: IO ()
 testCliExplicitConfigPathFailure = do
-  output <- runCliWith ["--warnings-config", "missing/warnings.txt"] envLookup configLookup (pure sampleSource)
+  output <- runCliWith ["--warnings-config", "missing/warnings.txt"] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "config read failure code" "E5003" (cliStderr output)
   assertContains "stderr reports config read failure" "warning config file could not be read at 'missing/warnings.txt'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliExplicitEnvConfigPathFailure :: IO ()
 testCliExplicitEnvConfigPathFailure = do
-  output <- runCliWith [] envLookup configLookup (pure sampleSource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "env config read failure code" "E5003" (cliStderr output)
   assertContains "stderr reports env config read failure" "warning config file could not be read at 'env/warnings.txt'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup key = pure (Map.lookup key (Map.fromList [("JAZZ_WARNING_CONFIG", "env/warnings.txt")]))
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliDefersSourceReadOnArgError :: IO ()
 testCliDefersSourceReadOnArgError = do
   sourceRead <- newIORef False
-  output <- runCliWith ["--bad-arg"] envLookup configLookup (recordSourceRead sourceRead)
+  output <- runCliWith ["--bad-arg"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "stderr parse error prefix" "error: E5002: unknown argument" (cliStderr output)
   assertEqual "source should not be read when arg parse fails" False didRead
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRejectsSourcePathWithEntryModuleBeforeRead :: IO ()
 testCliRejectsSourcePathWithEntryModuleBeforeRead = do
   sourceRead <- newIORef False
-  output <- runCliWith ["--entry-module", "App::Main", "first.jz"] envLookup configLookup (recordSourceRead sourceRead)
+  output <- runCliWith ["--entry-module", "App::Main", "first.jz"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "source plus entry diagnostic" "cannot combine source file with --entry-module" (cliStderr output)
@@ -1324,12 +1688,12 @@ testCliRejectsSourcePathWithEntryModuleBeforeRead = do
   assertEqual "source should not be read when source selection is invalid" False didRead
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRejectsExplicitStdinWithEntryModuleBeforeRead :: IO ()
 testCliRejectsExplicitStdinWithEntryModuleBeforeRead = do
   sourceRead <- newIORef False
-  output <- runCliWith ["--entry-module", "App::Main", "-"] envLookup configLookup (recordSourceRead sourceRead)
+  output <- runCliWith ["--entry-module", "App::Main", "-"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "stdin plus entry diagnostic" "cannot combine source file with --entry-module" (cliStderr output)
@@ -1337,12 +1701,12 @@ testCliRejectsExplicitStdinWithEntryModuleBeforeRead = do
   assertEqual "source should not be read when source selection is invalid" False didRead
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRejectsModuleRootWithoutEntryBeforeRead :: IO ()
 testCliRejectsModuleRootWithoutEntryBeforeRead = do
   sourceRead <- newIORef False
-  output <- runCliWith ["--module-root", "src"] envLookup configLookup (recordSourceRead sourceRead)
+  output <- runCliWith ["--module-root", "src"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "module root without entry diagnostic" "cannot use --module-root without --entry-module" (cliStderr output)
@@ -1350,37 +1714,37 @@ testCliRejectsModuleRootWithoutEntryBeforeRead = do
   assertEqual "source should not be read when module roots are invalid" False didRead
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliRejectsNestedModuleDeclarationInSourceInput :: IO ()
 testCliRejectsNestedModuleDeclarationInSourceInput = do
-  output <- runCliWith [] envLookup configLookup (pure nestedModuleInModuleBodySource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded nestedModuleInModuleBodySource))
   assertEqual "exit code" 1 (cliExitCode output)
-  assertContains "stderr includes parser error" "module declaration must remain top-level" (cliStderr output)
+  assertContains "stderr includes parser error" "found 'module'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliAcceptsConcreteListSignature :: IO ()
 testCliAcceptsConcreteListSignature = do
-  output <- runCliWith [] envLookup configLookup (pure concreteListSignatureSource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded concreteListSignatureSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 testCliAcceptsSimpleFunctionSignature :: IO ()
 testCliAcceptsSimpleFunctionSignature = do
-  output <- runCliWith [] envLookup configLookup (pure simpleFunctionSignatureSource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded simpleFunctionSignatureSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 requireParsedOptions :: [String] -> IO CliOptions
 requireParsedOptions arguments =
@@ -1400,7 +1764,7 @@ runObservationFixture arguments fixturePath =
     (["--run"] <> arguments <> [fixturePath])
     noEnvironment
     (fixtureLookup fixturePath)
-    (pure "")
+    (pure (SourceLoaded ""))
 
 runObservationFixtureWithWriter :: RuntimeProfileWriter -> [String] -> FilePath -> IO CliOutput
 runObservationFixtureWithWriter profileWriter arguments fixturePath =
@@ -1410,12 +1774,12 @@ runObservationFixtureWithWriter profileWriter arguments fixturePath =
     (["--run"] <> arguments <> [fixturePath])
     noEnvironment
     (fixtureLookup fixturePath)
-    (pure "")
+    (pure (SourceLoaded ""))
 
-fixtureLookup :: FilePath -> FilePath -> IO (Maybe Text)
+fixtureLookup :: FilePath -> FilePath -> IO SourceRead
 fixtureLookup expectedPath requestedPath
-  | requestedPath == expectedPath = Just <$> TextIO.readFile requestedPath
-  | otherwise = pure Nothing
+  | requestedPath == expectedPath = SourceLoaded <$> TextIO.readFile requestedPath
+  | otherwise = pure SourceMissing
 
 noEnvironment :: String -> IO (Maybe String)
 noEnvironment _ = pure Nothing
@@ -1454,15 +1818,15 @@ recordSourceReadWith sourceRead source = do
   writeIORef sourceRead True
   pure source
 
-recordLookupPath :: IORef [FilePath] -> (FilePath -> IO (Maybe Text)) -> FilePath -> IO (Maybe Text)
+recordLookupPath :: IORef [FilePath] -> (FilePath -> IO SourceRead) -> FilePath -> IO SourceRead
 recordLookupPath paths lookupPath path = do
   writeIORef paths . (path :) =<< readIORef paths
   lookupPath path
 
-recordConfigRead :: IORef Bool -> FilePath -> IO (Maybe Text)
+recordConfigRead :: IORef Bool -> FilePath -> IO SourceRead
 recordConfigRead configRead _ = do
   writeIORef configRead True
-  pure Nothing
+  pure SourceMissing
 
 assertHelpOutput :: Text -> CliOutput -> IO ()
 assertHelpOutput label output = do
@@ -1481,6 +1845,8 @@ expectedHelpOutput =
       "  --run                           Execute source and print the final runtime value.",
       "  --runtime-stats[=human|json]    Report deterministic Jazz runtime statistics.",
       "  --runtime-profile=PATH          Write a deterministic Speedscope profile.",
+      "  --list-implementation=haskell|jazz  Select bundled Prelude/List map and filter.",
+      "  --stdlib-implementation=haskell|jazz  Select list/text/Boolean/hex helpers.",
       "",
       "Source:",
       "  source.jz                       Read one source file instead of stdin.",
@@ -1500,18 +1866,18 @@ expectedHelpOutput =
 
 testCliReportsSignatureTypeMismatch :: IO ()
 testCliReportsSignatureTypeMismatch = do
-  output <- runCliWith [] envLookup configLookup (pure signatureMismatchSource)
+  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded signatureMismatchSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "stderr includes signature mismatch code" "E2005" (cliStderr output)
-  assertContains "stderr includes signature mismatch primary span" "error: E2005 1:1:" (cliStderr output)
-  assertContains "stderr includes signature mismatch related span" "related 2:1" (cliStderr output)
+  assertContains "stderr includes signature mismatch primary span" "error: E2005 <standalone>:2:5:" (cliStderr output)
+  assertContains "stderr includes signature mismatch related span" "declared signature <standalone>:1:1" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
   where
     envLookup _ = pure Nothing
-    configLookup _ = pure Nothing
+    configLookup _ = pure SourceMissing
 
 sampleSource :: Text
-sampleSource = "x = 1. x = 2."
+sampleSource = "unused = 1."
 
 literalSuccessFixture :: FilePath
 literalSuccessFixture = "test/fixtures/runtime-observation/literal-success.jz"
@@ -1542,28 +1908,28 @@ nestedModuleInModuleBodySource =
 concreteListSignatureSource :: Text
 concreteListSignatureSource =
   """
-  xs :: [Int].
+  xs : [Int].
   xs = [1, 2].
   """
 
 simpleFunctionSignatureSource :: Text
 simpleFunctionSignatureSource =
   """
-  inc :: Int -> Int.
+  inc : Int -> Int.
   inc = (+ 1).
   """
 
 signatureMismatchSource :: Text
 signatureMismatchSource =
   """
-  x :: Int.
+  x : Int.
   x = True.
   """
 
 signatureNameMismatchSource :: Text
 signatureNameMismatchSource =
   """
-  x :: Int.
+  x : Int.
   y = 1.
   """
 
@@ -1586,10 +1952,10 @@ runtimeHdEmptySource :: Text
 runtimeHdEmptySource = "hd []."
 
 preludeSource :: Text
-preludeSource = "add = __kernel_add. inc = (+ 1)."
+preludeSource = "add = __kernel_addInt64. inc = (+ 1)."
 
 bundledPreludeConsumerSource :: Text
-bundledPreludeConsumerSource = "map @List."
+bundledPreludeConsumerSource = "map @(Int) (\\(item) -> item) []."
 
 bundledPreludeKernelConsumerSource :: Text
 bundledPreludeKernelConsumerSource = "__kernel_map."
@@ -1599,3 +1965,50 @@ preludeConsumerSource = "inc 2."
 
 isBundledPreludePath :: FilePath -> Bool
 isBundledPreludePath path = path == "jazz/stdlib/Prelude.jz"
+
+testUtf8Sources :: IO ()
+testUtf8Sources = withTemporaryPath $ \path -> do
+  ByteString.writeFile path (ByteString.pack [0xc3, 0x28])
+  fromFile <- runCliWith ["--no-prelude", path] noEnvironment readSourceFile (pure (SourceLoaded ""))
+  fromStdin <- withBinaryFile path ReadMode $ \handle ->
+    runCliWith ["--no-prelude"] noEnvironment (const (pure SourceMissing)) (readSourceHandle handle)
+  mapM_
+    ( \output -> do
+        assertEqual "malformed UTF-8 exit" 2 (cliExitCode output)
+        assertContains "malformed UTF-8 code" "E5004" (cliStderr output)
+    )
+    [fromFile, fromStdin]
+  ByteString.writeFile path (TextEncoding.encodeUtf8 "'é'.")
+  valid <- withBinaryFile path ReadMode $ \handle ->
+    runCliWith ["--run", "--no-prelude"] noEnvironment (const (pure SourceMissing)) (readSourceHandle handle)
+  assertEqual "UTF-8 source" "'é'\n" (cliStdout valid)
+  ByteString.writeFile path ByteString.empty
+  empty <- readSourceFile path
+  case empty of
+    SourceLoaded contents -> assertEqual "empty input succeeds" "" contents
+    _ -> failTest "empty input was treated as missing or unreadable"
+  withTemporaryDirectory $ \directory -> do
+    unreadable <- readSourceFile directory
+    case unreadable of
+      SourceReadFailed _ -> pure ()
+      _ -> failTest "directory source must fail as a read, not be missing or empty"
+
+testFinalOutput :: IO ()
+testFinalOutput = withTemporaryPath $ \outputPath -> withTemporaryPath $ \errorPath -> do
+  code <- withBinaryFile outputPath WriteMode $ \outputHandle ->
+    withBinaryFile errorPath WriteMode $ \errorHandle ->
+      writeCliOutput outputHandle errorHandle (CliOutput 0 "é\n" "診断\n")
+  assertEqual "normal output exit" 0 code
+  outputBytes <- ByteString.readFile outputPath
+  errorBytes <- ByteString.readFile errorPath
+  assertEqual "stdout encoding" (TextEncoding.encodeUtf8 "é\n") outputBytes
+  assertEqual "stderr encoding" (TextEncoding.encodeUtf8 "診断\n") errorBytes
+  closed <- openBinaryFile outputPath WriteMode
+  hClose closed
+  failureCode <- withBinaryFile errorPath WriteMode $ \errorHandle ->
+    writeCliOutput closed errorHandle (CliOutput 0 "answer" "")
+  assertEqual "failed stdout exit" 2 failureCode
+  failureBytes <- ByteString.readFile errorPath
+  assertContains "write failure diagnostic" "E5006" (TextEncoding.decodeUtf8 failureBytes)
+  bothClosed <- writeCliOutput closed closed (CliOutput 0 "answer" "diagnostic")
+  assertEqual "failed stderr does not recursively report" 2 bothClosed

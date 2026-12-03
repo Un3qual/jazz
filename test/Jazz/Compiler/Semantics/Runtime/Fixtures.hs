@@ -1,363 +1,268 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
+-- | Small executable builders for runtime tests, independent of type inference.
 module Jazz.Compiler.Semantics.Runtime.Fixtures
-  ( caseArm,
-    classMethodSignature,
-    dataConstructor,
-    expressionApply,
-    expressionKernelBinary,
-    expressionBlock,
+  ( FixtureExpr (ExecutableFixture),
+    fixtureScope,
+    compileFixture,
+    expressionLiteral,
+    expressionVariable,
     expressionConstructor,
-    expressionConstrainedAs,
-    expressionIf,
     expressionLambda,
     expressionList,
-    expressionLiteral,
-    expressionKernelFunction,
-    expressionPatternCase,
-    expressionQualifiedMethod,
     expressionTuple,
-    expressionTypeApplication,
-    expressionVariable,
-    fixtureResolvedTypeName,
-    fixtureTypeVariable,
-    fixtureValueName,
-    implMethod,
-    patternConstructor,
-    patternLiteral,
-    patternTuple,
-    patternVariable,
+    expressionApply,
+    expressionIf,
+    expressionPatternCase,
+    expressionBlock,
+    expressionKernelBinary,
+    expressionKernelFunction,
+    expressionUnselectedMethod,
     patternWildcard,
-    statementClass,
-    statementData,
-    statementExpression,
-    statementImpl,
+    patternVariable,
+    patternLiteral,
+    patternList,
+    patternTuple,
+    patternConstructor,
+    caseArm,
     statementLet,
-    statementSignature,
+    statementExpression,
+    dataConstructor,
+    statementData,
+    fixtureValueName,
   )
 where
 
-import qualified Data.List.NonEmpty as NonEmpty
+import Control.Monad (foldM)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.State.Strict (State, runState, state)
+import Control.Monad.Trans.Writer.CPS (WriterT, censor, listen, runWriterT, tell)
+import Data.IntSet (IntSet)
+import qualified Data.IntSet as IntSet
+import Data.List (unsnoc)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import qualified Data.Text as Text
-import Jazz.Compiler.AST
-  ( CaseArm (..),
-    ClassMethodSignature (..),
-    CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (Analyzed),
-    CoreSort (..),
-    DataConstructor (..),
-    Expr (..),
-    ImplMethod (..),
-    Literal (..),
-    Pattern (..),
-    SignaturePayload,
-    SignatureType,
-    Statement (..),
-  )
-import Jazz.Compiler.CoreIdentity (CoreBinderId (..), ResolvedReference (BuiltinReference), emptyResolvedNodeFacts, resolvedNodeReference)
-import Jazz.Compiler.Diagnostics (SourceSpan (..))
-import Jazz.Compiler.ModuleIdentity (SourceUnitOwner (StandaloneSourceUnit), standaloneModulePath)
+import Jazz.Compiler.BuiltinCatalog (lookupKernelBuiltinSymbol)
+import Jazz.Compiler.Diagnostics (SourceSpan)
+import Jazz.Compiler.Identity
+import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.Literal (Literal (..))
+import Jazz.Compiler.Lowering (prepareLiteral)
+import Jazz.Compiler.Modules.Identity
 import Jazz.Compiler.Name
-  ( Name (BuiltinName),
-    NameNamespace (CapabilityNamespace, ConstructorNamespace, TypeNamespace, ValueNamespace),
-    ResolvedName,
-    ResolvedNameOrigin (CurrentModule),
-    ResolvedUserName (ResolvedUserName),
-    UnresolvedName,
-    UserNameLike (renderUserName),
-    identifierText,
-    mkIdentifier,
-    operatorBindingName,
-    qualifiedMemberName,
-  )
-import Jazz.Compiler.Parser.Operator (builtinOperatorFunction)
-import Jazz.Compiler.SemanticFacts
-  ( AnalyzedScheme (..),
-    ExpressionFacts (..),
-    InstantiationTarget (..),
-    PatternConstructorFact (PatternHasNoConstructor),
-    PatternFacts (..),
-    PatternRefutability (RefutablePattern),
-    SemanticInstantiation (..),
-    StatementDeclarationFact (..),
-    StatementFacts (..),
-  )
-import qualified Jazz.Compiler.TypeRepresentation as TypeRepresentation
+import Jazz.Compiler.Operator (builtinOperatorFunction)
+import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (..))
+import Jazz.Compiler.Runtime.Executable
+import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.Compiler.TypeRepresentation (SignatureType)
+import Jazz.TestCore (fixturePatternLiteral)
 
--- These phase-exact builders are for synthetic runtime unit inputs. Parser and
--- lowering contracts use real source units and independently verify node IDs.
-expressionNode :: CoreNode 'Analyzed 'ExpressionSort
-expressionNode =
-  CoreNode
-    (CoreNodeId (-1))
-    (SourceSpan 1 1)
-    ( ExpressionFacts
-        (emptyResolvedNodeFacts (StandaloneSourceUnit standaloneModulePath))
-        (TypeRepresentation.SemanticVariable (TypeRepresentation.InferenceVariable 0))
-        Map.empty
-        []
-        []
-        mempty
-        Nothing
-    )
+type Environment = Map.Map ResolvedName RuntimeAddress
 
-patternNode :: CoreNode 'Analyzed 'PatternSort
-patternNode =
-  CoreNode
-    (CoreNodeId (-1))
-    (SourceSpan 1 1)
-    (PatternFacts (emptyResolvedNodeFacts (StandaloneSourceUnit standaloneModulePath)) Map.empty PatternHasNoConstructor RefutablePattern)
+type Build = WriterT IntSet (State Int)
 
-statementNode :: SourceSpan -> CoreNode 'Analyzed 'StatementSort
-statementNode spanValue =
-  CoreNode
-    (CoreNodeId (spanLine spanValue * 1000 + spanColumn spanValue))
-    spanValue
-    (StatementFacts (emptyResolvedNodeFacts (StandaloneSourceUnit standaloneModulePath)) Nothing ExpressionDeclaration)
+data Context = Context SourceUnitOwner Environment (Maybe Text) Int
 
-resolvedName :: NameNamespace -> UnresolvedName -> ResolvedName
-resolvedName namespace =
-  fmap
-    (\source -> ResolvedUserName CurrentModule namespace (mkIdentifier (renderUserName source)))
+data FixtureExpr
+  = ExpressionFixture (Context -> Build Code)
+  | ScopeFixture [FixtureStatement]
+  | ExecutableFixture ScopeCode Environment
 
-valueName :: UnresolvedName -> ResolvedName
-valueName source
-  | "__kernel_" `Text.isPrefixOf` rendered = BuiltinName (mkIdentifier rendered)
-  | otherwise = resolvedName ValueNamespace source
-  where
-    rendered = identifierText source
+data FixtureStatement
+  = LetFixture Identifier SourceSpan FixtureExpr
+  | DataFixture [(Identifier, Int)]
+  | ActionFixture FixtureExpr
 
-typeName :: UnresolvedName -> ResolvedName
-typeName = resolvedName TypeNamespace
+newtype FixturePattern = FixturePattern (Context -> Build (PatternCode, Environment))
 
-capabilityName :: UnresolvedName -> ResolvedName
-capabilityName = resolvedName CapabilityNamespace
+data FixtureArm = FixtureArm FixturePattern (Maybe FixtureExpr) FixtureExpr
 
-constructorName :: UnresolvedName -> ResolvedName
-constructorName = resolvedName ConstructorNamespace
+fresh :: Build Int
+fresh = lift (state (\next -> (next, next + 1)))
 
-expressionLiteral :: Literal -> Expr 'Analyzed
-expressionLiteral = ELit expressionNode
+fixtureValueName :: Identifier -> ResolvedName
+fixtureValueName = resolvedLocalName ValueNamespace
 
-expressionVariable :: UnresolvedName -> Expr 'Analyzed
-expressionVariable = EVar expressionNode . valueName
+expressionLiteral :: Literal -> FixtureExpr
+expressionLiteral literal = ExpressionFixture (const (pure (code (Constant (prepareLiteral literal)))))
 
-expressionQualifiedMethod :: UnresolvedName -> UnresolvedName -> Expr 'Analyzed
-expressionQualifiedMethod capability method =
-  EVar expressionNode (qualifiedMemberName (capabilityName capability) (valueName method))
+expressionVariable :: Identifier -> FixtureExpr
+expressionVariable name = ExpressionFixture $ \(Context _ environment _ _) ->
+  case lookupKernelBuiltinSymbol (identifierText name) of
+    Just symbol -> pure (code (Kernel symbol))
+    Nothing -> do
+      let address = Map.findWithDefault maxBound (fixtureValueName name) environment
+      tell (IntSet.singleton address)
+      pure (code (Reference address))
 
-expressionConstructor :: UnresolvedName -> Expr 'Analyzed
-expressionConstructor = EVar expressionNode . constructorName
+expressionConstructor :: Identifier -> FixtureExpr
+expressionConstructor name = ExpressionFixture $ \(Context owner environment _ _) -> do
+  let target = resolveDeclarationOwner owner (resolvedLocalName ConstructorNamespace name)
+      address = fromMaybe (error "unbound fixture constructor") (Map.lookup target environment)
+  tell (IntSet.singleton address)
+  pure (code (Reference address))
 
-expressionConstrainedAs :: SignatureType 'Analyzed -> Expr 'Analyzed -> Expr 'Analyzed
-expressionConstrainedAs resultType expression =
-  mapExpressionNode
-    ( \node ->
-        node
-          { coreNodeFacts =
-              (coreNodeFacts node)
-                { expressionResultRepresentation = Just (fixtureSemanticType resultType)
-                }
-          }
-    )
-    expression
+expressionLambda :: Identifier -> FixtureExpr -> FixtureExpr
+expressionLambda name body = ExpressionFixture $ \(Context owner environment origin stage) -> do
+  address <- fresh
+  let nested = Context owner (Map.insert (fixtureValueName name) address environment) origin (stage + 1)
+  (result, captures) <- listen $ censor (IntSet.delete address) (buildExpression nested body)
+  let identity = ClosureCallable (BinderId (owner, NodeId address)) (fromMaybe "<lambda <standalone>:1:1>" origin) stage (identifierText name)
+  pure (code (Lambda (FunctionCode address captures result identity)))
 
-mapExpressionNode :: (CoreNode 'Analyzed 'ExpressionSort -> CoreNode 'Analyzed 'ExpressionSort) -> Expr 'Analyzed -> Expr 'Analyzed
-mapExpressionNode update expression =
-  case expression of
-    ELit node literal -> ELit (update node) literal
-    EVar node name -> EVar (update node) name
-    ELambda node name body -> ELambda (update node) name body
-    EOperatorValue node operator -> EOperatorValue (update node) operator
-    EList node elements -> EList (update node) elements
-    ETuple node elements -> ETuple (update node) elements
-    EApply node function argument -> EApply (update node) function argument
-    ETypeApplication node function spanValue argumentType -> ETypeApplication (update node) function spanValue argumentType
-    EIf node condition whenTrue whenFalse -> EIf (update node) condition whenTrue whenFalse
-    EPatternCase node scrutinee arms -> EPatternCase (update node) scrutinee arms
-    EBinary node operator left right -> EBinary (update node) operator left right
-    ESectionLeft node left operator -> ESectionLeft (update node) left operator
-    ESectionRight node operator right -> ESectionRight (update node) operator right
-    EBlock node statements -> EBlock (update node) statements
+expressionList, expressionTuple :: [FixtureExpr] -> FixtureExpr
+expressionList = expressions List
+expressionTuple = expressions Tuple
 
-expressionLambda :: UnresolvedName -> Expr 'Analyzed -> Expr 'Analyzed
-expressionLambda name body = ELambda expressionNode (valueName name) body
+expressions :: ([Code] -> Instruction) -> [FixtureExpr] -> FixtureExpr
+expressions constructor values = ExpressionFixture $ \context -> code . constructor <$> traverse (buildExpression (anonymous context)) values
 
-expressionKernelFunction :: Text -> Expr 'Analyzed
+expressionApply :: FixtureExpr -> FixtureExpr -> FixtureExpr
+expressionApply function argument = ExpressionFixture $ \context ->
+  code <$> (Apply <$> buildExpression (anonymous context) function <*> buildExpression (anonymous context) argument)
+
+expressionIf :: FixtureExpr -> FixtureExpr -> FixtureExpr -> FixtureExpr
+expressionIf condition yes no = ExpressionFixture $ \context ->
+  code <$> (Branch <$> buildExpression (anonymous context) condition <*> buildExpression context yes <*> buildExpression context no)
+
+expressionPatternCase :: FixtureExpr -> [FixtureArm] -> FixtureExpr
+expressionPatternCase subject arms = ExpressionFixture $ \context ->
+  code <$> (Match <$> buildExpression (anonymous context) subject <*> traverse (buildArm context) arms)
+
+expressionBlock :: [FixtureStatement] -> FixtureExpr
+expressionBlock = ScopeFixture
+
+expressionKernelBinary :: Text -> FixtureExpr -> FixtureExpr -> FixtureExpr
+expressionKernelBinary symbol left right = expressionApply (expressionApply (expressionKernelFunction symbol) left) right
+
+expressionKernelFunction :: Text -> FixtureExpr
 expressionKernelFunction symbol = case symbol of
   "$" -> expressionLambda "function" (expressionLambda "argument" (expressionApply (expressionVariable "function") (expressionVariable "argument")))
   "!=" -> negated "=="
   "<=" -> negated ">"
   ">=" -> negated "<"
-  _ -> case builtinOperatorFunction symbol of
-    Just function ->
-      let name = mkIdentifier ("__kernel_" <> function)
-       in EVar (expressionNode {coreNodeFacts = facts {expressionResolution = (expressionResolution facts) {resolvedNodeReference = Just (BuiltinReference name)}}}) (BuiltinName name)
-    Nothing -> EVar expressionNode (operatorBindingName symbol)
+  _ -> expressionVariable (mkIdentifier ("__kernel_" <> fromMaybe (error "unknown fixture operator") (builtinOperatorFunction symbol) <> "Int64"))
   where
-    facts = coreNodeFacts expressionNode
     negated positive =
-      expressionLambda
-        "left"
-        ( expressionLambda
-            "right"
-            (expressionIf (expressionKernelBinary positive (expressionVariable "left") (expressionVariable "right")) (expressionLiteral (LBool False)) (expressionLiteral (LBool True)))
-        )
+      expressionLambda "left" $
+        expressionLambda "right" $
+          expressionIf (expressionKernelBinary positive (expressionVariable "left") (expressionVariable "right")) (expressionLiteral (LBool False)) (expressionLiteral (LBool True))
 
-expressionList :: [Expr 'Analyzed] -> Expr 'Analyzed
-expressionList = EList expressionNode
+-- Deliberately unselected method for runtime evidence-invariant tests.
+expressionUnselectedMethod :: FixtureExpr
+expressionUnselectedMethod = ExpressionFixture $ \(Context owner _ _ _) -> do
+  address <- fresh
+  let key = (CapabilityId (resolveDeclarationOwner owner (resolvedLocalName CapabilityNamespace (mkIdentifier "Fixture"))), mkIdentifier "method")
+      scope = ScopeCode [] [MethodReference address (MethodCallable key "fixture method") 0] [] (code (Reference address))
+  pure (code (Block scope))
 
-expressionTuple :: [Expr 'Analyzed] -> Expr 'Analyzed
-expressionTuple = ETuple expressionNode
+patternWildcard :: FixturePattern
+patternWildcard = FixturePattern (const (pure (Ignore, Map.empty)))
 
-expressionApply :: Expr 'Analyzed -> Expr 'Analyzed -> Expr 'Analyzed
-expressionApply = EApply expressionNode
+patternVariable :: Identifier -> FixturePattern
+patternVariable name = FixturePattern $ \Context {} -> do
+  address <- fresh
+  pure (Bind address, Map.singleton (fixtureValueName name) address)
 
-expressionTypeApplication :: Expr 'Analyzed -> SourceSpan -> SignatureType 'Analyzed -> Expr 'Analyzed
-expressionTypeApplication function argumentSpan argumentType =
-  ETypeApplication
-    ( expressionNode
-        { coreNodeFacts =
-            (coreNodeFacts expressionNode)
-              { expressionInstantiations = [SemanticInstantiation (LexicalInstantiation (CoreBinderId (StandaloneSourceUnit standaloneModulePath, CoreNodeId (-1)))) (fixtureSemanticType argumentType NonEmpty.:| [])]
-              }
-        }
-    )
-    function
-    argumentSpan
-    argumentType
+patternLiteral :: Literal -> FixturePattern
+patternLiteral literal = FixturePattern (const (pure (MatchLiteral (fixturePatternLiteral literal), Map.empty)))
 
-fixtureSemanticType :: SignatureType 'Analyzed -> TypeRepresentation.SemanticType ResolvedName TypeRepresentation.InferenceVariable
-fixtureSemanticType = fixtureSemanticTypeWith Map.empty
+patternList, patternTuple :: [FixturePattern] -> FixturePattern
+patternList = patterns MatchList
+patternTuple = patterns MatchTuple
 
-fixtureSemanticTypeWith :: Map.Map ResolvedName TypeRepresentation.InferenceVariable -> SignatureType 'Analyzed -> TypeRepresentation.SemanticType ResolvedName TypeRepresentation.InferenceVariable
-fixtureSemanticTypeWith variables signatureType =
-  case signatureType of
-    TypeRepresentation.TypeInt -> TypeRepresentation.SemanticInt
-    TypeRepresentation.TypeFloat -> TypeRepresentation.SemanticFloat
-    TypeRepresentation.TypeNumeric numericType -> TypeRepresentation.SemanticNumeric numericType
-    TypeRepresentation.TypeBool -> TypeRepresentation.SemanticBool
-    TypeRepresentation.TypeChar -> TypeRepresentation.SemanticChar
-    TypeRepresentation.TypeText -> TypeRepresentation.SemanticText
-    TypeRepresentation.TypeVariable name -> TypeRepresentation.SemanticVariable (Map.findWithDefault (TypeRepresentation.InferenceVariable 0) name variables)
-    TypeRepresentation.TypeName name -> TypeRepresentation.SemanticData name []
-    TypeRepresentation.TypeApplication name arguments ->
-      TypeRepresentation.SemanticData name (map recur arguments)
-    TypeRepresentation.TypeList elementType -> TypeRepresentation.SemanticList (recur elementType)
-    TypeRepresentation.TypeTuple elementTypes -> TypeRepresentation.SemanticTuple (map recur elementTypes)
-    TypeRepresentation.TypeFunction argumentType resultType ->
-      TypeRepresentation.SemanticFunction
-        (recur argumentType)
-        (recur resultType)
+patternConstructor :: Identifier -> [FixturePattern] -> FixturePattern
+patternConstructor name fields = FixturePattern $ \context@(Context owner _ _ _) ->
+  buildPattern context (patterns (MatchConstructor (resolveDeclarationOwner owner (resolvedLocalName ConstructorNamespace name))) fields)
+
+patterns :: ([PatternCode] -> PatternCode) -> [FixturePattern] -> FixturePattern
+patterns constructor fields = FixturePattern $ \context -> do
+  children <- traverse (buildPattern context) fields
+  pure (constructor (map fst children), foldMap snd children)
+
+buildPattern :: Context -> FixturePattern -> Build (PatternCode, Environment)
+buildPattern context (FixturePattern build) = build context
+
+caseArm :: FixturePattern -> Maybe FixtureExpr -> FixtureExpr -> FixtureArm
+caseArm = FixtureArm
+
+buildArm :: Context -> FixtureArm -> Build ArmCode
+buildArm (Context owner environment origin stage) (FixtureArm patternValue guard body) = do
+  (patternCode, bindings) <- buildPattern (Context owner environment origin stage) patternValue
+  let context = Context owner (bindings <> environment) origin stage
+      bound = IntSet.fromList (Map.elems bindings)
+  censor (IntSet.\\ bound) $ ArmCode patternCode <$> traverse (buildExpression (anonymous context)) guard <*> buildExpression context body
+
+statementLet :: Identifier -> SourceSpan -> FixtureExpr -> FixtureStatement
+statementLet = LetFixture
+
+statementExpression :: SourceSpan -> FixtureExpr -> FixtureStatement
+statementExpression _ = ActionFixture
+
+dataConstructor :: Identifier -> [SignatureType ResolvedName Identifier] -> (Identifier, Int)
+dataConstructor name fields = (name, length fields)
+
+statementData :: SourceSpan -> Identifier -> [Identifier] -> [(Identifier, Int)] -> FixtureStatement
+statementData _ _ _ = DataFixture
+
+code :: Instruction -> Code
+code = Code (pointSpan 1 1)
+
+anonymous :: Context -> Context
+anonymous (Context owner environment _ _) = Context owner environment Nothing 1
+
+buildExpression :: Context -> FixtureExpr -> Build Code
+buildExpression context (ExpressionFixture build) = build context
+buildExpression context (ScopeFixture statements) = do
+  (scope, _) <- buildScope context statements
+  pure (code (Block (scope {scopeFinal = fromMaybe (invariantFailure "expression scope has no terminal") (scopeFinal scope)})))
+buildExpression _ ExecutableFixture {} = error "compiled fixture used as an expression"
+
+buildScope :: Context -> [FixtureStatement] -> Build (ScopeCode, Environment)
+buildScope (Context owner outer origin stage) statements = do
+  reserved <- traverse reserve statements
+  let local = Map.unions reserved
+      allBindings = local <> outer
+      bound = IntSet.fromList (concatMap Map.elems reserved)
+      step (bindings, declarations, actions, environment) (statement, sites) = do
+        let next = sites <> environment
+            context = Context owner next origin stage
+        case statement of
+          LetFixture name at body -> do
+            (value, captures) <- listen (buildExpression (Context owner next (Just (identifierText name)) 1) body)
+            let address = sites Map.! fixtureValueName name
+                binding = BindingCode (value {codeLocation = at}) Nothing captures
+            pure ((address, binding) : bindings, declarations, Initialize address : actions, next)
+          DataFixture constructors ->
+            pure (bindings, [Constructor (sites Map.! target name) (RuntimeConstructorShape (target name) arity) | (name, arity) <- constructors] <> declarations, actions, next)
+          ActionFixture body -> do
+            value <- buildExpression context body
+            pure (bindings, declarations, Execute value : actions, next)
+  (bindings, declarations, actions, _) <-
+    censor (IntSet.\\ bound) $
+      foldM step ([], [], [], allBindings) (zip statements reserved)
+  let (prefix, terminal) = case unsnoc (reverse actions) of
+        Just (rest, Execute value) -> (rest, Just value)
+        _ -> (reverse actions, Nothing)
+  pure (ScopeCode (reverse bindings) (reverse declarations) prefix terminal, local)
   where
-    recur = fixtureSemanticTypeWith variables
+    target = resolveDeclarationOwner owner . resolvedLocalName ConstructorNamespace
+    reserve statement = case statement of
+      LetFixture name _ _ -> one (fixtureValueName name)
+      DataFixture constructors -> Map.unions <$> traverse (one . target . fst) constructors
+      ActionFixture _ -> pure Map.empty
+    one name = Map.singleton name <$> fresh
 
-expressionIf :: Expr 'Analyzed -> Expr 'Analyzed -> Expr 'Analyzed -> Expr 'Analyzed
-expressionIf = EIf expressionNode
+compileFixture :: SourceUnitOwner -> FixtureExpr -> FixtureExpr
+compileFixture _ fixture@ExecutableFixture {} = fixture
+compileFixture owner expression =
+  let context = Context owner Map.empty Nothing 1
+      statements = case expression of ScopeFixture values -> values; _ -> [ActionFixture expression]
+      (((scope, declarations), _), _) = runState (runWriterT (buildScope context statements)) 0
+   in ExecutableFixture scope declarations
 
-expressionPatternCase :: Expr 'Analyzed -> [CaseArm 'Analyzed] -> Expr 'Analyzed
-expressionPatternCase = EPatternCase expressionNode
-
-expressionKernelBinary :: Text -> Expr 'Analyzed -> Expr 'Analyzed -> Expr 'Analyzed
-expressionKernelBinary symbol left right = expressionApply (expressionApply (expressionKernelFunction symbol) left) right
-
-expressionBlock :: [Statement 'Analyzed] -> Expr 'Analyzed
-expressionBlock = EBlock expressionNode
-
-patternWildcard :: Pattern 'Analyzed
-patternWildcard = PWildcard patternNode
-
-patternVariable :: UnresolvedName -> Pattern 'Analyzed
-patternVariable = PVariable patternNode . valueName
-
-patternLiteral :: Literal -> Pattern 'Analyzed
-patternLiteral = PLiteral patternNode
-
-patternTuple :: [Pattern 'Analyzed] -> Pattern 'Analyzed
-patternTuple = PTuple patternNode
-
-patternConstructor :: UnresolvedName -> [Pattern 'Analyzed] -> Pattern 'Analyzed
-patternConstructor name = PConstructor patternNode (constructorName name)
-
-caseArm :: Pattern 'Analyzed -> Maybe (Expr 'Analyzed) -> Expr 'Analyzed -> CaseArm 'Analyzed
-caseArm = CaseArm expressionNode
-
-dataConstructor :: UnresolvedName -> [SignatureType 'Analyzed] -> DataConstructor 'Analyzed
-dataConstructor name = DataConstructor (statementNode (SourceSpan 1 1)) (constructorName name)
-
-classMethodSignature :: UnresolvedName -> SourceSpan -> SignaturePayload 'Analyzed -> ClassMethodSignature 'Analyzed
-classMethodSignature name spanValue = ClassMethodSignature (statementNode spanValue) (valueName name)
-
-implMethod :: UnresolvedName -> SourceSpan -> Expr 'Analyzed -> ImplMethod 'Analyzed
-implMethod name spanValue = ImplMethod (statementNode spanValue) (valueName name)
-
-statementLet :: UnresolvedName -> SourceSpan -> Expr 'Analyzed -> Statement 'Analyzed
-statementLet name spanValue = SLet (statementNode spanValue) (valueName name)
-
-statementSignature :: UnresolvedName -> SourceSpan -> SignaturePayload 'Analyzed -> Statement 'Analyzed
-statementSignature name spanValue = SSignature (statementNode spanValue) (valueName name)
-
-statementData :: SourceSpan -> UnresolvedName -> [UnresolvedName] -> [DataConstructor 'Analyzed] -> Statement 'Analyzed
-statementData spanValue name parameters constructors =
-  SData (statementNode spanValue) (typeName name) (map typeName parameters) (map analyzedConstructor constructors)
-  where
-    variables = zip (map typeName parameters) (map TypeRepresentation.InferenceVariable [0 ..])
-    resultType = TypeRepresentation.SemanticData (typeName name) (map (TypeRepresentation.SemanticVariable . snd) variables)
-    analyzedConstructor (DataConstructor node constructor fields) =
-      DataConstructor node {coreNodeFacts = StatementFacts (emptyResolvedNodeFacts (StandaloneSourceUnit standaloneModulePath)) (Just (binder, scheme)) (ValueDeclaration constructor)} constructor fields
-      where
-        binder = CoreBinderId (StandaloneSourceUnit standaloneModulePath, coreNodeId node)
-        scheme =
-          AnalyzedScheme
-            (map snd variables)
-            []
-            []
-            (foldr TypeRepresentation.SemanticFunction resultType (map (fixtureSemanticTypeWith (Map.fromList variables)) fields))
-
-statementClass :: SourceSpan -> UnresolvedName -> [UnresolvedName] -> [ClassMethodSignature 'Analyzed] -> Statement 'Analyzed
-statementClass spanValue name parameters methods =
-  SClass (statementNode spanValue) (capabilityName name) (map typeName parameters) (map analyzedMethod methods) [] []
-  where
-    analyzedMethod (ClassMethodSignature node method signature) =
-      ClassMethodSignature
-        node
-          { coreNodeFacts =
-              (coreNodeFacts node)
-                { statementDeclarationFact = MethodDeclaration method
-                }
-          }
-        method
-        signature
-
-statementImpl :: SourceSpan -> UnresolvedName -> [SignatureType 'Analyzed] -> [ImplMethod 'Analyzed] -> Statement 'Analyzed
-statementImpl spanValue name targets methods =
-  SImpl
-    node
-      { coreNodeFacts =
-          (coreNodeFacts node)
-            { statementDeclarationFact =
-                ImplementationDeclaration (capabilityName name)
-            }
-      }
-    (capabilityName name)
-    targets
-    methods
-    []
-  where
-    node = statementNode spanValue
-
-statementExpression :: SourceSpan -> Expr 'Analyzed -> Statement 'Analyzed
-statementExpression spanValue = SExpr (statementNode spanValue)
-
-fixtureTypeVariable :: UnresolvedName -> SignatureType 'Analyzed
-fixtureTypeVariable = TypeRepresentation.TypeVariable . typeName
-
-fixtureValueName :: UnresolvedName -> ResolvedName
-fixtureValueName = valueName
-
-fixtureResolvedTypeName :: UnresolvedName -> ResolvedName
-fixtureResolvedTypeName = typeName
+fixtureScope :: FixtureExpr -> ScopeCode
+fixtureScope fixture = case compileFixture (StandaloneSourceUnit standaloneModulePath) fixture of
+  ExecutableFixture scope _ -> scope
+  _ -> error "fixture did not compile"

@@ -1,0 +1,10 @@
+class RuntimeDefault(a) {
+defaultValue : a.
+}.
+impl RuntimeDefault(Int) {
+defaultValue = 41.
+}.
+impl RuntimeDefault(Bool) {
+defaultValue = True.
+}.
+(RuntimeDefault::defaultValue @Int, RuntimeDefault::defaultValue @Bool).

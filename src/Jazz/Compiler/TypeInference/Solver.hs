@@ -1,173 +1,207 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | First-order type unification and solver-state constraints.
 module Jazz.Compiler.TypeInference.Solver
-  ( addNumericTypeVarConstraint,
-    addStrictEqualityTypeVarConstraint,
+  ( addLiteralRange,
     applySubstitution,
-    bindTypeVar,
+    diagnosticType,
     combineIntegerLiteralRanges,
-    constrainNumericType,
     freshTypeVar,
     freshTypeVars,
     freshTypeVariable,
+    freshTypeVariableOfKind,
+    freshSchemeVariable,
     freshIntegerLiteralType,
+    literalExpressionType,
     integerLiteralRangeFor,
+    defaultableIntegerLiterals,
     integerLiteralRangeBounds,
     integerLiteralRangeFitsNumericType,
-    occursInType,
     resolveType,
-    supportsRuntimeEqualityType,
-    typeSatisfiesNumericConstraint,
+    resolveTypeHead,
+    resolvedVariableFreeVariables,
     unifyTypes,
-    unifyTypesExactly,
+    variableIsOuter,
   )
 where
 
-import Control.Monad (replicateM)
+import Control.DeepSeq (deepseq)
+import Control.Monad (foldM, replicateM)
 import qualified Control.Monad.Trans.State.Strict as State
 import qualified Data.Foldable as Foldable
-import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.IntSet as IntSet
+import Data.Void (Void)
 import Jazz.Compiler.BuiltinCatalog
   ( numericTypeIntegerBounds,
-    numericTypeIsIntegral,
   )
-import Jazz.Compiler.Name (ResolvedName, identifierText)
-import Jazz.Compiler.TypeInference.State
-  ( InferState (..),
-    SolverState (..),
-    inferDataTypes,
-    inferNextTypeVar,
-    inferNumericVars,
-    inferRigidTypeVars,
-    inferStrictEqualityVars,
-    inferSubst,
+import Jazz.Compiler.Diagnostics (SourceSpan)
+import Jazz.Compiler.Diagnostics.Cause (UnificationFailure (..))
+import Jazz.Compiler.Literal (Literal (..))
+import Jazz.Compiler.SemanticDeclarations
+  ( IntegerLiteralRange (..),
+    SchemeBinder (..),
   )
+import Jazz.Compiler.TypeInference.State (SolverState (..))
+import Jazz.Compiler.TypeInference.TypeOps (applyHeadSubstitution, applySubstitution)
 import Jazz.Compiler.TypeInference.Types
-  ( ConstructorArgumentType (..),
-    DataTypeBinding (..),
-    ExpressionType,
-    InferenceVariable,
-    IntegerLiteralRange (..),
-    NumericConstraint (..),
-    SemanticType (..),
-    instantiateDeclarationType,
+  ( ExpressionType,
   )
-import Jazz.Compiler.TypeRepresentation (NumericType (..), substituteSemanticVariables)
+import Jazz.Compiler.TypeRepresentation
+  ( InferenceVariable,
+    Kind (..),
+    NumericType (..),
+    SemanticType (..),
+    substituteSemanticVariables,
+  )
 
-freshTypeVar :: InferState -> (ExpressionType, InferState)
+-- Allocation order supplies initial levels for free. Store only lowering caused
+-- by unification; component boundaries are saved allocation cursors.
+variableLevel :: SolverState -> InferenceVariable -> Int
+variableLevel state variable =
+  IntMap.findWithDefault
+    (fromEnum variable)
+    (fromEnum variable)
+    (solverVariableLevels state)
+
+variableIsOuter :: Int -> SolverState -> InferenceVariable -> Bool
+variableIsOuter boundary state variable = variableLevel state variable < boundary
+
+freshTypeVar :: SolverState -> (ExpressionType, SolverState)
 freshTypeVar state =
   let (_, expressionType, nextState) = freshTypeVariable state
    in (expressionType, nextState)
 
-freshTypeVars :: Int -> InferState -> ([ExpressionType], InferState)
+freshTypeVars :: Int -> SolverState -> ([ExpressionType], SolverState)
 freshTypeVars count = State.runState (replicateM count (State.state freshTypeVar))
 
-freshTypeVariable :: InferState -> (InferenceVariable, ExpressionType, InferState)
-freshTypeVariable state =
-  let nextVar = inferNextTypeVar state
+freshTypeVariable :: SolverState -> (InferenceVariable, ExpressionType, SolverState)
+freshTypeVariable = freshTypeVariableOfKind TypeKind
+
+freshSchemeVariable :: SchemeBinder variable -> SolverState -> (InferenceVariable, SolverState)
+freshSchemeVariable binder state =
+  let (variable, _, allocated) = freshTypeVariableOfKind (schemeBinderKind binder) state
+   in (variable, allocated)
+
+freshTypeVariableOfKind :: Kind Void -> SolverState -> (InferenceVariable, ExpressionType, SolverState)
+freshTypeVariableOfKind kind state =
+  let !nextVar = solverNextTypeVar state
    in ( nextVar,
         SemanticVariable nextVar,
-        modifySolverState
-          (\solver -> solver {solverNextTypeVar = nextVar + 1})
-          state
+        state
+          { solverNextTypeVar = nextVar + 1,
+            solverVariableKinds = IntMap.insert (fromEnum nextVar) kind (solverVariableKinds state)
+          }
       )
 
-freshIntegerLiteralType :: IntegerLiteralRange -> InferState -> (ExpressionType, InferState)
-freshIntegerLiteralType literalRange state =
-  let (typeVar, literalType, nextState) = freshTypeVariable state
-   in ( literalType,
-        addNumericTypeVarConstraint
-          typeVar
-          (IntegralLiteralNumericConstraint literalRange)
-          nextState
-      )
+freshIntegerLiteralType :: SourceSpan -> IntegerLiteralRange -> SolverState -> (ExpressionType, SolverState)
+freshIntegerLiteralType at literalRange state =
+  let (variable, literalType, allocated) = freshTypeVariable state
+   in (literalType, addLiteralRange at variable literalRange allocated)
 
-integerLiteralRangeFor :: InferState -> ExpressionType -> Maybe IntegerLiteralRange
-integerLiteralRangeFor state expressionType =
-  case resolveType state expressionType of
-    SemanticVariable typeVar -> do
-      IntegralLiteralNumericConstraint literalRange <- Map.lookup typeVar (inferNumericVars state)
-      pure literalRange
-    _ -> Nothing
+literalExpressionType :: SourceSpan -> Literal -> SolverState -> (ExpressionType, SolverState)
+literalExpressionType at literal state =
+  case literal of
+    LInt value -> freshIntegerLiteralType at (IntegerLiteralRange value value) state
+    LFloat _ _ targetType -> (SemanticNumeric targetType, state)
+    LBool _ -> (SemanticBool, state)
+    LChar _ -> (SemanticChar, state)
+    LText _ -> (SemanticText, state)
 
-resolveType :: InferState -> ExpressionType -> ExpressionType
-resolveType state = applySubstitution (inferSubst state)
+integerLiteralRangeFor :: SolverState -> InferenceVariable -> Maybe IntegerLiteralRange
+integerLiteralRangeFor state variable = snd <$> IntMap.lookup (fromEnum variable) (solverLiteralRanges state)
 
-applySubstitution :: Map.Map InferenceVariable ExpressionType -> ExpressionType -> ExpressionType
-applySubstitution substitution = resolve
-  where
-    resolve = substituteSemanticVariables replace
-    replace variable =
-      maybe (SemanticVariable variable) resolve (Map.lookup variable substitution)
+-- Only unsolved numeric representatives survive in this table. Allocation IDs
+-- narrow the candidates; levels and the caller's protected result choose ownership.
+defaultableIntegerLiterals :: Int -> (InferenceVariable -> Bool) -> SolverState -> [(InferenceVariable, SourceSpan)]
+defaultableIntegerLiterals boundary protected state =
+  [ (variable, at)
+  | (index, (at, _)) <- IntMap.toAscList (snd (IntMap.split (boundary - 1) (solverLiteralRanges state))),
+    let variable = toEnum index,
+    not (variableIsOuter boundary state variable || protected variable),
+    IntSet.notMember index (solverRigidTypeVars state)
+  ]
 
-unifyTypes :: ExpressionType -> ExpressionType -> InferState -> Maybe InferState
+resolveType :: SolverState -> ExpressionType -> ExpressionType
+resolveType state = applySubstitution (solverSubstitution state)
+
+-- Resolve variable/application heads while leaving arguments and fields untouched.
+resolveTypeHead :: SolverState -> ExpressionType -> ExpressionType
+resolveTypeHead state = applyHeadSubstitution (solverSubstitution state)
+
+-- | Follow solved links directly into a summary, without rebuilding types.
+resolvedVariableFreeVariables :: SolverState -> InferenceVariable -> IntSet.IntSet
+resolvedVariableFreeVariables state variable =
+  maybe
+    (IntSet.singleton (fromEnum variable))
+    (foldMap (resolvedVariableFreeVariables state))
+    (IntMap.lookup (fromEnum variable) (solverSubstitution state))
+
+unifyTypes :: ExpressionType -> ExpressionType -> SolverState -> Either (UnificationFailure ExpressionType) SolverState
 unifyTypes leftType rightType state =
   {-# SCC "jazz-stage:constraint-solving" #-}
-  unifyTypesWithMatching False leftType rightType state
-
--- Head identity deliberately excludes ordinary numeric compatibility.
-unifyTypesExactly :: ExpressionType -> ExpressionType -> InferState -> Maybe InferState
-unifyTypesExactly = unifyTypesWithMatching True
-
-unifyTypesWithMatching :: Bool -> ExpressionType -> ExpressionType -> InferState -> Maybe InferState
-unifyTypesWithMatching exact leftType rightType state =
   let (resolvedLeft, stateAfterLeft) = dereferenceType state leftType
       (resolvedRight, stateAfterDereference) = dereferenceType stateAfterLeft rightType
    in case (resolvedLeft, resolvedRight) of
-        (SemanticInt, SemanticInt) -> Just stateAfterDereference
-        (SemanticFloat, SemanticFloat) -> Just stateAfterDereference
-        (SemanticFloat, SemanticNumeric NumericFloat64) | not exact -> Just stateAfterDereference
-        (SemanticNumeric NumericFloat64, SemanticFloat) | not exact -> Just stateAfterDereference
-        (SemanticInt, SemanticNumeric NumericInt64) | not exact -> Just stateAfterDereference
-        (SemanticNumeric NumericInt64, SemanticInt) | not exact -> Just stateAfterDereference
         (SemanticNumeric leftNumericType, SemanticNumeric rightNumericType)
-          | leftNumericType == rightNumericType -> Just stateAfterDereference
-        (SemanticBool, SemanticBool) -> Just stateAfterDereference
-        (SemanticChar, SemanticChar) -> Just stateAfterDereference
-        (SemanticText, SemanticText) -> Just stateAfterDereference
+          | leftNumericType == rightNumericType -> Right stateAfterDereference
+        (SemanticBool, SemanticBool) -> Right stateAfterDereference
+        (SemanticChar, SemanticChar) -> Right stateAfterDereference
+        (SemanticText, SemanticText) -> Right stateAfterDereference
         (SemanticNamedConstructor leftName, SemanticNamedConstructor rightName)
-          | leftName == rightName -> Just stateAfterDereference
-        (SemanticListConstructor, SemanticListConstructor) -> Just stateAfterDereference
-        (SemanticApplication leftHead leftArgument, SemanticApplication rightHead rightArgument) -> do
-          afterHead <- unifyTypesWithMatching exact leftHead rightHead stateAfterDereference
-          unifyTypesWithMatching exact leftArgument rightArgument afterHead
+          | leftName == rightName -> Right stateAfterDereference
+        (SemanticListConstructor, SemanticListConstructor) -> Right stateAfterDereference
+        (SemanticApplication leftHead leftArgument, SemanticApplication rightHead rightArgument) ->
+          do
+            afterHead <- unifyTypes leftHead rightHead stateAfterDereference
+            unifyTypes leftArgument rightArgument afterHead
         (SemanticTuple leftElementTypes, SemanticTuple rightElementTypes) ->
-          unifyTypeListsWithMatching exact leftElementTypes rightElementTypes stateAfterDereference
+          if length leftElementTypes == length rightElementTypes
+            then
+              foldM
+                (\current (left, right) -> unifyTypes left right current)
+                stateAfterDereference
+                (zip leftElementTypes rightElementTypes)
+            else mismatch stateAfterDereference resolvedLeft resolvedRight
         ( SemanticFunction leftInputType leftOutputType,
           SemanticFunction rightInputType rightOutputType
           ) -> do
-            stateAfterInput <- unifyTypesWithMatching exact leftInputType rightInputType stateAfterDereference
-            unifyTypesWithMatching exact leftOutputType rightOutputType stateAfterInput
+            stateAfterInput <- unifyTypes leftInputType rightInputType stateAfterDereference
+            unifyTypes leftOutputType rightOutputType stateAfterInput
         (SemanticVariable leftVar, SemanticVariable rightVar)
           | leftVar == rightVar ->
-              Just stateAfterDereference
-          | Set.member leftVar rigidVariables,
-            Set.member rightVar rigidVariables ->
-              Nothing
-          | Set.member leftVar rigidVariables ->
-              bindTypeVar rightVar resolvedLeft stateAfterDereference
-          | Set.member rightVar rigidVariables ->
-              bindTypeVar leftVar resolvedRight stateAfterDereference
+              Right stateAfterDereference
+          | IntSet.member (fromEnum leftVar) rigidVariables,
+            IntSet.member (fromEnum rightVar) rigidVariables ->
+              rigidFailure resolvedLeft resolvedRight
+          | IntSet.member (fromEnum leftVar) rigidVariables ->
+              bindFlexibleTypeVar rightVar resolvedLeft stateAfterDereference
+          | IntSet.member (fromEnum rightVar) rigidVariables ->
+              bindFlexibleTypeVar leftVar resolvedRight stateAfterDereference
+          | variableLevel stateAfterDereference leftVar <= variableLevel stateAfterDereference rightVar ->
+              bindFlexibleTypeVar rightVar resolvedLeft stateAfterDereference
         (SemanticVariable leftVar, _)
-          | Set.member leftVar rigidVariables -> Nothing
-          | otherwise -> bindTypeVar leftVar resolvedRight stateAfterDereference
+          | IntSet.member (fromEnum leftVar) rigidVariables -> rigidFailure resolvedLeft resolvedRight
+          | otherwise -> bindFlexibleTypeVar leftVar resolvedRight stateAfterDereference
         (_, SemanticVariable rightVar)
-          | Set.member rightVar rigidVariables -> Nothing
-          | otherwise -> bindTypeVar rightVar resolvedLeft stateAfterDereference
-        _ -> Nothing
+          | IntSet.member (fromEnum rightVar) rigidVariables -> rigidFailure resolvedRight resolvedLeft
+          | otherwise -> bindFlexibleTypeVar rightVar resolvedLeft stateAfterDereference
+        _ -> mismatch stateAfterDereference resolvedLeft resolvedRight
   where
-    rigidVariables = inferRigidTypeVars state
+    rigidVariables = solverRigidTypeVars state
+    rigidFailure variable replacement =
+      Left (UniversalTypeSpecialization variable (resolveType state replacement))
+    mismatch current left right = Left (IncompatibleTypes (resolveType current left) (resolveType current right))
 
 -- Unification needs only the outer constructor at each recursive step. Follow
 -- variable chains here and retain their shorter equivalent in the solver;
 -- compound children are visited exactly where their pair is unified.
-dereferenceType :: InferState -> ExpressionType -> (ExpressionType, InferState)
+dereferenceType :: SolverState -> ExpressionType -> (ExpressionType, SolverState)
 dereferenceType state expressionType =
   case expressionType of
     SemanticVariable typeVar ->
-      case Map.lookup typeVar (inferSubst state) of
+      case IntMap.lookup (fromEnum typeVar) (solverSubstitution state) of
         Nothing -> (expressionType, state)
         Just replacementType@(SemanticVariable replacementVar) ->
           let (resolvedType, resolvedState) = dereferenceType state replacementType
@@ -176,155 +210,59 @@ dereferenceType state expressionType =
                   SemanticVariable resolvedVar
                     | resolvedVar == replacementVar -> resolvedState
                   _ ->
-                    modifySolverState
-                      ( \solver ->
-                          solver
-                            { solverSubstitution =
-                                Map.insert typeVar resolvedType (solverSubstitution solver)
-                            }
-                      )
-                      resolvedState
+                    resolvedState
+                      { solverSubstitution =
+                          IntMap.insert (fromEnum typeVar) resolvedType (solverSubstitution resolvedState)
+                      }
            in (resolvedType, compressedState)
         Just replacementType ->
           (replacementType, state)
     _ -> (expressionType, state)
 
-unifyTypeListsWithMatching :: Bool -> [ExpressionType] -> [ExpressionType] -> InferState -> Maybe InferState
-unifyTypeListsWithMatching _ [] [] state = Just state
-unifyTypeListsWithMatching exact (leftType : leftTypes) (rightType : rightTypes) state = do
-  nextState <- unifyTypesWithMatching exact leftType rightType state
-  unifyTypeListsWithMatching exact leftTypes rightTypes nextState
-unifyTypeListsWithMatching _ _ _ _ = Nothing
-
-bindTypeVar :: InferenceVariable -> ExpressionType -> InferState -> Maybe InferState
-bindTypeVar typeVar replacementType state
-  | resolvedReplacementType == SemanticVariable typeVar = Just state
-  | occursInType typeVar resolvedReplacementType = Nothing
-  | literalConstraintWouldSpecializeRigidVariable = Nothing
-  | typeVarIsStrictEqualityConstrained
-      && not (supportsDeferredEqualityOperandType state resolvedReplacementType) =
-      Nothing
-  | otherwise = do
-      nextReplacementType <- constrainedReplacementType
-      pure
-        ( modifySolverState
-            ( \solver ->
-                solver
-                  { solverSubstitution =
-                      Map.insert typeVar nextReplacementType (solverSubstitution solver),
-                    solverStrictEqualityVars =
-                      nextStrictEqualityVars nextReplacementType
-                  }
-            )
-            (stateAfterNumericConstraint nextReplacementType)
-        )
+-- The sole caller has dereferenced both sides and rejected equal/rigid sources.
+bindFlexibleTypeVar ::
+  InferenceVariable -> ExpressionType -> SolverState -> Either (UnificationFailure ExpressionType) SolverState
+bindFlexibleTypeVar variable replacement state = do
+  -- Failed cycle/range checks publish no tentative level updates.
+  lowered <- Foldable.foldlM checkVariable state resolved
+  constrained <- case IntMap.lookup (fromEnum variable) (solverLiteralRanges lowered) of
+    Nothing -> Right lowered
+    Just (at, literalRange) -> case resolved of
+      SemanticVariable target
+        | IntSet.notMember (fromEnum target) (solverRigidTypeVars lowered) ->
+            Right (addLiteralRange at target literalRange lowered)
+      SemanticNumeric target
+        | integerLiteralRangeFitsNumericType literalRange target -> Right lowered
+      _ ->
+        let (lower, upper) = integerLiteralRangeBounds literalRange
+         in Left (LiteralTypeViolation lower upper resolved)
+  pure
+    constrained
+      { solverSubstitution = IntMap.insert (fromEnum variable) resolved (solverSubstitution constrained),
+        solverLiteralRanges = IntMap.delete (fromEnum variable) (solverLiteralRanges constrained)
+      }
   where
-    resolvedReplacementType = resolveType state replacementType
-    typeVarIsStrictEqualityConstrained =
-      Set.member typeVar (inferStrictEqualityVars state)
-    typeVarNumericConstraint = Map.lookup typeVar (inferNumericVars state)
-    literalConstraintWouldSpecializeRigidVariable =
-      case (typeVarNumericConstraint, resolvedReplacementType) of
-        (Just IntegralLiteralNumericConstraint {}, SemanticVariable replacementVar) ->
-          Set.member replacementVar (inferRigidTypeVars state)
-        _ -> False
-    constrainedReplacementType =
-      case typeVarNumericConstraint of
-        Just numericConstraint ->
-          applyNumericConstraintToReplacement numericConstraint resolvedReplacementType
-        Nothing -> Just resolvedReplacementType
-    strictEqualityVarsWithoutTypeVar =
-      Set.delete typeVar (inferStrictEqualityVars state)
-    nextStrictEqualityVars nextReplacementType =
-      case nextReplacementType of
-        SemanticVariable replacementVar
-          | typeVarIsStrictEqualityConstrained ->
-              Set.insert replacementVar strictEqualityVarsWithoutTypeVar
-        _ -> strictEqualityVarsWithoutTypeVar
-    numericVarsWithoutTypeVar = Map.delete typeVar (inferNumericVars state)
-    stateWithoutNumericTypeVar =
-      modifySolverState
-        (\solver -> solver {solverNumericVars = numericVarsWithoutTypeVar})
-        state
-    stateAfterNumericConstraint nextReplacementType =
-      case (typeVarNumericConstraint, nextReplacementType) of
-        (Just numericConstraint, SemanticVariable replacementVar) ->
-          addNumericTypeVarConstraint replacementVar numericConstraint stateWithoutNumericTypeVar
-        _ -> stateWithoutNumericTypeVar
+    resolved = resolveType state replacement
+    level = variableLevel state variable
+    checkVariable current target
+      | target == variable = Left (InfiniteType (SemanticVariable variable) resolved)
+      | variableLevel current target <= level = Right current
+      | otherwise =
+          Right
+            current
+              { solverVariableLevels = IntMap.insert (fromEnum target) level (solverVariableLevels current)
+              }
 
-occursInType :: InferenceVariable -> ExpressionType -> Bool
-occursInType = Foldable.elem
-
-addStrictEqualityTypeVarConstraint :: InferenceVariable -> InferState -> InferState
-addStrictEqualityTypeVarConstraint typeVar state =
-  modifySolverState
-    ( \solver ->
-        solver
-          { solverStrictEqualityVars =
-              Set.insert typeVar (solverStrictEqualityVars solver)
-          }
-    )
-    state
-
-addNumericTypeVarConstraint :: InferenceVariable -> NumericConstraint -> InferState -> InferState
-addNumericTypeVarConstraint typeVar numericConstraint state =
-  modifySolverState
-    ( \solver ->
-        solver
-          { solverNumericVars =
-              Map.insertWith
-                combineNumericConstraints
-                typeVar
-                numericConstraint
-                (solverNumericVars solver)
-          }
-    )
-    state
-
-combineNumericConstraints :: NumericConstraint -> NumericConstraint -> NumericConstraint
-combineNumericConstraints leftConstraint rightConstraint =
-  case (leftConstraint, rightConstraint) of
-    (IntegralLiteralNumericConstraint leftRange, IntegralLiteralNumericConstraint rightRange) ->
-      IntegralLiteralNumericConstraint (combineIntegerLiteralRanges leftRange rightRange)
-    (IntegralLiteralNumericConstraint literalRange, _) -> IntegralLiteralNumericConstraint literalRange
-    (_, IntegralLiteralNumericConstraint literalRange) -> IntegralLiteralNumericConstraint literalRange
-    (IntegralNumericConstraint, _) -> IntegralNumericConstraint
-    (_, IntegralNumericConstraint) -> IntegralNumericConstraint
-    (RuntimeArithmeticNumericConstraint, _) -> RuntimeArithmeticNumericConstraint
-    (_, RuntimeArithmeticNumericConstraint) -> RuntimeArithmeticNumericConstraint
-    (RuntimeComparisonNumericConstraint, _) -> RuntimeComparisonNumericConstraint
-    (_, RuntimeComparisonNumericConstraint) -> RuntimeComparisonNumericConstraint
-    _ -> AnyNumericConstraint
-
-applyNumericConstraintToReplacement :: NumericConstraint -> ExpressionType -> Maybe ExpressionType
-applyNumericConstraintToReplacement numericConstraint replacementType
-  | typeSatisfiesNumericConstraint numericConstraint replacementType = Just replacementType
-  | otherwise = Nothing
-
-constrainNumericType :: NumericConstraint -> ExpressionType -> InferState -> Maybe InferState
-constrainNumericType numericConstraint expressionType state =
-  case resolveType state expressionType of
-    SemanticVariable typeVar -> Just (addNumericTypeVarConstraint typeVar numericConstraint state)
-    resolvedType
-      | typeSatisfiesNumericConstraint numericConstraint resolvedType -> Just state
-      | otherwise -> Nothing
-
-typeSatisfiesNumericConstraint :: NumericConstraint -> ExpressionType -> Bool
-typeSatisfiesNumericConstraint numericConstraint expressionType =
-  case expressionType of
-    SemanticInt -> True
-    SemanticVariable {} -> True
-    SemanticFloat -> acceptsNumericType NumericFloat64
-    SemanticNumeric numericType -> acceptsNumericType numericType
-    _ -> False
+addLiteralRange :: SourceSpan -> InferenceVariable -> IntegerLiteralRange -> SolverState -> SolverState
+addLiteralRange at variable literalRange solver =
+  at `deepseq`
+    solver
+      { solverLiteralRanges =
+          IntMap.insertWith combine (fromEnum variable) (at, literalRange) (solverLiteralRanges solver)
+      }
   where
-    acceptsNumericType numericType =
-      case numericConstraint of
-        IntegralNumericConstraint -> numericTypeIsIntegral numericType
-        IntegralLiteralNumericConstraint literalRange ->
-          numericTypeIsIntegral numericType
-            && integerLiteralRangeFitsNumericType literalRange numericType
-        _ -> True
+    combine (_, incoming) (original, existing) =
+      (original, combineIntegerLiteralRanges incoming existing)
 
 integerLiteralRangeFitsNumericType :: IntegerLiteralRange -> NumericType -> Bool
 integerLiteralRangeFitsNumericType literalRange numericType =
@@ -341,60 +279,13 @@ combineIntegerLiteralRanges (IntegerLiteralRange leftMin leftMax) (IntegerLitera
 integerLiteralRangeBounds :: IntegerLiteralRange -> (Integer, Integer)
 integerLiteralRangeBounds (IntegerLiteralRange lower upper) = (lower, upper)
 
-supportsRuntimeEqualityType :: InferState -> ExpressionType -> Bool
-supportsRuntimeEqualityType state = supportsRuntimeEqualityTypeWith Set.empty state
-
-supportsRuntimeEqualityTypeWith :: Set.Set (ResolvedName, [ExpressionType]) -> InferState -> ExpressionType -> Bool
-supportsRuntimeEqualityTypeWith seenDataTypes state expressionType
-  | Just _ <- integerLiteralRangeFor state expressionType = True
-  | otherwise =
-      case resolveType state expressionType of
-        SemanticInt -> True
-        SemanticFloat -> True
-        SemanticNumeric {} -> True
-        SemanticBool -> True
-        SemanticChar -> True
-        SemanticText -> True
-        SemanticList elementType -> supportsRuntimeEqualityTypeWith seenDataTypes state elementType
-        SemanticTuple elementTypes -> all (supportsRuntimeEqualityTypeWith seenDataTypes state) elementTypes
-        SemanticData typeName typeArguments ->
-          dataTypeSupportsRuntimeEqualityWith seenDataTypes state typeName typeArguments
-        _ -> False
-
-dataTypeSupportsRuntimeEqualityWith :: Set.Set (ResolvedName, [ExpressionType]) -> InferState -> ResolvedName -> [ExpressionType] -> Bool
-dataTypeSupportsRuntimeEqualityWith seenDataTypes state typeName typeArguments =
-  let resolvedTypeArguments = map (resolveType state) typeArguments
-      dataTypeKey = (typeName, resolvedTypeArguments)
-   in if Set.member dataTypeKey seenDataTypes
-        then True
-        else checkUnseen (Set.insert dataTypeKey seenDataTypes) resolvedTypeArguments
+-- Reporting projects unresolved ordinary literals to their fixed default,
+-- without solving them or changing the types used by inference.
+diagnosticType :: SolverState -> ExpressionType -> ExpressionType
+diagnosticType state = substituteSemanticVariables literal . resolveType state
   where
-    checkUnseen nextSeenDataTypes resolvedTypeArguments =
-      case Map.lookup typeName (inferDataTypes state) of
-        Just (DataTypeBinding typeParameters constructors)
-          | length typeParameters == length resolvedTypeArguments ->
-              let typeParameterBindings =
-                    Map.fromList (zip (map identifierText typeParameters) resolvedTypeArguments)
-               in all
-                    (all (constructorArgumentSupportsRuntimeEquality nextSeenDataTypes typeParameterBindings))
-                    constructors
-        _ -> False
-
-    constructorArgumentSupportsRuntimeEquality nextSeenDataTypes typeParameterBindings argumentType =
-      case argumentType of
-        ConstructorArgumentType fieldType ->
-          maybe
-            False
-            (supportsRuntimeEqualityTypeWith nextSeenDataTypes state)
-            (instantiateDeclarationType typeParameterBindings fieldType)
-        ConstructorArgumentFresh -> False
-
-supportsDeferredEqualityOperandType :: InferState -> ExpressionType -> Bool
-supportsDeferredEqualityOperandType state expressionType =
-  case resolveType state expressionType of
-    SemanticVariable _ -> True
-    _ -> supportsRuntimeEqualityType state expressionType
-
-modifySolverState :: (SolverState -> SolverState) -> InferState -> InferState
-modifySolverState update state =
-  state {inferSolver = update (inferSolver state)}
+    literal variable
+      | IntSet.notMember (fromEnum variable) (solverRigidTypeVars state),
+        IntMap.member (fromEnum variable) (solverLiteralRanges state) =
+          SemanticNumeric NumericInt64
+      | otherwise = SemanticVariable variable

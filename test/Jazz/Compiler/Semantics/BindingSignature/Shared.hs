@@ -1,4 +1,3 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Semantics.BindingSignature.Shared
@@ -19,21 +18,17 @@ module Jazz.Compiler.Semantics.BindingSignature.Shared
     assertSourceSingleErrorContains,
     assertSourceSingleErrorContainsWithoutPrelude,
     assertSourceSingleErrorCodeAndPrimarySpan,
+    withSourceFixture,
     qualifiedEqSource,
     compileModuleSources,
-    loweredProgram,
-    resolvedProgram,
   )
 where
 
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import Jazz.Compiler.AST
-  ( CorePhase (Lowered, Resolved),
-    Expr (..),
-  )
 import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
+  ( SourceSpan,
+    qualifySourceSpan,
   )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
@@ -41,97 +36,100 @@ import Jazz.Compiler.Diagnostics.Render
 import Jazz.Compiler.Driver
   ( CompileResult,
     compileErrors,
-    compileModuleGraphWithPrelude,
+    compileModuleGraph,
     compileSource,
-    compileSourceWithPrelude,
+    defaultCompilerOptions,
   )
-import Jazz.Compiler.ModuleExports (exportInventory)
-import Jazz.Compiler.ModuleResolver (ModuleResolutionConfig (..), resolveStandaloneExprNames)
-import Jazz.Compiler.Parser (parseSurfaceProgram)
-import Jazz.Compiler.Parser.Lower (lowerSurfaceExpr)
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig (..))
+import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.TestHarness
   ( assertContains,
     assertEqual,
     assertSingleDiagnosticCode,
     assertSingleDiagnosticContains,
     assertSingleDiagnosticPrimaryStart,
+    noPreludeOptions,
+    testModulePath,
   )
+import Jazz.TestSource (readCheckedInJazzTestFixture)
 
-validSignatureProgram :: Expr 'Lowered
-validSignatureProgram = loweredProgram "x :: Int.\nx = 1.\nx."
+withSourceFixture :: FilePath -> (Text.Text -> IO ()) -> IO ()
+withSourceFixture path check =
+  readCheckedInJazzTestFixture ("semantics/binding-signature/" <> path) >>= check
 
-separatedSignatureProgram :: Expr 'Lowered
-separatedSignatureProgram = loweredProgram "x :: Int.\n1.\nx = 2."
+validSignatureProgram :: Text.Text
+validSignatureProgram = "x : Int.\nx = 1.\nx."
 
-mismatchedSignatureProgram :: Expr 'Lowered
-mismatchedSignatureProgram = loweredProgram "x :: Int.\ny = 2."
+separatedSignatureProgram :: Text.Text
+separatedSignatureProgram = "x : Int.\n1.\nx = 2."
 
-useBeforeDefinitionProgram :: Expr 'Lowered
-useBeforeDefinitionProgram = loweredProgram "x.\nx = 1."
+mismatchedSignatureProgram :: Text.Text
+mismatchedSignatureProgram = "x : Int.\ny = 2."
 
-nestedScopeProgram :: Expr 'Lowered
-nestedScopeProgram = loweredProgram "x = 1.\nnested = { x. }."
+useBeforeDefinitionProgram :: Text.Text
+useBeforeDefinitionProgram = "x.\nx = 1."
 
-selfRecursiveProgram :: Expr 'Lowered
-selfRecursiveProgram = loweredProgram "f = f."
+nestedScopeProgram :: Text.Text
+nestedScopeProgram = "x = 1.\nnested = { x. }."
 
-mutualRecursionProgram :: Expr 'Lowered
-mutualRecursionProgram = loweredProgram "even = odd.\nodd = even.\neven."
+selfRecursiveProgram :: Text.Text
+selfRecursiveProgram = " f = f. "
 
-threeNodeMutualRecursionProgram :: Expr 'Lowered
-threeNodeMutualRecursionProgram = loweredProgram "a = b.\nb = c.\nc = a.\na."
+mutualRecursionProgram :: Text.Text
+mutualRecursionProgram = " even = odd.\nodd = even. \neven."
 
-nonRecursiveForwardReferenceProgram :: Expr 'Lowered
-nonRecursiveForwardReferenceProgram = loweredProgram "x = y.\ny = 1.\nx."
+threeNodeMutualRecursionProgram :: Text.Text
+threeNodeMutualRecursionProgram = " a = b.\nb = c.\nc = a. \na."
 
-retroactiveRebindingProgram :: Expr 'Lowered
-retroactiveRebindingProgram = loweredProgram "x = y.\ny = 1.\ny = x.\nx."
+nonRecursiveForwardReferenceProgram :: Text.Text
+nonRecursiveForwardReferenceProgram = "x = y.\ny = 1.\nx."
 
-signatureTypeMismatchProgram :: Expr 'Lowered
-signatureTypeMismatchProgram = loweredProgram "x :: Int.\nx = True."
+retroactiveRebindingProgram :: Text.Text
+retroactiveRebindingProgram = "x = y.\ny = 1.\ny = x.\nx."
+
+signatureTypeMismatchProgram :: Text.Text
+signatureTypeMismatchProgram = "x : Int.\nx = True."
 
 assertSourceOk :: Text.Text -> IO ()
 assertSourceOk src = do
-  result <- compileSource defaultWarningSettings src
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions src
   assertEqual "compile errors" [] (compileErrors result)
 
 assertSourceOkWithoutPrelude :: Text.Text -> IO ()
 assertSourceOkWithoutPrelude src = do
-  result <- compileSourceWithPrelude defaultWarningSettings Nothing src
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions src
   assertEqual "compile errors" [] (compileErrors result)
 
 assertSourceErrorContains :: Text.Text -> Text.Text -> IO ()
 assertSourceErrorContains src needle = do
-  result <- compileSource defaultWarningSettings src
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions src
   assertContains "source error" needle (Text.unlines (map renderDiagnostic (compileErrors result)))
 
 assertSourceSingleErrorContains :: Text.Text -> Text.Text -> IO ()
 assertSourceSingleErrorContains src needle = do
-  result <- compileSource defaultWarningSettings src
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions src
   assertSingleDiagnosticContains "source error" needle (compileErrors result)
 
 assertSourceSingleErrorContainsWithoutPrelude :: Text.Text -> Text.Text -> IO ()
 assertSourceSingleErrorContainsWithoutPrelude src needle = do
-  result <- compileSourceWithPrelude defaultWarningSettings Nothing src
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions src
   assertSingleDiagnosticContains "source error" needle (compileErrors result)
 
 assertSourceSingleErrorCodeAndPrimarySpan :: Text.Text -> Text.Text -> SourceSpan -> IO ()
 assertSourceSingleErrorCodeAndPrimarySpan src expectedCode expectedSpan = do
-  result <- compileSource defaultWarningSettings src
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions src
   assertSingleDiagnosticCode "source error code" expectedCode (compileErrors result)
-  assertSingleDiagnosticPrimaryStart "source error primary span" expectedSpan (compileErrors result)
+  assertSingleDiagnosticPrimaryStart "source error primary span" (qualifySourceSpan "<standalone>" expectedSpan) (compileErrors result)
 
 qualifiedEqSource :: Text.Text
 qualifiedEqSource =
   """
   class Equatable(a) {
-  equals :: a -> a -> Bool.
+  equals : a -> a -> Bool.
   }.
   impl Equatable(Int) {
-  equals = __kernel_equals.
+  equals = __kernel_equalsInt64.
   }.
 
   """
@@ -139,18 +137,8 @@ qualifiedEqSource =
 -- | Compile an App entry module and its dependencies from in-memory sources.
 compileModuleSources :: [(FilePath, Text.Text)] -> IO CompileResult
 compileModuleSources sources =
-  compileModuleGraphWithPrelude
-    defaultWarningSettings
-    Nothing
+  compileModuleGraph
+    noPreludeOptions
     (ModuleResolutionConfig ["src"] ".jz")
-    ["App"]
-    (pure . (`Map.lookup` Map.fromList sources))
-
-loweredProgram :: Text.Text -> Expr 'Lowered
-loweredProgram source =
-  case parseSurfaceProgram source of
-    Left diagnostic -> error (Text.unpack (renderDiagnostic diagnostic))
-    Right surface -> lowerSurfaceExpr surface
-
-resolvedProgram :: Text.Text -> Expr 'Resolved
-resolvedProgram = resolveStandaloneExprNames (exportInventory []) . loweredProgram
+    (testModulePath "App")
+    (pure . maybe SourceMissing SourceLoaded . (`Map.lookup` Map.fromList sources))

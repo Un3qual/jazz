@@ -1,0 +1,5 @@
+left = if True then \(x) -> x else right.
+early = left True.
+helper = \(x) -> x + 1.
+right = \(x) -> left (helper x).
+early.

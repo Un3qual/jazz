@@ -3,9 +3,26 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+
+CLI_OVERRIDE_ENV = (
+    "JAZZ_PRELUDE",
+    "JAZZ_WARNING_FLAGS",
+    "JAZZ_WARNING_ERROR_FLAGS",
+    "JAZZ_WARNING_CONFIG",
+)
+
+
+def checked_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    for name in CLI_OVERRIDE_ENV:
+        environment.pop(name, None)
+    environment["JAZZ_WARNING_CONFIG"] = os.devnull
+    return environment
 
 
 RESERVED_WORDS = {
@@ -36,7 +53,6 @@ RUNTIME_STATISTICS_OPTIONS = {
 }
 WARNING_CATEGORY_TOKENS = frozenset(
     {
-        "same-scope-rebinding",
         "shadowing-outer-scope",
         "unused-binding",
         "deprecated-syntax",
@@ -61,7 +77,7 @@ def invalid_source_selection(violation: str) -> ParsedSourceSelection:
 
 
 def module_path_violation(module_path: str) -> str | None:
-    """Mirror ModuleResolver.parseModulePathText before filesystem lookup."""
+    """Mirror Modules.Identity.parseModulePathText before filesystem lookup."""
     if not module_path:
         return "entry module path cannot be empty"
     segments = module_path.split("::")
@@ -83,7 +99,7 @@ def module_path_violation(module_path: str) -> str | None:
 
 
 def warning_flag_violation(argument: str) -> str | None:
-    """Mirror WarningConfig.parseCliWarningDirective for manifest validation."""
+    """Mirror Diagnostics.Warnings.parseCliWarningDirective for manifest validation."""
     token = argument[2:].strip()
     if not token:
         return "empty warning token"

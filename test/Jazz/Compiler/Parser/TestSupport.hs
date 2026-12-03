@@ -1,33 +1,43 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Parser.TestSupport
   ( lexSource,
-    surfaceExprAt,
-    surfacePatternAt,
+    tokenize,
+    parsePatternTokens,
+    runTokenParserPrefix,
+    runTokenStreamParserPrefixDetailed,
+    tokenStreamToList,
   )
 where
 
+import Data.Bifunctor (first)
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
-import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
-  )
+import Jazz.Compiler.AST (FrontendPhase (Parsed), Pattern)
+import Jazz.Compiler.Diagnostics (Diagnostic)
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
-import Jazz.Compiler.Parser.AST
-  ( SurfaceExpr (..),
-    SurfaceExprForm,
-    SurfacePattern (..),
-    SurfacePatternForm,
-  )
+import Jazz.Compiler.Parser.Failure (ParserFailure, parserFailureDiagnostic)
 import Jazz.Compiler.Parser.Lexer
   ( Token (..),
-    tokenize,
   )
+import qualified Jazz.Compiler.Parser.Lexer as Lexer
+import Jazz.Compiler.Parser.Pattern (parsePattern)
+import Jazz.Compiler.Parser.TokenParser (Parser, runTokenStreamParserDetailed)
+import Jazz.Compiler.Parser.TokenStream (TokenStream, tokenStreamFromList)
 import Jazz.Compiler.SourceSpan (sourceSpanStart)
 import Jazz.TestHarness
   ( failTest,
   )
+import qualified Text.Megaparsec as MP
+
+tokenize :: Text -> Either Diagnostic [Token]
+tokenize = fmap Lexer.lexedTokens . Lexer.tokenize
+
+tokenStreamToList :: TokenStream -> [Token]
+tokenStreamToList = MP.chunkToTokens (Proxy :: Proxy TokenStream)
 
 lexSource :: Text -> IO [Token]
 lexSource source =
@@ -37,8 +47,16 @@ lexSource source =
     Right tokens -> pure [token {tokenSpan = sourceSpanStart (tokenSpan token)} | token <- tokens]
     Left diagnostic -> failTest ("tokenize: expected Right, got " <> renderDiagnostic diagnostic)
 
-surfaceExprAt :: Int -> Int -> SurfaceExprForm -> SurfaceExpr
-surfaceExprAt line column = SurfaceExpr (SourceSpan line column)
+parsePatternTokens :: [Token] -> Either Diagnostic (Pattern 'Parsed, [Token])
+parsePatternTokens = runTokenParserPrefix "case arm pattern" parsePattern
 
-surfacePatternAt :: Int -> Int -> SurfacePatternForm -> SurfacePattern
-surfacePatternAt line column = SurfacePattern (SourceSpan line column)
+runTokenParserPrefix :: Text -> Parser a -> [Token] -> Either Diagnostic (a, [Token])
+runTokenParserPrefix label parser =
+  first parserFailureDiagnostic
+    . fmap (fmap tokenStreamToList)
+    . runTokenStreamParserPrefixDetailed label parser
+    . tokenStreamFromList
+
+runTokenStreamParserPrefixDetailed :: Text -> Parser a -> TokenStream -> Either ParserFailure (a, TokenStream)
+runTokenStreamParserPrefixDetailed label parser =
+  runTokenStreamParserDetailed label ((,) <$> parser <*> MP.takeRest)

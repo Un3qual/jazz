@@ -1,0 +1,5 @@
+class C(a) {
+m : a -> Bool.
+}.
+result : Bool.
+result = (\(x) -> C::m x) 1.

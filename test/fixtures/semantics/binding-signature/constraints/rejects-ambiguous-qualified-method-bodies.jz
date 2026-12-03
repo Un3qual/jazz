@@ -1,0 +1,11 @@
+class Classify(a) {
+classify : Int -> Bool.
+}.
+impl Classify(Int) {
+classify = \(candidate) -> __kernel_equalsInt64 candidate 1.
+}.
+impl Classify(Bool) {
+classify = \(candidate) -> __kernel_equalsInt64 candidate 2.
+}.
+result = Classify::classify 1.
+result.

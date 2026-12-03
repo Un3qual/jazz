@@ -1,0 +1,4 @@
+class Equatable(a) {
+equals : a -> a -> Bool.
+}.
+impl Equatable(Int) { }.

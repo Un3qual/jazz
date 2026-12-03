@@ -1,185 +1,82 @@
 # Execution Dispatch
 
-This directory is the control surface for "what should the next executor do?" decisions.
+Read [queue.toml](queue.toml) first. It is the only machine dispatch state.
+[queue.md](queue.md) is a human entry point; plans and blocker notes explain work
+without supplying state to the validator.
 
-## File Roles
+Use `docs/project/status.md` for shipped implementation status,
+`.codex/plans/` for active implementation instructions, and `docs/language/`
+and `docs/reference/` for public behavior.
 
-- `queue.md`: canonical dispatch source of truth
-- `blocker-contracts.md`: bounded unblocker contracts for blocked rows
-- `prompts/curated-next-batch.md`: use while the queue is curated by a human
-- `prompts/autonomous-next-batch.md`: use once enough queue entries are safe for automatic selection
+## Selection rules
 
-The surrounding repository keeps separate owners:
+1. Select the highest-priority `ready` record with `kind = "impl"`,
+   `autonomous_ready = true` and satisfied `depends_on` IDs.
+2. Prefer implementation work. Choose documentation or coordination only when it
+   directly unblocks implementation or closes a queue with no executable work.
+3. Verify only the selected record and its named plan section. Do not scan old
+   plans to invent work.
+4. If `ready` is empty, use the ordered `curation` records to promote one child
+   or replace it with a better source-backed candidate.
+5. If both are empty and `curation_exhausted = true`, stop: there is no named
+   candidate. Exhaustion is an explicit boolean, never inferred from prose.
+6. Execute a meaningful batch, verify it, commit it, and update its plan and state.
+   Update public documentation only when shipped behavior changes.
+7. Remove completed records after recording their verified commit in the plan.
+   Do not accumulate a second changelog in the queue.
 
-- `docs/project/status.md`: shipped implementation and status truth
-- `.codex/plans/*`: active task plans and execution detail
-- `docs/language/` and `docs/reference/`: public language contracts
+## Records
 
-Neither `.codex/execution/` nor `.codex/plans/` defines public language behavior.
+Python 3.11 or later reads TOML with its standard `tomllib`. Edit TOML directly;
+there is no generated Markdown mirror or custom writer.
 
-## Queue Rules
+```toml
+curation_exhausted = false
+blocked = []
+curation = []
 
-1. Read `queue.md` first.
-2. Treat `Ready Now` as authoritative for dispatch.
-3. Keep `Ready Now` to 2-5 entries and bias it toward executable implementation work.
-4. If `Ready Now` is empty, treat `Next Curation Target` as the only promotion lane unless the queue explicitly says all source-backed candidates are exhausted.
-5. Keep `Next Curation Target` to 1-3 candidates and refresh it in the same change that empties `Ready Now`. Leave it empty only when the current executor status explicitly says there is no source-backed next curation target and no named candidate currently.
-6. Every `Blocked` entry must name its blocker directly and have a matching section in `blocker-contracts.md`.
-7. Remove completed items from `Ready Now` immediately.
-8. Remove completed rows after their verified commit is recorded; do not let `queue.md` become a changelog or retain verification narratives.
-9. Do not use a repo-wide `.codex/plans/**` scan to choose work. If `Ready Now` and `Next Curation Target` are empty because the queue explicitly exhausts all source-backed candidates, stop after reporting that terminal state.
-10. When a queue entry points at an older historical plan, add a new active-path plan before doing new implementation work.
-11. Treat queue and plan updates, plus relevant `docs/project/status.md`, `docs/language/`, or `docs/reference/` updates, as required follow-through for an implementation batch, not as a standalone successful batch while executable implementation work exists.
-12. Keep docs-only or coordination items out of `Ready Now` unless they are the smallest verified action that directly restores implementation flow.
-
-## Queue Entry Contract
-
-Each queue entry should capture:
-
-- `id`: stable identifier
-- `title`: short task label
-- `priority`: `P1`, `P2`, or `P3`
-- `size`: `S`, `M`, or `L`
-- `kind`: `impl`, `docs`, or `coordination`
-- `autonomous_ready`: `yes` or `no`
-- `depends_on`: `-` or queue ids
-- `plan`: source plan or roadmap link
-- `plan_section`: exact task or section to execute next
-- `target_paths`: expected files to change in the next batch
-- `deliverable`: concrete outcome expected from the next batch
-- `verification`: commands or docs-only checks required before closing the item
-- `last_verified`: absolute date of the latest manual status check
-
-Guidance:
-
-- `kind: impl` is the default for `Ready Now`.
-- `target_paths` for every `Ready Now` row must be repo-relative concrete existing file paths, not `.` placeholders or paths outside the repository.
-- `target_paths` for `kind: impl` must include at least one concrete, already-existing, non-doc file path.
-- Use `-` only as a whole-cell placeholder. Do not mix it with real
-  target paths or verification commands.
-- Keep `target_paths` and `verification` in the same order between the queue row and linked plan frontmatter; parity treats those as ordered batch definitions, while `depends_on` stays set-like.
-- `kind: docs` and `kind: coordination` belong in `Ready Now` only when they directly unblock an implementation item or close out a queue with no remaining executable code work.
-
-## Next Curation Target Contract
-
-`Next Curation Target` is required whenever `Ready Now` is empty unless the
-queue explicitly records the terminal empty-candidate state. It is a small
-promotion lane, not an execution queue. A future curation pass must either:
-
-- promote one candidate into `Ready Now` with matching child-plan frontmatter, or
-- replace the candidate with a better source-backed candidate and explain why in
-  `blocker-contracts.md`.
-
-If validation finds no source-backed next curation target and no named candidate
-currently, leave the table empty, say so in the current executor status, and
-stop. Do not scan broadly or invent a candidate from old plan history.
-
-Each candidate captures:
-
-- `blocked_id`: existing blocked row that owns the umbrella.
-- `candidate_child_id`: stable id for the child to create or promote.
-- `kind`: `impl`, `docs`, or `coordination`.
-- `source_contract`: link to the exact `blocker-contracts.md` section.
-- `why_next`: one-sentence reason this is the next narrow promotion.
-- `target_paths`: expected files for the child; `impl` candidates must name at
-  least one existing non-doc path, and may also name planned new child files.
-- `verification`: exact commands; use `-` only as a whole-cell placeholder,
-  never mixed with real commands.
-- `promotion_check`: the concrete action required before the candidate becomes a
-  real `Ready Now` row.
-
-This section exists to avoid the bad state where the queue validates but has no
-next action.
-
-## Blocker Contract Rules
-
-Use `blocker-contracts.md` to keep blocked rows actionable without overloading
-the queue table. Each blocked row should have one section that names:
-
-- the smallest unblocker,
-- the exact missing decision,
-- the recommended default,
-- a candidate child id,
-- target paths,
-- verification commands,
-- and explicit non-goals.
-
-If a blocked row cannot name these fields, it is not ready for curation. Do not
-promote it by guessing from old plan history.
-
-## Active Plan Metadata Schema
-
-Curated mode can work before plan metadata is backfilled. Fully autonomous mode should require this frontmatter on still-open plans:
-
-```yaml
----
-id: JN-ADT-CONSTR-SEM-001
-status: ready
-priority: P1
-size: S
-kind: impl
-autonomous_ready: yes
-depends_on: []
-last_verified: 2026-03-19
-plan_section: "Task 2"
-target_paths:
-  - src/Jazz/Compiler/Runtime.hs
-  - test/Jazz/Compiler/Semantics/AdtPatternRuntimeSpec.hs
-verification:
-  - cabal build all
-  - cabal test all --test-show-details=failures
-deliverable: Constructor-pattern `case` runtime evaluation works in `Jazz`.
-supersedes: []
----
+[[ready]]
+id = "JN-EXAMPLE-001"
+title = "Implement the approved change"
+priority = "P1"
+size = "S"
+kind = "impl"
+autonomous_ready = true
+depends_on = []
+plan = ".codex/plans/approved-change.md"
+plan_section = "Task 1"
+target_paths = ["src/Jazz/Compiler/Driver.hs"]
+deliverable = "The concrete implementation outcome."
+verification = ["cabal test loader-spec --jobs=1"]
+last_verified = "2026-10-20"
 ```
 
-Guidance:
+Paths are repository-relative concrete files. Ready targets must exist, and an
+implementation must include at least one existing non-documentation file.
+Curation may additionally name planned new files. Arrays retain their order and
+literal contents: commas in paths and semicolons in commands need no escaping
+beyond ordinary TOML strings. Dependencies name live ready/blocked IDs.
 
-- Backfill only open plans.
-- If an old plan is no longer an execution target, create a current active-path
-  plan instead of treating obsolete history as live authority.
+Priorities are `P1`–`P3`, sizes `S`/`M`/`L`, and kinds `impl`, `docs`
+or `coordination`. Readiness and exhaustion are booleans. Dates use
+`YYYY-MM-DD`. All three record collections must exist, using `[]` when empty.
 
-## Promotion Checklist
+Each `[[blocked]]` record contains `id`, `title`, `blocked_on`, `reason`,
+`notes` (a text-document path) and `last_verified`. It can also name a `plan`
+and a `candidate_child_id`. The structured record owns the blocker and candidate
+identity; the notes explain the missing decision and recommended unblocker.
+Do not infer these fields from note headings or “Candidate child” phrases.
 
-Stay in curated mode until these are true:
+Each `[[curation]]` record contains `blocked_id`, `candidate_child_id`,
+`kind`, `why_next`, `target_paths`, `verification` and `promotion_check`.
+Its owner must be a blocked record whose `candidate_child_id` matches.
+Candidate IDs must be unique and not already be live queue IDs. Keep at most
+three candidates. A nonexhausted empty ready queue needs at least one candidate.
 
-1. `queue.md` is kept current and `Ready Now` stays small.
-2. Open queue entries link to the active execution plan, not just a historical roadmap note.
-3. Still-open plans have metadata frontmatter or a direct replacement plan exists.
-4. At least the top priority items have explicit dependency and verification fields.
-5. At least one high-priority executable implementation item carries `kind`, `plan_section`, and `target_paths` that name real non-doc paths.
-6. The team can trust `autonomous_ready: yes` as a real signal, not a guess.
-7. Empty `Ready Now` states have `Next Curation Target` candidates and matching blocker contracts unless the queue explicitly records that all source-backed candidates are exhausted.
-8. `bash scripts/check-execution-queue.sh` passes after queue or plan metadata changes.
+## Verification
 
-Switch to the autonomous prompt when:
-
-- the top executable implementation item is unambiguous from `queue.md`,
-- at least one high-priority `kind: impl` entry is marked `autonomous_ready: yes`,
-- linked plans are detailed enough that the executor does not need a broad docs scan to act safely.
-
-## Queue Validation
-
-Use `bash scripts/check-execution-queue.sh` after queue or open-plan metadata changes. It checks:
-
-- required queue columns exist,
-- every dependency id resolves,
-- every linked plan path exists,
-- `last_verified` is present on non-done items,
-- target paths are repo-relative and concrete, not repository-root placeholders,
-- every `Ready Now` target path resolves to an existing file,
-- every `kind: impl` entry names at least one concrete, already-existing, non-doc file path in `target_paths`,
-- every `Ready Now` row matches the linked plan frontmatter for the current executable batch.
-- empty `Ready Now` states still have 1-3 `Next Curation Target` candidates, unless explicit terminal-empty status says there is no source-backed next curation target and no named candidate currently.
-- `impl` curation candidates name at least one concrete, already-existing, non-doc file path, even when they also list planned new child files.
-- `target_paths` never mixes the `-` placeholder with real paths.
-- `verification` never mixes the `-` placeholder with real commands.
-- `queue.md#Done` has no body rows; completed rows are removed after closure.
-- active dependencies name live queue ids; completed dependencies are removed from open plan metadata during closeout.
-- `source_contract` anchors point to the matching `blocker-contracts.md` section.
-- a curation row's `candidate_child_id` matches the linked contract section's `Candidate child`.
-- `blocker-contracts.md` headings do not create duplicate markdown anchors.
-
-Run `bash scripts/test-check-execution-queue.sh` after validator changes. The
-docs status gate also runs this regression harness through
-`bash scripts/check-docs.sh`.
+Run `bash scripts/check-execution-queue.sh` after edits and
+`bash scripts/test-check-execution-queue.sh` after validator changes.
+The checks cover typed fields, readiness, dependencies, unique IDs, candidate
+ownership, paths and plan/note existence. Document structure and presentation
+do not determine dispatch state.

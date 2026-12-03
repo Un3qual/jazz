@@ -28,7 +28,7 @@ OR. `True | False` is rejected with `E2003`.
 
 Operators are notation for ordinary functions. `left == right` means
 `equals left right`, including lexical scope, type inference and implementation
-selection. The parser supplies grouping; functions supply behavior.
+selection. Operator fixities determine grouping; functions supply behavior.
 
 | Operators            | Functions                                                          |
 | -------------------- | ------------------------------------------------------------------ |
@@ -78,7 +78,7 @@ Fragment:
 
 ```jazz
 operator %% tier 2.
-(%%) :: Int -> Int -> Int.
+(%%) : Int -> Int -> Int.
 (%%) = \(left, right) -> left + right.
 1 %% 2.
 ```
@@ -96,15 +96,16 @@ A defining module publishes a custom operator with `(%%)` or `value (%%)` in
 its export list. Both a valid declaration and an executable binding are required.
 `import Library::API ((%%)).` exposes the operator unqualified. An alias import
 exposes `(API::%%)`, `left API::%% right`, `(left API::%%)`, and `(API::%% right)`.
-The alias, `::`, and symbol must be adjacent. Parenthesized operator values also
+Whitespace around `::` is allowed. Parenthesized operator values also
 support ordinary explicit type application.
 
 The defining module owns fixity. Facades preserve it, and imported operators
 cannot be rebound, re-signed, or given a local declaration. Different original
 operators with the same unqualified spelling conflict even if their fixities
 match. Alias imports let those operators coexist with separate fixities, or
-with a same-spelled local operator. Imports are module-scoped, including imports
-written after a use. Sections capture their operand once when constructed.
+with a same-spelled local operator. An import must precede the operator's use;
+it may appear between other top-level declarations. Sections capture their
+operand once when constructed.
 
 Custom operators remain private when the export list is omitted. Built-in
 notation keeps its fixed ordinary-function mapping: import or export `add`,

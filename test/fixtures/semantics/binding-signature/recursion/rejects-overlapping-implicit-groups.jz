@@ -1,0 +1,6 @@
+aLeft = if True then \(x) -> x else aRight.
+bLeft = if True then \(x) -> x else bRight.
+probe = (aLeft True, bLeft 1).
+aRight = if False then \(x) -> x else aLeft.
+bRight = if False then \(x) -> x else bLeft.
+probe.

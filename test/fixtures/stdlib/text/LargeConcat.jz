@@ -2,9 +2,9 @@ module Stdlib::Text::LargeConcat {
   import List as List.
   import Text as Text.
 
-  build = \(remaining, fragments) -> case remaining {
-    | 0 -> fragments
-    | _ -> build (remaining - 1) (List::prepend "Jazz" fragments)
+  build = \(remaining, fragments) -> case remaining of {
+    | 0 -> fragments.
+    | _ -> build (remaining - 1) (List::prepend "Jazz" fragments).
   }.
   fragments = build 5000 [].
   joined = Text::join "-" (build 1000 []).

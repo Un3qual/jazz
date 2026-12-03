@@ -89,7 +89,7 @@ jobs:
         run: python3 scripts/test-check-ci-policy.py
 
       - name: Check live CI workload policy
-        run: python3 scripts/check-ci-policy.py
+        run: node scripts/check-ci-policy.mjs
 
   compiler-fast:
     name: Fast compiler checks

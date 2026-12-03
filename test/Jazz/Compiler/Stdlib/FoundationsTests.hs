@@ -68,9 +68,9 @@ testLargeListTraversal = do
       """
       module Stdlib::Foundations::LargeTraversal {
         import List as List.
-        build = \\(remaining, values) -> case remaining {
-          | 0 -> values
-          | _ -> build (remaining - 1) (List::prepend remaining values)
+        build = \\(remaining, values) -> case remaining of {
+          | 0 -> values.
+          | _ -> build (remaining - 1) (List::prepend remaining values).
         }.
         values = build 50000 [].
         List::length (List::map (\\(item) -> item + 1) values).
@@ -88,9 +88,9 @@ testStableSortWorkBound = do
       module Stdlib::Foundations::SortWorkBound {
         import List as List.
         import Maybe as Maybe. import Maybe (Nothing, Just).
-        build = \\(remaining, values) -> case remaining {
-          | 0 -> values
-          | _ -> build (remaining - 1) (List::prepend remaining values)
+        build = \\(remaining, values) -> case remaining of {
+          | 0 -> values.
+          | _ -> build (remaining - 1) (List::prepend remaining values).
         }.
         sorted = List::sort (build 512 []).
         (List::length sorted, List::head sorted, List::last sorted).
@@ -114,9 +114,9 @@ testListCombinationWorkBound = do
       """
       module Stdlib::Foundations::ListCombinationWorkBound {
         import List as List.
-        build = \\(remaining, values) -> case remaining {
-          | 0 -> values
-          | _ -> build (remaining - 1) (List::prepend [remaining] values)
+        build = \\(remaining, values) -> case remaining of {
+          | 0 -> values.
+          | _ -> build (remaining - 1) (List::prepend [remaining] values).
         }.
         nested = build 256 [].
         combined = List::concat nested.

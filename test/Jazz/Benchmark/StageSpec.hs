@@ -1,10 +1,14 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main (main) where
 
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (void)
+import Data.Foldable (toList)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
@@ -30,27 +34,20 @@ import Jazz.Benchmark.StageInputs
     selectProgramCases,
   )
 import Jazz.Benchmark.Stages
-  ( BenchmarkCommand (benchmarkCommandSelectedCases, benchmarkCommandSelectedScaleCases),
+  ( BenchmarkCommand (benchmarkCommandImplementations, benchmarkCommandSelectedCases, benchmarkCommandSelectedScaleCases),
     benchmarkIngredientsWithFinalizer,
     parseBenchmarkCommand,
   )
-import Jazz.Compiler.Diagnostics (SourceSpan (SourceRange))
+import Jazz.Compiler.AST (Expr (..), FrontendPhase (Parsed), Literal (..), MatchRow (..), Pattern (..), Statement (..), parsedSourceBody)
+import Jazz.Compiler.BundledPrelude (Implementation (..), LibraryImplementations (..), defaultLibraryImplementations)
 import Jazz.Compiler.Name (identifierText)
-import Jazz.Compiler.Parser (parseSurfaceProgram)
-import Jazz.Compiler.Parser.AST
-  ( Literal (..),
-    SurfaceCaseArm (..),
-    SurfaceExpr (..),
-    SurfaceExprForm (..),
-    SurfacePattern (..),
-    SurfacePatternForm (..),
-    SurfaceStatement (..),
-  )
-import Jazz.Compiler.Parser.Lexer (tokenize)
+import Jazz.Compiler.Parser (parseSourceUnit)
+import Jazz.Compiler.Parser.Lexer (LexedSource (..), tokenize)
 import Jazz.Compiler.Profiling (BenchmarkGroup (..))
+import Jazz.Compiler.SourceSpan (rangeSpan)
 import Jazz.ProgramCorpus.Manifest (loadProgramCorpus, programCaseById, renderProgramCorpusViolation)
 import Jazz.ProgramCorpus.Types (ProgramCase (..), ProgramCorpus (..))
-import Jazz.TestHarness (NamedTest, assertEqual, failTest, runTestSuite)
+import Jazz.TestHarness (NamedTest, assertEqual, failTest, runTestSuite, testModulePath)
 import System.Directory (createDirectory, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
@@ -65,6 +62,7 @@ tests =
   [ ("registers stable generated scale identities and sizes", testCompilerScaleRegistry),
     ("selects generated scale cases before stage preparation", testCompilerScaleSelection),
     ("parses opt-in generated scale case selectors", testCompilerScaleCommandSelection),
+    ("list implementation selection reaches benchmark stages", testListImplementationSelection),
     ("rejects ambiguous generated scale case selectors", testCompilerScaleCommandRejection),
     ("sequential polymorphism preserves exact compiler semantics", testSequentialPolymorphismSemantics),
     ("wide module fanout preserves exact compiler semantics", testWideModuleFanoutSemantics),
@@ -73,24 +71,22 @@ tests =
     ("capability candidate width scale cases have exact metadata", testCapabilityCandidateWidthRegistry),
     ("smallest capability candidate width case preserves real and prepared semantics", testCapabilityCandidateWidthSemantics),
     ("host-free opaque environments preserve exact runtime output", testHostFreeOpaqueEnvironmentSemantics),
-    ("analyzer diagnostic chains preserve exact error counts", testAnalyzerDiagnosticChainSemantics),
-    ("interleaved recursive groups preserve exact compiler semantics", testInterleavedRecursiveGroupSemantics),
-    ("recursive preview bursts preserve exact compiler semantics", testRecursivePreviewBurstSemantics),
+    ("inferred recursive components preserve exact compiler semantics", testRecursiveComponentSemantics),
     ("runtime evidence compiler scale families are registered", testRuntimeEvidenceScaleFamilies),
     ("smallest runtime evidence cases execute through prepared and real pipelines", testRuntimeEvidenceSmallestCases),
-    ("same-name rebinding bursts preserve exact compiler semantics", testRecursiveRebindingBurstSemantics),
+    ("forward dependency chains preserve exact compiler semantics", testForwardBindingChainSemantics),
     ("constrained signatures preserve exact compiler semantics", testConstrainedSignatureSemantics),
     ("deferred constraint bursts preserve exact compiler semantics", testDeferredConstraintBurstSemantics),
     ("deep nested lambdas preserve exact compiler semantics", testDeepNestedLambdaSemantics),
-    ("large operator tables exercise parse and lower", testLargeOperatorTableParseLower),
-    ("nested blocks exercise parse and lower", testNestedBlocksParseLower),
-    ("ambiguous case-arm pipes preserve one left-associated body", testAmbiguousCaseArmPipesParseLower),
+    ("large operator tables exercise parse and lower", testLargeOperatorTableParsing),
+    ("nested blocks exercise parse and lower", testNestedBlocksParsing),
+    ("ambiguous case-arm pipes preserve one left-associated body", testAmbiguousCaseArmPipesParsing),
     ("long token streams have exact token counts", testLongTokenStreamExactSize),
     ("identifier and literal token controls have exact token counts", testTokenStreamControlsExactSize),
     ("selects requested cases before stage preparation", testCaseSelection),
-    ("parse-lower setup does not require module compilation", testParseLowerSetupBoundary),
-    ("parse-lower setup reports entry-source read failures", testParseLowerSourceReadFailure),
-    ("analysis uses module-aware imported interfaces", testModuleAwareAnalysis),
+    ("parsing setup does not require module compilation", testParsingSetupBoundary),
+    ("parsing setup reports entry-source read failures", testParsingSourceReadFailure),
+    ("compilation uses module-aware imported interfaces", testModuleAwareCompilation),
     ("prepared module benchmarks defer work and rerun it on each invocation", testPreparedModuleBenchmarkReruns),
     ("runtime benchmarks reject unexpected results", testRuntimeResultValidation),
     ("failed benchmark runs do not finalize recorded artifacts", testFailedBenchmarkDoesNotFinalizeArtifacts),
@@ -182,11 +178,11 @@ testRuntimeEvidenceSmallestCases =
       programCase <- loadCompilerScaleCase identifier
       mapM_
         ( \benchmarkGroup -> do
-            prepared <- prepareCompilerScaleBenchmark benchmarkGroup programCase
+            prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations benchmarkGroup programCase
             runPreparedBenchmark prepared
         )
         (compilerScaleCaseBenchmarks programCase)
-      output <- runCompilerScaleCase programCase
+      output <- runCompilerScaleCase defaultLibraryImplementations programCase
       assertEqual
         (identifier <> " real-pipeline output")
         (compilerScaleCaseExpectedOutput programCase)
@@ -228,22 +224,14 @@ testCompilerScaleRegistry =
       ("host-free-opaque-environment-0256", HostFreeOpaqueEnvironment, 256, Nothing),
       ("host-free-opaque-environment-1024", HostFreeOpaqueEnvironment, 1024, Nothing),
       ("host-free-opaque-environment-4096", HostFreeOpaqueEnvironment, 4096, Nothing),
-      ("analyzer-diagnostic-chain-0064", AnalyzerDiagnosticChain, 64, Nothing),
-      ("analyzer-diagnostic-chain-0128", AnalyzerDiagnosticChain, 128, Nothing),
-      ("analyzer-diagnostic-chain-0256", AnalyzerDiagnosticChain, 256, Nothing),
-      ("analyzer-diagnostic-chain-0512", AnalyzerDiagnosticChain, 512, Nothing),
-      ("interleaved-recursive-groups-0016", InterleavedRecursiveGroups, 16, Nothing),
-      ("interleaved-recursive-groups-0032", InterleavedRecursiveGroups, 32, Nothing),
-      ("interleaved-recursive-groups-0064", InterleavedRecursiveGroups, 64, Nothing),
-      ("interleaved-recursive-groups-0128", InterleavedRecursiveGroups, 128, Nothing),
-      ("recursive-preview-burst-0016", RecursivePreviewBursts, 16, Nothing),
-      ("recursive-preview-burst-0032", RecursivePreviewBursts, 32, Nothing),
-      ("recursive-preview-burst-0064", RecursivePreviewBursts, 64, Nothing),
-      ("recursive-preview-burst-0128", RecursivePreviewBursts, 128, Nothing),
-      ("recursive-rebinding-burst-0128", RecursiveRebindings, 128, Nothing),
-      ("recursive-rebinding-burst-0256", RecursiveRebindings, 256, Nothing),
-      ("recursive-rebinding-burst-0512", RecursiveRebindings, 512, Nothing),
-      ("recursive-rebinding-burst-1024", RecursiveRebindings, 1024, Nothing),
+      ("recursive-components-0016", RecursiveComponents, 16, Nothing),
+      ("recursive-components-0032", RecursiveComponents, 32, Nothing),
+      ("recursive-components-0064", RecursiveComponents, 64, Nothing),
+      ("recursive-components-0128", RecursiveComponents, 128, Nothing),
+      ("forward-binding-chain-0128", ForwardBindings, 128, Nothing),
+      ("forward-binding-chain-0256", ForwardBindings, 256, Nothing),
+      ("forward-binding-chain-0512", ForwardBindings, 512, Nothing),
+      ("forward-binding-chain-1024", ForwardBindings, 1024, Nothing),
       ("constrained-signatures-0032", ConstrainedSignatures, 32, Nothing),
       ("constrained-signatures-0064", ConstrainedSignatures, 64, Nothing),
       ("constrained-signatures-0128", ConstrainedSignatures, 128, Nothing),
@@ -333,6 +321,59 @@ testCompilerScaleCommandSelection =
         []
         (benchmarkCommandSelectedCases benchmarkCommand)
 
+testListImplementationSelection :: IO ()
+testListImplementationSelection = do
+  mapM_
+    ( \(arguments, expected) ->
+        case parseBenchmarkCommand arguments of
+          Left message -> failTest message
+          Right command ->
+            assertEqual
+              "benchmark list implementation"
+              expected
+              (benchmarkCommandImplementations command)
+    )
+    [ ([], defaultLibraryImplementations),
+      (["--list-implementation=jazz"], (defaultLibraryImplementations {listImplementation = JazzImplementation})),
+      (["--list-implementation", "jazz"], defaultLibraryImplementations {listImplementation = JazzImplementation}),
+      (["--stdlib-implementation=jazz"], defaultLibraryImplementations {stdlibImplementation = JazzImplementation}),
+      (["--stdlib-implementation", "jazz"], defaultLibraryImplementations {stdlibImplementation = JazzImplementation}),
+      (["--stdlib-implementation=jazz", "--list-implementation=jazz"], LibraryImplementations JazzImplementation JazzImplementation)
+    ]
+  assertCommandError
+    "invalid list implementation"
+    "unknown list implementation 'other' (expected haskell or jazz)"
+    ["--list-implementation=other"]
+  assertCommandError
+    "missing list implementation"
+    "--list-implementation requires haskell or jazz"
+    ["--list-implementation"]
+  assertCommandError
+    "invalid stdlib implementation"
+    "unknown stdlib implementation 'other' (expected haskell or jazz)"
+    ["--stdlib-implementation=other"]
+  assertCommandError
+    "missing stdlib implementation"
+    "--stdlib-implementation requires haskell or jazz"
+    ["--stdlib-implementation"]
+  corpusResult <- loadProgramCorpus
+  corpus <- either (failTest . Text.unlines . map renderProgramCorpusViolation) pure corpusResult
+  programCase <-
+    maybe
+      (failTest "missing text-processing case")
+      pure
+      (programCaseById "text-processing" corpus)
+  mapM_
+    ( \implementations ->
+        mapM_
+          (\group -> prepareBenchmark implementations group programCase >>= runPreparedBenchmark)
+          [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark]
+    )
+    [ defaultLibraryImplementations {listImplementation = JazzImplementation},
+      defaultLibraryImplementations {stdlibImplementation = JazzImplementation},
+      LibraryImplementations JazzImplementation JazzImplementation
+    ]
+
 testCompilerScaleCommandRejection :: IO ()
 testCompilerScaleCommandRejection = do
   assertCommandError
@@ -363,39 +404,39 @@ assertCommandError label expected arguments =
 testSequentialPolymorphismSemantics :: IO ()
 testSequentialPolymorphismSemantics = do
   programCase <- loadCompilerScaleCase "sequential-polymorphic-bindings-0064"
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "sequential polymorphism output" "(42, True)" actualOutput
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testWideModuleFanoutSemantics :: IO ()
 testWideModuleFanoutSemantics = do
   programCase <- loadCompilerScaleCase "wide-module-fanout-0008x0016"
   assertEqual "wide fanout virtual source count" 9 (compilerScaleCaseSourceCount programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "wide fanout output" "0" actualOutput
-  prepared <- prepareCompilerScaleBenchmark ModulePreparationBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
   lookupCase <- loadCompilerScaleCase "wide-module-fanout-0064x0001"
   assertEqual "lookup fanout virtual source count" 65 (compilerScaleCaseSourceCount lookupCase)
-  lookupOutput <- runCompilerScaleCase lookupCase
+  lookupOutput <- runCompilerScaleCase defaultLibraryImplementations lookupCase
   assertEqual "lookup fanout output" "0" lookupOutput
-  lookupPrepared <- prepareCompilerScaleBenchmark ModulePreparationBenchmark lookupCase
+  lookupPrepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark lookupCase
   runPreparedBenchmark lookupPrepared
   sharedCase <- loadCompilerScaleCase "shared-interface-fanout-0016x0016"
   assertEqual "shared-interface fanout virtual source count" 18 (compilerScaleCaseSourceCount sharedCase)
-  sharedOutput <- runCompilerScaleCase sharedCase
+  sharedOutput <- runCompilerScaleCase defaultLibraryImplementations sharedCase
   assertEqual "shared-interface fanout output" "0" sharedOutput
-  sharedPrepared <- prepareCompilerScaleBenchmark ModulePreparationBenchmark sharedCase
+  sharedPrepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark sharedCase
   runPreparedBenchmark sharedPrepared
 
 testResolverFactRichSemantics :: IO ()
 testResolverFactRichSemantics = do
   programCase <- loadCompilerScaleCase "resolver-fact-rich-0016"
   assertEqual "resolver fact-rich virtual source count" 3 (compilerScaleCaseSourceCount programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "resolver fact-rich output" "Token" actualOutput
-  prepared <- prepareCompilerScaleBenchmark ModulePreparationBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testWideConstructorApplicationSemantics :: IO ()
@@ -403,21 +444,21 @@ testWideConstructorApplicationSemantics = do
   programCase <- loadCompilerScaleCase "wide-constructor-application-0032"
   assertEqual
     "wide constructor benchmark groups"
-    [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark]
+    [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark]
     (compilerScaleCaseBenchmarks programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "wide constructor output" "(<function>, (0, 16, 31))" actualOutput
-  runtimePrepared <- prepareCompilerScaleBenchmark RuntimeBenchmark programCase
+  runtimePrepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations RuntimeBenchmark programCase
   runPreparedBenchmark runtimePrepared
 
 testCapabilityCandidateWidthRegistry :: IO ()
 testCapabilityCandidateWidthRegistry =
   assertEqual
     "capability candidate width registry"
-    [ ("capability-candidate-width-0016", 16, 1, [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "15"),
-      ("capability-candidate-width-0032", 32, 1, [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "31"),
-      ("capability-candidate-width-0064", 64, 1, [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "63"),
-      ("capability-candidate-width-0128", 128, 1, [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "127")
+    [ ("capability-candidate-width-0016", 16, 1, [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "15"),
+      ("capability-candidate-width-0032", 32, 1, [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "31"),
+      ("capability-candidate-width-0064", 64, 1, [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "63"),
+      ("capability-candidate-width-0128", 128, 1, [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark], "127")
     ]
     [ ( compilerScaleCaseIdentifier programCase,
         compilerScaleCaseSize programCase,
@@ -432,14 +473,14 @@ testCapabilityCandidateWidthRegistry =
 testCapabilityCandidateWidthSemantics :: IO ()
 testCapabilityCandidateWidthSemantics = do
   programCase <- loadCompilerScaleCase "capability-candidate-width-0016"
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "capability candidate width final-target output" "15" actualOutput
   mapM_
     ( \benchmarkGroup -> do
-        prepared <- prepareCompilerScaleBenchmark benchmarkGroup programCase
+        prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations benchmarkGroup programCase
         runPreparedBenchmark prepared
     )
-    [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark]
+    [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark]
 
 testHostFreeOpaqueEnvironmentSemantics :: IO ()
 testHostFreeOpaqueEnvironmentSemantics = do
@@ -448,43 +489,25 @@ testHostFreeOpaqueEnvironmentSemantics = do
     "host-free opaque environment benchmark groups"
     [RuntimeBenchmark, WholeProgramBenchmark]
     (compilerScaleCaseBenchmarks programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "host-free opaque environment output" "1" actualOutput
-  runtimePrepared <- prepareCompilerScaleBenchmark RuntimeBenchmark programCase
+  runtimePrepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations RuntimeBenchmark programCase
   runPreparedBenchmark runtimePrepared
 
-testAnalyzerDiagnosticChainSemantics :: IO ()
-testAnalyzerDiagnosticChainSemantics = do
-  programCase <- loadCompilerScaleCase "analyzer-diagnostic-chain-0064"
-  assertEqual
-    "analyzer diagnostic benchmark boundary"
-    [DiagnosticAnalysisBenchmark]
-    (compilerScaleCaseBenchmarks programCase)
-  prepared <- prepareCompilerScaleBenchmark DiagnosticAnalysisBenchmark programCase
+testRecursiveComponentSemantics :: IO ()
+testRecursiveComponentSemantics = do
+  programCase <- loadCompilerScaleCase "recursive-components-0016"
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
+  assertEqual "inferred recursive component output" "(1, True)" actualOutput
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
-testInterleavedRecursiveGroupSemantics :: IO ()
-testInterleavedRecursiveGroupSemantics = do
-  programCase <- loadCompilerScaleCase "interleaved-recursive-groups-0016"
-  actualOutput <- runCompilerScaleCase programCase
-  assertEqual "interleaved recursive group output" "(1, True)" actualOutput
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
-  runPreparedBenchmark prepared
-
-testRecursivePreviewBurstSemantics :: IO ()
-testRecursivePreviewBurstSemantics = do
-  programCase <- loadCompilerScaleCase "recursive-preview-burst-0016"
-  actualOutput <- runCompilerScaleCase programCase
-  assertEqual "recursive preview burst output" "(1, True)" actualOutput
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
-  runPreparedBenchmark prepared
-
-testRecursiveRebindingBurstSemantics :: IO ()
-testRecursiveRebindingBurstSemantics = do
-  programCase <- loadCompilerScaleCase "recursive-rebinding-burst-0128"
-  actualOutput <- runCompilerScaleCase programCase
-  assertEqual "same-name rebinding burst output" "127" actualOutput
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
+testForwardBindingChainSemantics :: IO ()
+testForwardBindingChainSemantics = do
+  programCase <- loadCompilerScaleCase "forward-binding-chain-0128"
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
+  assertEqual "forward dependency chain output" "127" actualOutput
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testConstrainedSignatureSemantics :: IO ()
@@ -492,24 +515,24 @@ testConstrainedSignatureSemantics = do
   programCase <- loadCompilerScaleCase "constrained-signatures-0032"
   assertEqual
     "constrained signature benchmark boundaries"
-    [ParseLowerBenchmark, AnalysisBenchmark]
+    [SourcePreparationBenchmark, CompilationBenchmark]
     (compilerScaleCaseBenchmarks programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "constrained signature output" "(1, True)" actualOutput
-  preparedParseLower <- prepareCompilerScaleBenchmark ParseLowerBenchmark programCase
-  runPreparedBenchmark preparedParseLower
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
+  preparedParsing <- prepareCompilerScaleBenchmark defaultLibraryImplementations SourcePreparationBenchmark programCase
+  runPreparedBenchmark preparedParsing
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testDeferredConstraintBurstSemantics :: IO ()
 testDeferredConstraintBurstSemantics = do
   programCase <- loadCompilerScaleCase "deferred-constraint-burst-0128"
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual
     "deferred constraint burst output"
     ("[" <> Text.intercalate ", " (replicate 128 "1") <> "]")
     actualOutput
-  prepared <- prepareCompilerScaleBenchmark AnalysisBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testDeepNestedLambdaSemantics :: IO ()
@@ -517,33 +540,33 @@ testDeepNestedLambdaSemantics = do
   programCase <- loadCompilerScaleCase "deep-nested-lambdas-0016"
   assertEqual
     "deep nested lambda benchmark boundaries"
-    [AnalysisBenchmark, ModulePreparationBenchmark, WholeProgramBenchmark]
+    [CompilationBenchmark, WholeProgramBenchmark]
     (compilerScaleCaseBenchmarks programCase)
-  actualOutput <- runCompilerScaleCase programCase
+  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
   assertEqual "deep nested lambda output" "(1, 16)" actualOutput
-  prepared <- prepareCompilerScaleBenchmark ModulePreparationBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
-  preparedWholeProgram <- prepareCompilerScaleBenchmark WholeProgramBenchmark programCase
+  preparedWholeProgram <- prepareCompilerScaleBenchmark defaultLibraryImplementations WholeProgramBenchmark programCase
   runPreparedBenchmark preparedWholeProgram
 
-testLargeOperatorTableParseLower :: IO ()
-testLargeOperatorTableParseLower = do
+testLargeOperatorTableParsing :: IO ()
+testLargeOperatorTableParsing = do
   programCase <- loadCompilerScaleCase "large-operator-tables-0016"
-  prepared <- prepareCompilerScaleBenchmark ParseLowerBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations SourcePreparationBenchmark programCase
   runPreparedBenchmark prepared
 
-testNestedBlocksParseLower :: IO ()
-testNestedBlocksParseLower = do
+testNestedBlocksParsing :: IO ()
+testNestedBlocksParsing = do
   programCase <- loadCompilerScaleCase "nested-blocks-0016"
-  prepared <- prepareCompilerScaleBenchmark ParseLowerBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations SourcePreparationBenchmark programCase
   runPreparedBenchmark prepared
 
-testAmbiguousCaseArmPipesParseLower :: IO ()
-testAmbiguousCaseArmPipesParseLower = do
+testAmbiguousCaseArmPipesParsing :: IO ()
+testAmbiguousCaseArmPipesParsing = do
   programCase <- loadCompilerScaleCase "ambiguous-case-arm-pipes-0064"
   assertEqual
     "ambiguous case-arm pipe benchmark boundary"
-    [ParseLowerBenchmark]
+    [SourcePreparationBenchmark]
     (compilerScaleCaseBenchmarks programCase)
   assertEqual
     "ambiguous case-arm pipe source count"
@@ -554,27 +577,18 @@ testAmbiguousCaseArmPipesParseLower = do
       Nothing -> failTest "ambiguous case-arm pipe scale case is missing its entry source"
       Just value -> pure value
   surfaceProgram <-
-    case parseSurfaceProgram source of
+    case parseSourceUnit source of
       Left diagnostic -> failTest ("ambiguous case-arm pipe source did not parse: " <> Text.pack (show diagnostic))
       Right value -> pure value
-  case surfaceProgram of
-    SurfaceExpr
-      _
-      ( SEBlock
-          [ SSLet
-              bindingName
-              bindingSpan
-              ( SurfaceExpr
-                  _
-                  ( SECase
-                      (SurfaceExpr _ (SELit (LInt scrutinee)))
-                      [SurfaceCaseArm (SurfacePattern _ SPWildcard) Nothing body]
-                    )
-                )
-            ]
-        ) -> do
+  case parsedSourceBody surfaceProgram of
+    [ SLet
+        bindingNode
+        bindingName
+        _
+        (ECase _ _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
+      ] -> do
         assertEqual "ambiguous case-arm pipe binding" "ambiguousPipe" (identifierText bindingName)
-        assertEqual "ambiguous case-arm pipe binding span" (SourceRange 1 1 1 14) bindingSpan
+        assertEqual "ambiguous case-arm pipe binding span" (rangeSpan 1 1 1 14) bindingNode
         assertEqual "ambiguous case-arm pipe scrutinee" 0 scrutinee
         case leftAssociatedPipeOperands body of
           Nothing -> failTest ("ambiguous case-arm pipe body was not exactly left-associated: " <> Text.pack (show body))
@@ -584,18 +598,21 @@ testAmbiguousCaseArmPipesParseLower = do
         ( "ambiguous case-arm pipe source did not preserve exactly one wildcard arm: "
             <> Text.pack (show other)
         )
-  prepared <- prepareCompilerScaleBenchmark ParseLowerBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations SourcePreparationBenchmark programCase
   runPreparedBenchmark prepared
 
-leftAssociatedPipeOperands :: SurfaceExpr -> Maybe [Integer]
+leftAssociatedPipeOperands :: Expr 'Parsed -> Maybe [Integer]
 leftAssociatedPipeOperands = go []
   where
-    go trailingOperands expression =
-      case surfaceExprForm expression of
-        SEBinary "|" left (SurfaceExpr _ (SELit (LInt rightOperand))) ->
-          go (rightOperand : trailingOperands) left
-        SELit (LInt firstOperand) -> Just (firstOperand : trailingOperands)
-        _ -> Nothing
+    go :: [Integer] -> Expr 'Parsed -> Maybe [Integer]
+    go trailingOperands expression = case expression of
+      EChain _ (ELit _ (LInt first)) rest
+        | all ((== "|") . identifierText . fst) rest ->
+            (first :) . (<> trailingOperands) <$> traverse (literal . snd) (toList rest)
+      ELit _ (LInt first) -> Just (first : trailingOperands)
+      _ -> Nothing
+    literal (ELit _ (LInt value)) = Just value
+    literal _ = Nothing
 
 testLongTokenStreamExactSize :: IO ()
 testLongTokenStreamExactSize = assertExactTokenCount "long-token-stream-01024"
@@ -614,12 +631,12 @@ assertExactTokenCount identifier = do
   tokens <-
     case tokenize source of
       Left diagnostic -> failTest (identifier <> " did not tokenize: " <> Text.pack (show diagnostic))
-      Right values -> pure values
+      Right values -> pure (lexedTokens values)
   assertEqual
     (identifier <> " token count")
     (compilerScaleCaseSize programCase)
     (length tokens)
-  prepared <- prepareCompilerScaleBenchmark ParseLowerBenchmark programCase
+  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations SourcePreparationBenchmark programCase
   runPreparedBenchmark prepared
 
 testCaseSelection :: IO ()
@@ -635,23 +652,25 @@ testCaseSelection = do
       | "missing-case" `Text.isInfixOf` message -> pure ()
     other -> failTest ("expected unknown case rejection, got " <> Text.pack (show other))
 
-testParseLowerSetupBoundary :: IO ()
-testParseLowerSetupBoundary = do
+testParsingSetupBoundary :: IO ()
+testParsingSetupBoundary = do
   programCase <- loadCase "identifier-classifier"
   prepared <-
     prepareBenchmark
-      ParseLowerBenchmark
+      defaultLibraryImplementations
+      SourcePreparationBenchmark
       programCase {programCaseModuleRoot = "/path/that/cannot-resolve-modules"}
   runPreparedBenchmark prepared
 
-testParseLowerSourceReadFailure :: IO ()
-testParseLowerSourceReadFailure = do
+testParsingSourceReadFailure :: IO ()
+testParsingSourceReadFailure = do
   programCase <- loadCase "identifier-classifier"
   result <-
     try
       ( void
           ( prepareBenchmark
-              ParseLowerBenchmark
+              defaultLibraryImplementations
+              SourcePreparationBenchmark
               programCase {programCaseEntrySource = programCaseEntrySource programCase <> ".missing"}
           )
       ) ::
@@ -663,12 +682,12 @@ testParseLowerSourceReadFailure = do
           pure ()
     Left exception ->
       failTest ("expected a structured entry-source read failure, got " <> Text.pack (show exception))
-    Right () -> failTest "expected parse-lower setup to reject an unreadable entry source"
+    Right () -> failTest "expected parsing setup to reject an unreadable entry source"
 
-testModuleAwareAnalysis :: IO ()
-testModuleAwareAnalysis = do
+testModuleAwareCompilation :: IO ()
+testModuleAwareCompilation = do
   programCase <- loadCase "mini-frontend"
-  prepared <- prepareBenchmark AnalysisBenchmark programCase
+  prepared <- prepareBenchmark defaultLibraryImplementations CompilationBenchmark programCase
   runPreparedBenchmark prepared
 
 testPreparedModuleBenchmarkReruns :: IO ()
@@ -678,8 +697,13 @@ testPreparedModuleBenchmarkReruns =
     let sourcePath = root </> "Main.jz"
     prepared <-
       prepareBenchmark
-        ModulePreparationBenchmark
-        programCase {programCaseModuleRoot = root, programCaseEntryModulePath = ["Main"], programCaseEntrySource = sourcePath}
+        defaultLibraryImplementations
+        CompilationBenchmark
+        programCase
+          { programCaseModuleRoot = root,
+            programCaseEntryModulePath = testModulePath "Main",
+            programCaseEntrySource = sourcePath
+          }
     TextIO.writeFile sourcePath "module Main { 1. }"
     runPreparedBenchmark prepared
     removeFile sourcePath
@@ -703,6 +727,7 @@ testRuntimeResultValidation = do
   programCase <- loadCase "identifier-classifier"
   prepared <-
     prepareBenchmark
+      defaultLibraryImplementations
       RuntimeBenchmark
       programCase {programCaseExpectedStdout = "not the program output\n"}
   result <- try (runPreparedBenchmark prepared) :: IO (Either IOException ())

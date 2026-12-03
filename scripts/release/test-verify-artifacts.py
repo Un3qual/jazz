@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,60 @@ VERSION = "0.1.0-alpha.1"
 SYSTEM = "aarch64-darwin"
 NIX_DEPENDENCY = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-runtime-dependency"
 NIX_ROOT = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-jazz-0.1.0.0"
+
+
+def evidence_files() -> dict[str, bytes]:
+    label = f"release-{VERSION}"
+    run_id = "20260801T120000000000Z"
+    files = {
+        "corpus/pass-one.txt": b"PASS: corpus fixture\nAll ProgramCorpus tests passed.\n",
+        "corpus/pass-two.txt": b"PASS: corpus fixture\nAll ProgramCorpus tests passed.\n",
+        "determinism/stats-one.stdout": b"720\n",
+        "determinism/stats-one.stderr": b'{"runtime":"stats"}\n',
+        "determinism/stats-two.stdout": b"720\n",
+        "determinism/stats-two.stderr": b'{"runtime":"stats"}\n',
+        "determinism/profile-one.stdout": b"720\n",
+        "determinism/profile-one.stderr": b"",
+        "determinism/profile-one.speedscope.json": b'{"$schema":"speedscope"}\n',
+        "determinism/profile-two.stdout": b"720\n",
+        "determinism/profile-two.stderr": b"",
+        "determinism/profile-two.speedscope.json": b'{"$schema":"speedscope"}\n',
+        f"benchmarks/{label}/{run_id}/results.csv": b"case,mean_seconds\nfactorial,0.012\n",
+        f"benchmarks/{label}/{run_id}/environment.json": (
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "run_id": run_id,
+                    "environment_label": label,
+                    "time_mode": "cpu",
+                    "run_timestamp": "2026-08-01T12:00:00Z",
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+            + b"\n"
+        ),
+    }
+    manifest = {
+        "schema_version": 1,
+        "artifacts": [
+            {"path": path, "sha256": hashlib.sha256(contents).hexdigest()}
+            for path, contents in sorted(files.items())
+        ],
+    }
+    files["manifest.json"] = json.dumps(manifest, sort_keys=True).encode("utf-8") + b"\n"
+    return files
+
+
+def refresh_evidence_manifest(files: dict[str, bytes]) -> None:
+    manifest = {
+        "schema_version": 1,
+        "artifacts": [
+            {"path": path, "sha256": hashlib.sha256(contents).hexdigest()}
+            for path, contents in sorted(files.items())
+            if path != "manifest.json"
+        ],
+    }
+    files["manifest.json"] = json.dumps(manifest, sort_keys=True).encode("utf-8") + b"\n"
 
 
 class ArtifactVerifierTests(unittest.TestCase):
@@ -111,58 +166,6 @@ class ArtifactVerifierTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(contents))
         return destination
 
-    def evidence_files(self) -> dict[str, bytes]:
-        label = f"release-{VERSION}"
-        run_id = "20260801T120000000000Z"
-        files = {
-            "corpus/pass-one.txt": b"PASS: corpus fixture\nAll ProgramCorpus tests passed.\n",
-            "corpus/pass-two.txt": b"PASS: corpus fixture\nAll ProgramCorpus tests passed.\n",
-            "determinism/stats-one.stdout": b"720\n",
-            "determinism/stats-one.stderr": b'{"runtime":"stats"}\n',
-            "determinism/stats-two.stdout": b"720\n",
-            "determinism/stats-two.stderr": b'{"runtime":"stats"}\n',
-            "determinism/profile-one.stdout": b"720\n",
-            "determinism/profile-one.stderr": b"",
-            "determinism/profile-one.speedscope.json": b'{"$schema":"speedscope"}\n',
-            "determinism/profile-two.stdout": b"720\n",
-            "determinism/profile-two.stderr": b"",
-            "determinism/profile-two.speedscope.json": b'{"$schema":"speedscope"}\n',
-            f"benchmarks/{label}/{run_id}/results.csv": b"case,mean_seconds\nfactorial,0.012\n",
-            f"benchmarks/{label}/{run_id}/environment.json": (
-                json.dumps(
-                    {
-                        "schema_version": 2,
-                        "run_id": run_id,
-                        "environment_label": label,
-                        "time_mode": "cpu",
-                        "run_timestamp": "2026-08-01T12:00:00Z",
-                    },
-                    sort_keys=True,
-                ).encode("utf-8")
-                + b"\n"
-            ),
-        }
-        manifest = {
-            "schema_version": 1,
-            "artifacts": [
-                {"path": path, "sha256": hashlib.sha256(contents).hexdigest()}
-                for path, contents in sorted(files.items())
-            ],
-        }
-        files["manifest.json"] = json.dumps(manifest, sort_keys=True).encode("utf-8") + b"\n"
-        return files
-
-    def refresh_evidence_manifest(self, files: dict[str, bytes]) -> None:
-        manifest = {
-            "schema_version": 1,
-            "artifacts": [
-                {"path": path, "sha256": hashlib.sha256(contents).hexdigest()}
-                for path, contents in sorted(files.items())
-                if path != "manifest.json"
-            ],
-        }
-        files["manifest.json"] = json.dumps(manifest, sort_keys=True).encode("utf-8") + b"\n"
-
     def source_files(self) -> dict[str, bytes]:
         return {
             "jazz-0.1.0.0/jazz.cabal": b"name: jazz\nversion: 0.1.0.0\n",
@@ -203,7 +206,7 @@ class ArtifactVerifierTests(unittest.TestCase):
         )
         self.archive(
             f"jazz-{VERSION}-benchmark-evidence.tar.gz",
-            self.evidence_files(),
+            evidence_files(),
         )
         self.write_checksums()
 
@@ -462,7 +465,7 @@ fi
         self.assert_rejected("Nix closure system does not match")
 
     def test_rejects_duplicate_evidence_manifest_entries(self) -> None:
-        files = self.evidence_files()
+        files = evidence_files()
         manifest = json.loads(files["manifest.json"])
         manifest["artifacts"].append(dict(manifest["artifacts"][0]))
         files["manifest.json"] = json.dumps(manifest).encode("utf-8")
@@ -471,7 +474,7 @@ fi
         self.assert_rejected("duplicate artifact manifest path")
 
     def test_rejects_incorrect_evidence_manifest_hashes(self) -> None:
-        files = self.evidence_files()
+        files = evidence_files()
         manifest = json.loads(files["manifest.json"])
         manifest["artifacts"][0]["sha256"] = "0" * 64
         files["manifest.json"] = json.dumps(manifest).encode("utf-8")
@@ -480,7 +483,7 @@ fi
         self.assert_rejected("artifact manifest SHA-256 mismatch")
 
     def test_rejects_invalid_benchmark_metadata(self) -> None:
-        files = self.evidence_files()
+        files = evidence_files()
         metadata_name = next(path for path in files if path.endswith("environment.json"))
         metadata = json.loads(files[metadata_name])
         metadata["environment_label"] = "wrong-label"
@@ -512,9 +515,9 @@ fi
         )
         for path, replacement, expected in pairs:
             with self.subTest(path=path):
-                files = self.evidence_files()
+                files = evidence_files()
                 files[path] = replacement
-                self.refresh_evidence_manifest(files)
+                refresh_evidence_manifest(files)
                 self.archive(f"jazz-{VERSION}-benchmark-evidence.tar.gz", files)
                 self.write_checksums()
                 self.assert_rejected(expected)
@@ -527,11 +530,11 @@ fi
             "determinism/profile-one.speedscope.json",
         ):
             with self.subTest(path=path):
-                files = self.evidence_files()
+                files = evidence_files()
                 files[path] = b""
                 paired_path = path.replace("one", "two")
                 files[paired_path] = b""
-                self.refresh_evidence_manifest(files)
+                refresh_evidence_manifest(files)
                 self.archive(f"jazz-{VERSION}-benchmark-evidence.tar.gz", files)
                 self.write_checksums()
                 self.assert_rejected("determinism evidence must be nonempty")
@@ -643,7 +646,7 @@ fi
             f"#!/usr/bin/env bash\nprintf '%s\\n' '{NIX_ROOT}'\n", encoding="utf-8"
         )
         os.chmod(repository / "fixtures/bin/readlink", 0o755)
-        for relative_path, contents in self.evidence_files().items():
+        for relative_path, contents in evidence_files().items():
             destination = repository / "fixtures/evidence" / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(contents)
@@ -725,6 +728,55 @@ cp -R fixtures/docs/. website/build/
             check=True,
         )
         self.assertEqual(status.stdout, "")
+
+
+class EvidenceVerifierTests(unittest.TestCase):
+    def test_directory_and_archive_share_validation(self) -> None:
+        verifier = runpy.run_path(str(VERIFY))
+        for mutation in ("valid", "digest", "missing", "determinism", "label"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                evidence = root / "evidence"
+                files = evidence_files()
+                if mutation == "digest":
+                    files["corpus/pass-one.txt"] += b"changed"
+                elif mutation == "missing":
+                    del files["manifest.json"]
+                elif mutation == "determinism":
+                    files["determinism/stats-two.stdout"] = b"different output"
+                    refresh_evidence_manifest(files)
+                label = "other-label" if mutation == "label" else f"release-{VERSION}"
+                for name, contents in files.items():
+                    destination = evidence / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(contents)
+                result = subprocess.run(
+                    [sys.executable, str(VERIFY), "--evidence-directory", str(evidence), label],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    0 if mutation == "valid" else 1,
+                    result.stdout + result.stderr,
+                )
+                archive_path = root / "evidence.tar.gz"
+                with tarfile.open(archive_path, "w:gz") as archive:
+                    for name, contents in files.items():
+                        member = tarfile.TarInfo(name)
+                        member.size = len(contents)
+                        archive.addfile(member, io.BytesIO(contents))
+                archive = verifier["CheckedArchive"](archive_path)
+                try:
+                    version = "0.2.0-alpha.1" if mutation == "label" else VERSION
+                    if mutation == "valid":
+                        verifier["verify_evidence"](archive, version)
+                    else:
+                        with self.assertRaises(verifier["VerificationError"]):
+                            verifier["verify_evidence"](archive, version)
+                finally:
+                    archive.close()
 
 
 if __name__ == "__main__":

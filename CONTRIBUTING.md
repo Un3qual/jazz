@@ -21,6 +21,21 @@ cabal test all --test-show-details=direct
 build. See the [getting-started guide](docs/getting-started/overview.md) for the
 current source-build prerequisites and first program.
 
+For VS Code, the development shell includes Haskell Language Server built with
+the project's GHC. The workspace settings select the language server from
+`PATH`. Fully quit VS Code first, then launch it from the repository root:
+
+```bash
+nix --extra-experimental-features 'nix-command flakes' develop --command code .
+```
+
+Existing VS Code processes retain their original environment, so opening another
+window from a Nix shell may still use the previous toolchain. The first launch
+may need to build HLS and its dependencies.
+
+The pinned HLS 2.13 release disables its HLint and Haskell formatter plugins on
+GHC 9.14. The standalone `hlint` and `ormolu` commands are available in the shell.
+
 ## Choose the right change process
 
 Observable language semantics are RFC-first. Changes to accepted syntax,
@@ -139,6 +154,7 @@ tests and tooling, so adding a new unused export still fails the gate.
 For public documentation or website work, run:
 
 ```bash
+pnpm --dir website install --frozen-lockfile
 prettier --check README.md CONTRIBUTING.md SECURITY.md CHANGELOG.md RELEASING.md docs .github
 bash scripts/check-docs.sh
 bash scripts/check-website.sh

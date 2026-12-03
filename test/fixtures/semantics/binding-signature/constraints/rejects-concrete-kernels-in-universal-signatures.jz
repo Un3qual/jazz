@@ -1,0 +1,2 @@
+bad : a -> a.
+bad = \(x) -> __kernel_addInt64 x x.

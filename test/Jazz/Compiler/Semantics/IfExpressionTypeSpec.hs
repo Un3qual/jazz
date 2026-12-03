@@ -3,34 +3,20 @@
 
 module Main (main) where
 
-import Jazz.Compiler.AST
-  ( CorePhase (Lowered),
-    Expr,
-    Literal (..),
-  )
-import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
-  )
 import Jazz.Compiler.Driver
   ( compileErrors,
-    compileExpr,
     compileSource,
+    defaultCompilerOptions,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
-import Jazz.TestCore
-  ( loweredBlock,
-    loweredExpression,
-    loweredIf,
-    loweredLiteral,
-  )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.SourceSpan (pointSpan, qualifySourceSpan)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
     assertSingleDiagnosticCode,
     assertSingleDiagnosticContains,
     assertSingleDiagnosticPrimaryStart,
+    noPreludeOptions,
     runTestSuite,
   )
 
@@ -51,7 +37,7 @@ tests =
 
 testRejectsNonBoolCondition :: IO ()
 testRejectsNonBoolCondition = do
-  result <- compileExpr defaultWarningSettings nonBoolConditionProgram
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "if 1 then 2 else 3."
   assertSingleDiagnosticCode
     "condition type error code"
     "E2001"
@@ -62,17 +48,17 @@ testRejectsNonBoolCondition = do
     (compileErrors result)
   assertSingleDiagnosticPrimaryStart
     "condition type error primary span"
-    (SourceSpan 1 1)
+    ((qualifySourceSpan "<standalone>" (pointSpan 1 4)))
     (compileErrors result)
 
 testAcceptsEqualityCondition :: IO ()
 testAcceptsEqualityCondition = do
-  result <- compileSource defaultWarningSettings "if 1 == 1 then 2 else 3."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "if 1 == 1 then 2 else 3."
   assertEqual "compile errors" [] (compileErrors result)
 
 testRejectsInvalidEqualityCondition :: IO ()
 testRejectsInvalidEqualityCondition = do
-  result <- compileSource defaultWarningSettings "if 1 == True then 2 else 3."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "if 1 == True then 2 else 3."
   assertSingleDiagnosticContains
     "strict equality condition type error"
     "E2006"
@@ -80,7 +66,7 @@ testRejectsInvalidEqualityCondition = do
 
 testRejectsMismatchedBranchTypes :: IO ()
 testRejectsMismatchedBranchTypes = do
-  result <- compileExpr defaultWarningSettings mismatchedBranchProgram
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "if True then 1 else False."
   assertSingleDiagnosticContains
     "branch type mismatch"
     "if branches must have matching types"
@@ -88,32 +74,12 @@ testRejectsMismatchedBranchTypes = do
 
 testAcceptsWellTypedIf :: IO ()
 testAcceptsWellTypedIf = do
-  result <- compileExpr defaultWarningSettings validIfProgram
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "if True then 1 else 2."
   assertEqual "compile errors" [] (compileErrors result)
-
-mkProgram :: Expr 'Lowered -> Expr 'Lowered
-mkProgram expr =
-  loweredBlock
-    [ loweredExpression
-        (SourceSpan 1 1)
-        expr
-    ]
-
-nonBoolConditionProgram :: Expr 'Lowered
-nonBoolConditionProgram =
-  mkProgram (loweredIf (loweredLiteral (LInt 1)) (loweredLiteral (LInt 2)) (loweredLiteral (LInt 3)))
-
-mismatchedBranchProgram :: Expr 'Lowered
-mismatchedBranchProgram =
-  mkProgram (loweredIf (loweredLiteral (LBool True)) (loweredLiteral (LInt 1)) (loweredLiteral (LBool False)))
-
-validIfProgram :: Expr 'Lowered
-validIfProgram =
-  mkProgram (loweredIf (loweredLiteral (LBool True)) (loweredLiteral (LInt 1)) (loweredLiteral (LInt 2)))
 
 testRejectsBinaryTypeMismatch :: IO ()
 testRejectsBinaryTypeMismatch = do
-  result <- compileSource defaultWarningSettings "1 + True."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "1 + True."
   assertSingleDiagnosticContains
     "binary type error"
     "cannot apply function"
@@ -121,15 +87,15 @@ testRejectsBinaryTypeMismatch = do
 
 testSourcePipelineAcceptsWellTypedIf :: IO ()
 testSourcePipelineAcceptsWellTypedIf = do
-  result <- compileSource defaultWarningSettings "x = if True then 1 else 2."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = if True then 1 else 2."
   assertEqual "compile errors" [] (compileErrors result)
 
 testSourcePipelineRejectsNonBoolCondition :: IO ()
 testSourcePipelineRejectsNonBoolCondition = do
-  result <- compileSource defaultWarningSettings "x = if 1 then 2 else 3."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = if 1 then 2 else 3."
   assertSingleDiagnosticPrimaryStart
     "source condition type error primary span"
-    (SourceSpan 1 1)
+    ((qualifySourceSpan "<standalone>" (pointSpan 1 8)))
     (compileErrors result)
   assertSingleDiagnosticContains
     "source condition type error"

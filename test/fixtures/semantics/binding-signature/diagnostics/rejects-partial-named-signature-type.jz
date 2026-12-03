@@ -1,0 +1,3 @@
+data Box a = Box a.
+candidate : Box.
+candidate = Box 1.

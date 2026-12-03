@@ -1,0 +1,12 @@
+data Box a = Box a.
+class RuntimePick(a) {
+pick : a -> Bool.
+}.
+impl RuntimePick(Box(Int)) {
+pick = \(box) -> True.
+}.
+impl RuntimePick(Box(UInt8)) {
+pick = \(box) -> False.
+}.
+box = if True then (Box 1) else (Box (toUInt8 2)).
+RuntimePick::pick box.

@@ -14,10 +14,10 @@ This checked program defines a generic result type and matches both branches:
 
 ```jazz
 data Result e a = Err e | Ok a.
-unwrapOr :: Int -> Result(Int, Int) -> Int.
-unwrapOr = \(fallback, result) -> case result {
-  | Err _ -> fallback
-  | Ok item -> item
+unwrapOr : Int -> Result(Int, Int) -> Int.
+unwrapOr = \(fallback, result) -> case result of {
+  | Err _ -> fallback.
+  | Ok item -> item.
 }.
 unwrapOr 0 (Ok 41).
 ```

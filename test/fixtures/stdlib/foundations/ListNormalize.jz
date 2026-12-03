@@ -3,7 +3,7 @@ module Stdlib::Foundations::ListNormalize {
   import Maybe as Maybe.
   import Maybe (Nothing, Just).
   values = [1, 1, 2, 2, 1].
-  emptyInts :: [Int].
+  emptyInts : [Int].
   emptyInts = [].
   (List::distinct values,
    List::group values,

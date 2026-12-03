@@ -7,47 +7,45 @@ module Jazz.ProgramCorpus.Runner
     prepareProgramCase,
     programCaseBudgetViolations,
     programCaseResolutionConfig,
-    readProgramCaseSource,
     runProgramCase,
     runProgramCaseObserved,
-    readProgramCaseSourceWith,
   )
 where
 
-import Control.Exception (IOException, displayException, try)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.IO as TextIO
 import Data.Word (Word64)
-import Jazz.Compiler.AST (CorePhase (..))
-import Jazz.Compiler.BundledPrelude (bundledPreludeSource)
-import Jazz.Compiler.DiagnosticCatalog (ErrorCode (E5004))
+import Jazz.Compiler.BundledPrelude (LibraryImplementations, bundledPreludeSourceFor, defaultLibraryImplementations, selectBundledLibrarySource)
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     DiagnosticOrigin (ToolingOrigin),
     mkErrorDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Catalog (ErrorCode (E5004))
+import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver
-  ( ResolvedPrelude (PreludeBundled),
+  ( CompilerOptions (..),
+    PreludeSource (PreludeBundled),
     RunResult,
-    buildAnalyzedProgram,
+    buildModuleProgram,
+    defaultCompilerOptions,
     runCompileErrors,
     runModuleGraph,
-    runModuleGraphObserved,
     runOutput,
     runRuntimeErrors,
     runRuntimeObservation,
     runWarnings,
   )
-import Jazz.Compiler.ModuleGraph (CoreProgram)
-import Jazz.Compiler.ModuleResolver (ModuleResolutionConfig (..))
+import Jazz.Compiler.Modules.Compiler (BuildResult)
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig (..))
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationReport (..),
     RuntimeObservationRequest,
     RuntimeStatistics (..),
   )
-import Jazz.Compiler.WarningConfig (defaultWarningSettings)
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile)
 import Jazz.ProgramCorpus.Types
   ( ProgramBudgetMetric (..),
     ProgramBudgetViolation (..),
@@ -66,26 +64,20 @@ data ProgramCaseResult = ProgramCaseResult
   }
   deriving (Eq, Show)
 
-runProgramCase :: ProgramCase -> IO ProgramCaseResult
-runProgramCase programCase = do
+runProgramCase :: LibraryImplementations -> RuntimeObservationRequest -> ProgramCase -> IO ProgramCaseResult
+runProgramCase implementation observationRequest programCase = do
   runResult <-
     runModuleGraph
-      defaultWarningSettings
+      (defaultCompilerOptions {compilerPrelude = PreludeBundled (bundledPreludeSourceFor implementation), compilerObservation = observationRequest})
+      disabledRuntimeHost
       (programCaseResolutionConfig programCase)
       (programCaseEntryModulePath programCase)
-      readProgramCaseSource
+      (fmap (selectBundledLibrarySource implementation) . readSourceFile)
   pure (caseResult runResult)
 
 runProgramCaseObserved :: RuntimeObservationRequest -> ProgramCase -> IO ProgramCaseResult
-runProgramCaseObserved observationRequest programCase = do
-  runResult <-
-    runModuleGraphObserved
-      observationRequest
-      defaultWarningSettings
-      (programCaseResolutionConfig programCase)
-      (programCaseEntryModulePath programCase)
-      readProgramCaseSource
-  pure (caseResult runResult)
+runProgramCaseObserved observationRequest =
+  runProgramCase defaultLibraryImplementations observationRequest
 
 programCaseBudgetViolations :: ProgramCase -> RuntimeObservationReport -> [ProgramBudgetViolation]
 programCaseBudgetViolations programCase report =
@@ -107,33 +99,32 @@ programCaseBudgetViolations programCase report =
 loadProgramCaseEntrySource :: ProgramCase -> IO (Either Diagnostic Text)
 loadProgramCaseEntrySource programCase = do
   let sourcePath = programCaseEntrySource programCase
-  readResult <- try (TextIO.readFile sourcePath) :: IO (Either IOException Text)
-  pure
-    ( case readResult of
-        Right source -> Right source
-        Left exception ->
-          Left
-            ( mkErrorDiagnostic
-                E5004
-                ToolingOrigin
-                ( "could not read corpus entry source for case '"
-                    <> programCaseIdentifier programCase
-                    <> "' at '"
-                    <> Text.pack sourcePath
-                    <> "': "
-                    <> Text.pack (displayException exception)
-                )
-            )
-    )
+  readResult <- readSourceFile sourcePath
+  pure $ case readResult of
+    SourceLoaded source -> Right source
+    SourceMissing -> Left (failure "file does not exist")
+    SourceReadFailed reason -> Left (failure reason)
+  where
+    failure reason =
+      mkErrorDiagnostic
+        E5004
+        ToolingOrigin
+        ( "could not read corpus entry source for case '"
+            <> programCaseIdentifier programCase
+            <> "' at '"
+            <> Text.pack (programCaseEntrySource programCase)
+            <> "': "
+            <> reason
+        )
 
-prepareProgramCase :: ProgramCase -> IO (Either Diagnostic (CoreProgram 'Resolved, [Diagnostic], Maybe (CoreProgram 'Analyzed)))
-prepareProgramCase programCase =
-  buildAnalyzedProgram
+prepareProgramCase :: LibraryImplementations -> ProgramCase -> IO BuildResult
+prepareProgramCase implementation programCase =
+  buildModuleProgram
     defaultWarningSettings
-    (PreludeBundled bundledPreludeSource)
+    (PreludeBundled (bundledPreludeSourceFor implementation))
     (programCaseResolutionConfig programCase)
     (programCaseEntryModulePath programCase)
-    readProgramCaseSource
+    (fmap (selectBundledLibrarySource implementation) . readSourceFile)
 
 programCaseResolutionConfig :: ProgramCase -> ModuleResolutionConfig
 programCaseResolutionConfig programCase =
@@ -144,14 +135,6 @@ programCaseResolutionConfig programCase =
         ],
       moduleExtension = ".jz"
     }
-
-readProgramCaseSource :: FilePath -> IO (Maybe Text)
-readProgramCaseSource = readProgramCaseSourceWith TextIO.readFile
-
-readProgramCaseSourceWith :: (FilePath -> IO Text) -> FilePath -> IO (Maybe Text)
-readProgramCaseSourceWith readSource path = do
-  readResult <- try (readSource path) :: IO (Either IOException Text)
-  pure (either (const Nothing) Just readResult)
 
 caseResult :: RunResult -> ProgramCaseResult
 caseResult result

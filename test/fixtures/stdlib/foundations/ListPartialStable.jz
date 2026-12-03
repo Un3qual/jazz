@@ -4,10 +4,10 @@ module Stdlib::Foundations::ListPartialStable {
   doubleAll = List::map (\(item) -> item * 2).
   takeTwo = List::take 2.
   containsTwo = List::contains 2.
-  compareByKey = \(left, right) -> case left {
-    | (leftKey, leftLabel) -> case right {
-      | (rightKey, rightLabel) -> Comparable::compare leftKey rightKey
-    }
+  compareByKey = \(left, right) -> case left of {
+    | (leftKey, leftLabel) -> case right of {
+      | (rightKey, rightLabel) -> Comparable::compare leftKey rightKey.
+    }.
   }.
   addBang = List::map (\(item) -> Text::append item "!").
   (doubleAll [1, 2, 3], takeTwo [1, 2, 3], containsTwo [1, 2, 3],

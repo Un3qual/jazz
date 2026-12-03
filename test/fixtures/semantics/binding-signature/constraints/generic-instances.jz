@@ -1,0 +1,11 @@
+class Same(a) { same : a -> a -> Bool. }.
+impl Same(Int) { same = __kernel_equalsInt64. }.
+impl @{Same(a)}: Same([a]) {
+  same = \(left, right) -> case (left, right) of {
+    | ([], []) -> True.
+    | ([x | xs], [y | ys]) -> if Same::same x y then Same::same xs ys else False.
+    | _ -> False.
+  }.
+}.
+check = \(x, y) -> Same::same x y.
+(check [[1]] [[1]], check [[1]] [[2]]).

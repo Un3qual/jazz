@@ -1,539 +1,333 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
+-- | Capability requirement solving and evidence construction.
 module Jazz.Compiler.TypeInference.Capabilities
-  ( TypeEnvFreeVariables,
-    applyCapabilityFacts,
-    applyTypeSchemePrimitiveConstraints,
-    typeSchemePrimitiveConstraints,
-    checkMethodPrimitiveConstraints,
-    capabilityFactsFromState,
-    defaultBindingLiteralTypes,
-    defaultLiteralTypes,
-    deferExplicitConstraintsWithFacts,
-    finalizeDeferredExplicitConstraintsAt,
-    finalizeBindingConstraintsAt,
-    freeTypeVariablesInEnv,
-    MethodSelection (..),
-    reindexDeclarationScheme,
-    instantiateQualifiedMethodType,
-    instantiateQualifiedMethodTypeWithExplicitTarget,
-    deleteTypeEnvFreeVariables,
-    insertTypeEnvFreeVariables,
-    newInferredClassConstraints,
-    qualifiedMethodClassIsVisible,
-    resolveTypeEnvFreeVariables,
+  ( requireConstraints,
+    requireRecursiveEvidence,
+    solveRequirements,
+    constraintEntailed,
+    assumptionEvidence,
     resolveTypeSchemeConstraint,
-    registerClassCapabilityFacts,
     registerImplementation,
     implementationsOverlap,
     validateImplementationCoherence,
-    newConstraintEvidence,
-    addInferredConstraint,
-    freshImplementation,
-    superclassPath,
+    checkImplementationSuperclasses,
+    implementationCandidates,
     resolveCapabilityEvidence,
-    typeEnvFreeVariables,
   )
 where
 
-import Control.Applicative
-  ( (<|>),
-  )
-import Control.Monad (guard)
+import Control.DeepSeq (rnf)
 import qualified Control.Monad.Trans.State.Strict as Trial
-import Data.Foldable
-  ( toList,
-  )
+import Data.Foldable (toList, traverse_)
+import Data.Functor.Identity (runIdentity)
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.IntSet as IntSet
+import Data.List ((!?))
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isNothing)
 import qualified Data.Sequence as Seq
-import Data.Set
-  ( Set,
-  )
-import qualified Data.Set as Set
-import Data.Text
-  ( Text,
-  )
-import Jazz.Compiler.CapabilityFacts
-  ( qualifiedMethodKey,
-  )
-import Jazz.Compiler.CoreIdentity (CapabilityId (..), CapabilityMethodKey, ResolvedReference (..), capabilityMethodKeyFromReference, renderCapabilityId)
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     DiagnosticContext (SatisfyingConstraint),
-    SourceSpan (..),
+    SourceSpan,
+    setDiagnosticPrimarySpan,
   )
-import Jazz.Compiler.Name
-  ( Identifier,
-    ResolvedName,
-    identifierText,
+import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
+import Jazz.Compiler.Identity
+  ( BinderId,
+    CapabilityId,
+    ImplId,
+    ResolvedReference (EvidenceParameterReference),
+    renderCapabilityIdIn,
   )
-import Jazz.Compiler.SignatureRendering
-  ( renderSemanticTypeWith,
+import Jazz.Compiler.Invariant
+  ( requireInvariant,
   )
-import Jazz.Compiler.TypeInference.Diagnostics
-  ( addTypeError,
-    annotateNewErrorsWithContext,
-    annotateNewErrorsWithPrimarySpan,
-    mkAmbiguousDeferredConstraintError,
-    mkAmbiguousQualifiedMethodBodyError,
-    mkInvalidCapabilityDeclarationError,
-    mkMissingClassMethodError,
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
+import Jazz.Compiler.SemanticDeclarations
+  ( ClassDefinition (..),
+    DeclarationEnvironment (..),
+    ImplementationTemplate (..),
+    SchemeConstraint (..),
+    ScopeCapabilityFacts (..),
+    SemanticScheme (schemeClassConstraints),
+    SuperclassRecipe,
+    schemeConstraintIdentity,
+  )
+import Jazz.Compiler.TypeInference.Capabilities.Declarations
+  ( freshImplementation,
+    implementationCandidates,
+    implementationsOverlap,
+    matchImplementationHead,
+    registerImplementation,
+    validateImplementationCoherence,
+  )
+import Jazz.Compiler.TypeInference.Computation
+  ( Check,
+    Requirement (..),
+    Requirements,
+    capture,
+    context,
+    emit,
+    get,
+    mkAmbiguousConstraintError,
     mkMissingExplicitConstraintImplFactError,
-    mkMissingImplMethodBodyError,
-    mkNoMatchingQualifiedMethodBodyError,
-    mkTypeSchemeNumericConstraintError,
-    mkTypeSchemeStrictEqualityConstraintError,
-    mkUndeclaredSignatureConstraintError,
+    modifyEvidence,
+    put,
+    stepEvidence,
+    typeError,
+    withDiagnosticContext,
   )
-import Jazz.Compiler.TypeInference.Environment
-  ( TypeEnvFreeVariables,
-    deleteTypeEnvFreeVariables,
-    freeTypeVariablesInEnv,
-    insertTypeEnvFreeVariables,
-    resolveTypeEnvFreeVariables,
-    typeEnvFreeVariables,
-  )
+import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..))
+import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..))
 import Jazz.Compiler.TypeInference.Solver
-  ( addStrictEqualityTypeVarConstraint,
-    constrainNumericType,
-    freshTypeVars,
+  ( diagnosticType,
     integerLiteralRangeFor,
     resolveType,
-    supportsRuntimeEqualityType,
-    unifyTypes,
-    unifyTypesExactly,
   )
 import Jazz.Compiler.TypeInference.State
-  ( DeclarationState (..),
-    DeferredExplicitConstraint (..),
-    EvidenceReference (..),
-    InferState (..),
-    InferenceOutput (..),
+  ( CheckContext (..),
+    EvidenceState (evidenceNextHole, evidenceTerms),
     SolverState (..),
-    inferClassFacts,
-    inferClassMethodSignatures,
-    inferDeferredExplicitConstraintCount,
-    inferErrorCount,
-    inferInferredClassConstraintCount,
-    inferInferredClassConstraints,
-    inferNumericVars,
-    inferRigidTypeVars,
-    inferStrictEqualityVars,
-    modifyDeclarationState,
-    modifyInferenceOutput,
+    checkedClass,
+    initialSolverState,
+    restoreRigidTypeVariables,
+    setRigidTypeVariables,
   )
-import Jazz.Compiler.TypeInference.TypeOps
-  ( freeTypeVariables,
-  )
+import Jazz.Compiler.TypeInference.TypeOps (freeTypeVariables)
 import Jazz.Compiler.TypeInference.Types
-  ( ClassDefinition (..),
-    ClassMethodType (..),
-    ExpressionType,
-    ImplementationTemplate (..),
-    InferenceVariable (..),
-    SchemeConstraint (..),
-    SchemePrimitiveConstraint (..),
-    ScopeCapabilityFacts (..),
-    SemanticScheme (..),
-    SemanticType (..),
-    TypeScheme,
+  ( ExpressionType,
     TypeSchemeConstraint,
-    TypeSchemePrimitiveConstraint,
-    implementationTarget,
-    instantiateDeclarationType,
-    quantifiedVariablesFromPreferred,
-    quantifiedVariablesOrderedList,
   )
-import Jazz.Compiler.TypeRepresentation (NumericType (..), semanticApplicationSpine, substituteSemanticVariables)
+import Jazz.Compiler.TypeRepresentation
+  ( InferenceVariable,
+    SemanticType (..),
+    semanticApplicationSpine,
+  )
 
-capabilityFactsFromState :: InferState -> ScopeCapabilityFacts
-capabilityFactsFromState = declarationCapabilities . inferDeclarations
-
-applyCapabilityFacts :: ScopeCapabilityFacts -> InferState -> InferState
-applyCapabilityFacts facts =
-  modifyDeclarationState (\declarations -> declarations {declarationCapabilities = facts})
-
-registerClassCapabilityFacts :: ResolvedName -> ClassDefinition -> [(ResolvedName, ClassMethodType)] -> InferState -> InferState
-registerClassCapabilityFacts capabilityName definition methods =
-  modifyCapabilityFacts $ \facts ->
-    facts
-      { scopeClassFacts = Map.insert (CapabilityId capabilityName) definition (scopeClassFacts facts),
-        scopeClassMethodSignatures = foldl' insertMethod (scopeClassMethodSignatures facts) methods
-      }
-  where
-    insertMethod signatures (methodName, methodType) = Map.insert (qualifiedMethodKey capabilityName methodName) methodType signatures
-
-modifyCapabilityFacts :: (ScopeCapabilityFacts -> ScopeCapabilityFacts) -> InferState -> InferState
-modifyCapabilityFacts update state =
-  applyCapabilityFacts (update (capabilityFactsFromState state)) state
-
-registerImplementation :: ImplementationTemplate -> InferState -> InferState
-registerImplementation template = modifyCapabilityFacts $ \facts ->
-  facts {scopeImplementations = Map.insert (implementationIdentity template) template (scopeImplementations facts)}
-
-freshImplementation :: ImplementationTemplate -> Trial.StateT InferState Maybe (ExpressionType, [TypeSchemeConstraint])
-freshImplementation template = do
-  let scheme = implementationScheme template
-      parameters = quantifiedVariablesOrderedList (schemeQuantifiedVariables scheme)
-  variables <- Trial.state (freshTypeVars (length parameters))
-  let bindings = Map.fromList (zip parameters variables)
-  target <- Trial.StateT (\state -> (,state) <$> instantiateDeclarationType bindings (implementationTarget template))
-  prerequisites <- Trial.StateT (\state -> (,state) <$> traverse (traverse (instantiateDeclarationType bindings)) (schemeClassConstraints scheme))
-  pure (target, prerequisites)
-
-implementationsOverlap :: InferState -> ImplementationTemplate -> ImplementationTemplate -> Bool
-implementationsOverlap state left right =
-  implementationCapability left == implementationCapability right
-    && isJust (Trial.execStateT trial state)
-  where
-    trial = do
-      (leftTarget, _) <- freshImplementation left
-      (rightTarget, _) <- freshImplementation right
-      Trial.StateT (fmap ((),) . unifyTypesExactly leftTarget rightTarget)
-
-validateImplementationCoherence :: InferState -> InferState
-validateImplementationCoherence state =
-  foldl'
-    ( \current capability ->
-        addTypeError
-          current
-          (mkInvalidCapabilityDeclarationError (SourceSpan 1 1) ("overlapping impl declarations for '" <> renderCapabilityId capability <> "'"))
-    )
-    state
-    collisions
-  where
-    implementations = Map.toList (scopeImplementations (capabilityFactsFromState state))
-    collisions = Set.toList (Set.fromList [implementationCapability left | (leftId, left) <- implementations, (rightId, right) <- implementations, leftId < rightId, implementationsOverlap state left right])
-
-qualifiedMethodClassIsVisible :: CapabilityMethodKey -> InferState -> Bool
-qualifiedMethodClassIsVisible methodKey state =
-  Map.member (fst methodKey) (inferClassFacts state)
-
-data MethodSelection = MethodSelection
-  { selectedMethodType :: Maybe ExpressionType,
-    selectedMethodEvidence :: [EvidenceReference]
-  }
-
-type SchemeInstantiation = TypeScheme -> InferState -> (Maybe ExpressionType, InferState)
-
-newConstraintEvidence :: InferState -> InferState -> [EvidenceReference]
-newConstraintEvidence before after =
-  [ PendingEvidence (deferredConstraintName constraint) (snd <$> deferredMethodKey constraint) (deferredArgumentType constraint)
-  | constraint <- toList (Seq.drop (inferDeferredExplicitConstraintCount before) (outputDeferredConstraints (inferOutput after)))
-  ]
-
-reindexDeclarationScheme :: SemanticScheme Text -> Maybe TypeScheme
-reindexDeclarationScheme scheme = do
-  constraints <- traverse (traverse (traverse (`Map.lookup` parameters))) (schemeClassConstraints scheme)
-  primitives <- traverse (traverse (traverse (`Map.lookup` parameters))) (schemePrimitiveConstraints scheme)
-  resultType <- traverse (`Map.lookup` parameters) (schemeResultType scheme)
-  pure (SemanticScheme (quantifiedVariablesFromPreferred order (Set.fromList order)) constraints primitives resultType)
-  where
-    names = quantifiedVariablesOrderedList (schemeQuantifiedVariables scheme)
-    parameters = Map.fromList (zip names [0 ..])
-    order = [variable | name <- names, Just variable <- [Map.lookup name parameters]]
-
-instantiateMethod :: SchemeInstantiation -> CapabilityMethodKey -> InferState -> (MethodSelection, InferState)
-instantiateMethod instantiate methodKey state = case Map.lookup methodKey (inferClassMethodSignatures state) >>= reindexDeclarationScheme . classMethodScheme of
-  Nothing -> (MethodSelection Nothing [], addTypeError state (mkMissingClassMethodError methodKey))
-  Just scheme ->
-    let (result, next) = instantiate scheme state
-     in (MethodSelection result (newConstraintEvidence state next), next)
-
-instantiateQualifiedMethodType :: SchemeInstantiation -> ResolvedReference -> InferState -> Maybe (MethodSelection, InferState)
-instantiateQualifiedMethodType instantiate reference state = do
-  methodKey <- capabilityMethodKeyFromReference reference
-  guard (qualifiedMethodClassIsVisible methodKey state)
-  pure (instantiateMethod instantiate methodKey state)
-
-instantiateQualifiedMethodTypeWithExplicitTarget :: SchemeInstantiation -> CapabilityMethodKey -> ExpressionType -> InferState -> (MethodSelection, InferState)
-instantiateQualifiedMethodTypeWithExplicitTarget instantiate methodKey explicitTarget state =
-  let (selection, next) = instantiateMethod instantiate methodKey state
-   in case selectedMethodEvidence selection of
-        PendingEvidence _ _ target : _ -> case unifyTypes target explicitTarget next of
-          Just unified -> (selection {selectedMethodType = resolveType unified <$> selectedMethodType selection}, unified)
-          Nothing -> rejected next
-        _
-          | isNothing (selectedMethodType selection) -> (selection, next)
-          | otherwise -> rejected next
-  where
-    rejected next = (MethodSelection Nothing [], addTypeError next (mkNoMatchingQualifiedMethodBodyError methodKey [explicitTarget]))
-
-newInferredClassConstraints :: InferState -> InferState -> [TypeSchemeConstraint]
-newInferredClassConstraints previousState state =
-  take newConstraintCount (inferInferredClassConstraints state)
-  where
-    previousConstraintCount = inferInferredClassConstraintCount previousState
-    currentConstraintCount = inferInferredClassConstraintCount state
-    newConstraintCount = max 0 (currentConstraintCount - previousConstraintCount)
-
-resolveTypeSchemeConstraint :: InferState -> TypeSchemeConstraint -> TypeSchemeConstraint
+resolveTypeSchemeConstraint :: SolverState -> TypeSchemeConstraint -> TypeSchemeConstraint
 resolveTypeSchemeConstraint state = fmap (resolveType state)
 
-applyTypeSchemePrimitiveConstraints :: [TypeSchemePrimitiveConstraint] -> InferState -> InferState
-applyTypeSchemePrimitiveConstraints primitiveConstraints state =
-  foldl' applyPrimitiveConstraint state primitiveConstraints
+requireConstraints :: SourceSpan -> [TypeSchemeConstraint] -> Check [EvidenceHoleId]
+requireConstraints _ [] = pure []
+requireConstraints at constraints = do
+  holes <- allocateEvidenceHoles (length constraints)
+  emit (Seq.fromList (zipWith wanted holes constraints))
+  pure holes
   where
-    applyPrimitiveConstraint stateAcc primitiveConstraint =
-      case primitiveConstraint of
-        TypeSchemeNumericConstraint numericConstraint argumentType ->
-          case constrainNumericType numericConstraint argumentType stateAcc of
-            Just nextState -> nextState
-            Nothing ->
-              addTypeError
-                stateAcc
-                (mkTypeSchemeNumericConstraintError numericConstraint (resolveType stateAcc argumentType))
-        TypeSchemeStrictEqualityConstraint argumentType ->
-          case resolveType stateAcc argumentType of
-            SemanticVariable typeVar ->
-              addStrictEqualityTypeVarConstraint typeVar stateAcc
-            resolvedType
-              | supportsRuntimeEqualityType stateAcc resolvedType ->
-                  stateAcc
-              | otherwise ->
-                  addTypeError stateAcc (mkTypeSchemeStrictEqualityConstraintError resolvedType)
+    wanted hole (TypeSchemeConstraint capability target) = DictionaryRequirement hole at capability target
 
-deferExplicitConstraintsWithFacts :: ScopeCapabilityFacts -> [TypeSchemeConstraint] -> InferState -> InferState
-deferExplicitConstraintsWithFacts facts explicitConstraints state
-  | null explicitConstraints = state
-  | otherwise =
-      modifyInferenceOutput
-        ( \output ->
-            output
-              { outputDeferredConstraints =
-                  outputDeferredConstraints output
-                    Seq.>< Seq.fromList (map (typeSchemeConstraintToDeferredExplicitConstraint facts) explicitConstraints)
-              }
-        )
-        state
+requireRecursiveEvidence :: SourceSpan -> BinderId -> Check [EvidenceHoleId]
+requireRecursiveEvidence at binder = do
+  holes <- allocateEvidenceHoles 1
+  emit (Seq.fromList [RecursiveRequirement hole at binder | hole <- holes])
+  pure holes
 
-typeSchemeConstraintToDeferredExplicitConstraint :: ScopeCapabilityFacts -> TypeSchemeConstraint -> DeferredExplicitConstraint
-typeSchemeConstraintToDeferredExplicitConstraint facts constraint =
-  case constraint of
-    TypeSchemeConstraint constraintName argumentType ->
-      DeferredExplicitConstraint
-        { deferredConstraintName = constraintName,
-          deferredMethodKey = Nothing,
-          deferredArgumentType = argumentType,
-          deferredVisibleFacts = facts
-        }
-    TypeSchemeMethodConstraint constraintName methodKey argumentType ->
-      DeferredExplicitConstraint
-        { deferredConstraintName = constraintName,
-          deferredMethodKey = Just methodKey,
-          deferredArgumentType = argumentType,
-          deferredVisibleFacts = facts
-        }
+allocateEvidenceHoles :: Int -> Check [EvidenceHoleId]
+allocateEvidenceHoles !count = stepEvidence $ \output ->
+  let !first = evidenceNextHole output
+   in (map EvidenceHoleId (take count [first ..]), output {evidenceNextHole = first + count})
 
-finalizeDeferredExplicitConstraintsAt :: SourceSpan -> InferState -> InferState -> InferState
-finalizeDeferredExplicitConstraintsAt spanValue statementStartState state =
-  finalizeBindingConstraintsAt spanValue [] Set.empty statementStartState state
+-- Seeds stay requests until their component knows the callee's final constraints.
+-- A nested owner cannot quantify the captured monotype, so it forwards that use.
+solveRequirements ::
+  Maybe BinderId ->
+  Map.Map BinderId [TypeSchemeConstraint] ->
+  [TypeSchemeConstraint] ->
+  (InferenceVariable -> Bool) ->
+  Requirements ->
+  Check Requirements
+solveRequirements binding recursive assumptions outer requirements = do
+  initial <- get
+  inputs <- context id
+  let facts = declarationCapabilities (contextDeclarations inputs)
+      owner = contextOwner inputs
+      given = zip assumptions [EvidenceParameterReference binder index | Just binder <- [binding], index <- [0 ..]]
+      supplied = assumptionEvidence facts initial given
+      mustDefer capability target variables =
+        any (outer . toEnum) (IntSet.toList variables)
+          && not (constraintEntailed supplied capability target)
+      deferred requirement = case requirement of
+        DictionaryRequirement _ _ capability argument ->
+          let target = resolveType initial argument
+           in mustDefer capability target (freeTypeVariables target)
+        RecursiveRequirement _ _ binder -> Map.notMember binder recursive
+      report at capability diagnostic =
+        withDiagnosticContext (SatisfyingConstraint (renderCapabilityIdIn owner capability)) at $
+          typeError (setDiagnosticPrimarySpan at diagnostic)
+      select capability target variables current =
+        case Map.lookup (capability, target) supplied of
+          Just proof | not (null target) -> Right (proof, current)
+          -- Earlier requests may have changed the representatives in the givens.
+          _ -> resolveEvidenceForTarget owner facts given capability target variables current
+      publish hole selected =
+        rnf selected `seq`
+          modifyEvidence (\output -> output {evidenceTerms = IntMap.insert hole selected (evidenceTerms output)})
+      solve requirement = case requirement of
+        DictionaryRequirement (EvidenceHoleId hole) at capability argument -> do
+          current <- get
+          let target = resolveType current argument
+              variables = freeTypeVariables target
+          if mustDefer capability target variables
+            then emit (Seq.singleton requirement)
+            else case select capability target variables current of
+              Left diagnostic -> report at capability diagnostic
+              Right (selected, next) -> put next >> publish hole [selected]
+        RecursiveRequirement (EvidenceHoleId hole) _ binder -> case Map.lookup binder recursive of
+          Nothing -> emit (Seq.singleton requirement)
+          Just constraints -> do
+            current <- get
+            let selected =
+                  [ requireInvariant "missing recursive dictionary parameter" $
+                      Map.lookup (capability, resolveType current target) supplied
+                  | constraint <- constraints,
+                    let (capability, target) = schemeConstraintIdentity constraint
+                  ]
+            publish hole selected
+  -- A wholly deferred batch has no effects; preserve its existing sequence.
+  if all deferred requirements
+    then pure requirements
+    else snd <$> capture (traverse_ solve requirements)
 
-finalizeBindingConstraintsAt :: SourceSpan -> [TypeSchemeConstraint] -> Set InferenceVariable -> InferState -> InferState -> InferState
-finalizeBindingConstraintsAt spanValue entailingConstraints environmentVariables statementStartState state =
-  annotateNewErrorsWithPrimarySpan
-    spanValue
-    state
-    (resolveStatementDeferredExplicitConstraints spanValue entailingConstraints environmentVariables statementStartState state)
+assumptionEvidence ::
+  ScopeCapabilityFacts ->
+  SolverState ->
+  [(TypeSchemeConstraint, parameter)] ->
+  Map.Map (CapabilityId, ExpressionType) (DictionaryRecipe ImplId parameter [Int])
+assumptionEvidence facts state assumptions =
+  Map.fromList
+    [ ((capability, resolveType state target), DictionaryParameter parameter path)
+    | (constraint, parameter) <- assumptions,
+      let (owner, target) = schemeConstraintIdentity constraint,
+      (capability, path) <- Map.toAscList (Map.findWithDefault Map.empty owner (scopeSuperclassRoutes facts))
+    ]
 
-resolveStatementDeferredExplicitConstraints :: SourceSpan -> [TypeSchemeConstraint] -> Set InferenceVariable -> InferState -> InferState -> InferState
-resolveStatementDeferredExplicitConstraints spanValue entailingConstraints environmentVariables statementStartState state =
-  foldl' resolveWithContext stateWithoutStatementConstraints localConstraints
-  where
-    resolveWithContext before constraint
-      | inferErrorCount before > inferErrorCount statementStartState = before
-      | otherwise =
-          annotateNewErrorsWithContext
-            (SatisfyingConstraint (renderCapabilityId (deferredConstraintName constraint)))
-            spanValue
-            before
-            (resolveDeferredExplicitConstraintWithEntailments entailingConstraints before constraint)
-    priorConstraintCount = inferDeferredExplicitConstraintCount statementStartState
-    currentConstraints = outputDeferredConstraints (inferOutput state)
-    priorConstraints = Seq.take priorConstraintCount currentConstraints
-    statementConstraints = Seq.drop priorConstraintCount currentConstraints
-    (capturedConstraints, localConstraints) = Seq.partition capturedByEnvironment statementConstraints
-    -- Constraints on an enclosing binding must survive until that binding is
-    -- generalized or made concrete; a nested let cannot supply its evidence.
-    capturedByEnvironment constraint =
-      not (Set.disjoint environmentVariables (freeTypeVariables (resolveType state (deferredArgumentType constraint))))
-        && not (deferredConstraintIsEntailed state entailingConstraints constraint)
-    stateWithoutStatementConstraints =
-      modifyInferenceOutput
-        ( \output ->
-            output
-              { outputDeferredConstraints = priorConstraints Seq.>< capturedConstraints
-              }
-        )
-        state
-
-superclassPath :: ScopeCapabilityFacts -> CapabilityId -> CapabilityId -> Maybe [CapabilityId]
-superclassPath facts from to = visit Set.empty from
-  where
-    visit seen current
-      | current == to = Just []
-      | Set.member current seen = Nothing
-      | otherwise =
-          foldr
-            (<|>)
-            Nothing
-            [ (parent :) <$> visit (Set.insert current seen) parent
-            | definition <- maybe [] pure (Map.lookup current (scopeClassFacts facts)),
-              parent <- classSuperclasses definition
-            ]
-
-constraintIdentity :: TypeSchemeConstraint -> (CapabilityId, ExpressionType)
-constraintIdentity constraint = case constraint of
-  TypeSchemeConstraint capability target -> (capability, target)
-  TypeSchemeMethodConstraint capability _ target -> (capability, target)
-
-deferredConstraintIsEntailed :: InferState -> [TypeSchemeConstraint] -> DeferredExplicitConstraint -> Bool
-deferredConstraintIsEntailed state assumptions constraint = any entails assumptions
-  where
-    entails assumption =
-      let (capability, target) = constraintIdentity assumption
-       in resolveType state target == resolveType state (deferredArgumentType constraint)
-            && not (Set.null (freeTypeVariables (resolveType state target)))
-            && isJust (superclassPath (deferredVisibleFacts constraint) capability (deferredConstraintName constraint))
-
-resolveDeferredExplicitConstraintWithEntailments :: [TypeSchemeConstraint] -> InferState -> DeferredExplicitConstraint -> InferState
-resolveDeferredExplicitConstraintWithEntailments assumptions state constraint
-  | Map.member request (outputEvidence (inferOutput state)) = state
-  | otherwise = case resolution of
-      Right (evidence, next) -> remember evidence next
-      Left diagnostic -> remember request (addTypeError state diagnostic)
-  where
-    resolution
-      | deferredConstraintIsEntailed state assumptions constraint = Right (PendingEvidence capability member (resolveType state argument), state)
-      | otherwise = resolveCapabilityEvidence assumptions facts capability member argument state
-    facts = deferredVisibleFacts constraint
-    capability = deferredConstraintName constraint
-    member = snd <$> deferredMethodKey constraint
-    argument = deferredArgumentType constraint
-    request = PendingEvidence capability member argument
-    remember evidence = modifyInferenceOutput (\output -> output {outputEvidence = Map.insert request evidence (outputEvidence output)})
+constraintEntailed :: Map.Map (CapabilityId, ExpressionType) proof -> CapabilityId -> ExpressionType -> Bool
+constraintEntailed supplied capability target = Map.member (capability, target) supplied
 
 -- Every candidate starts from the same immutable state. Only the uniquely
 -- selected head's substitutions and prerequisite checks may continue.
-resolveCapabilityEvidence :: [TypeSchemeConstraint] -> ScopeCapabilityFacts -> CapabilityId -> Maybe Identifier -> ExpressionType -> InferState -> Either Diagnostic (EvidenceReference, InferState)
-resolveCapabilityEvidence assumptions facts capability member argument state
-  | any entails assumptions = Right (PendingEvidence capability member target, state)
-  | SemanticVariable variable <- fst (semanticApplicationSpine target), isNothing (integerLiteralRangeFor state (SemanticVariable variable)) = Left ambiguous
-  | otherwise = case preferred of
-      [] | not (Set.null unresolvedTargetVariables) -> Left ambiguous
-      [] -> Left (mkMissingExplicitConstraintImplFactError (renderCapabilityId capability <> "(" <> renderSemanticTypeWith (const "_") (defaultLiteralTypes state target) <> ")"))
-      [(template, headTarget, prerequisites, matched)] -> do
-        selectedMethod <- case member of
-          Nothing -> Right Nothing
-          Just method -> maybe (Left (mkMissingImplMethodBodyError (capability, method))) (Right . Just) (Map.lookup method (implementationMethods template))
-        let superclasses = maybe [] classSuperclasses (Map.lookup capability (scopeClassFacts facts))
-            requirements = prerequisites <> [TypeSchemeConstraint superclass headTarget | superclass <- superclasses]
-        (arguments, checked) <- foldl' solvePrerequisite (Right ([], matched)) requirements
-        Right (EvidenceReference capability (implementationIdentity template) selectedMethod (resolveType checked headTarget) arguments, checked)
-      _ -> Left ambiguous
+resolveCapabilityEvidence ::
+  SourceUnitOwner ->
+  ScopeCapabilityFacts ->
+  [(TypeSchemeConstraint, parameter)] ->
+  CapabilityId ->
+  ExpressionType ->
+  SolverState ->
+  Either Diagnostic (DictionaryRecipe ImplId parameter [Int], SolverState)
+resolveCapabilityEvidence owner facts assumptions capability argument state =
+  resolveEvidenceForTarget owner facts assumptions capability target (freeTypeVariables target) state
   where
     target = resolveType state argument
-    unresolvedTargetVariables = Set.filter (\variable -> isNothing (integerLiteralRangeFor state (SemanticVariable variable))) (freeTypeVariables target)
-    entails assumption =
-      let (owner, entailedTarget) = constraintIdentity assumption
-       in not (Set.null (freeTypeVariables target)) && resolveType state entailedTarget == target && isJust (superclassPath facts owner capability)
-    ambiguous = case member of
-      Just method -> mkAmbiguousQualifiedMethodBodyError (capability, method)
-      Nothing -> mkAmbiguousDeferredConstraintError capability target
-    templates = filter ((== capability) . implementationCapability) (Map.elems (scopeImplementations facts))
-    candidates candidateTarget exact =
-      [ (template, headTarget, prerequisites, matched)
+
+resolveEvidenceForTarget ::
+  SourceUnitOwner ->
+  ScopeCapabilityFacts ->
+  [(TypeSchemeConstraint, parameter)] ->
+  CapabilityId ->
+  ExpressionType ->
+  IntSet.IntSet ->
+  SolverState ->
+  Either Diagnostic (DictionaryRecipe ImplId parameter [Int], SolverState)
+resolveEvidenceForTarget owner facts assumptions capability target variables state
+  | not (IntSet.null variables),
+    Just given <- Map.lookup (capability, target) (assumptionEvidence facts state assumptions) =
+      Right (given, state)
+  | SemanticVariable variable <- fst (semanticApplicationSpine target),
+    isNothing (integerLiteralRangeFor state variable) =
+      Left ambiguous
+  | otherwise = case candidates of
+      [] | not (IntSet.null unresolvedTargetVariables) -> Left ambiguous
+      [] ->
+        Left (mkMissingExplicitConstraintImplFactError owner capability (diagnosticType state target))
+      [(template, instantiated, matched)] -> do
+        let headTarget = instantiatedType instantiated
+            prerequisites = instantiatedConstraints instantiated
+        (required, supplied) <- Trial.runStateT (traverse solvePrerequisite prerequisites) matched
+        (parents, checked) <- case implementationSuperclasses template of
+          Just recipes -> Right (map (instantiateSuperclass facts required) recipes, supplied)
+          -- Header validation may consult a later implementation before its plan
+          -- is published. All successful checked declarations retain the result.
+          Nothing ->
+            Trial.runStateT
+              ( traverse
+                  solvePrerequisite
+                  [ TypeSchemeConstraint superclass headTarget
+                  | superclass <- classSuperclasses (checkedClass facts capability)
+                  ]
+              )
+              supplied
+        let arguments = required <> parents
+        Right (DictionaryImplementation (implementationIdentity template) arguments, checked)
+      _ -> Left ambiguous
+  where
+    unresolvedTargetVariables =
+      IntSet.filter
+        (isNothing . integerLiteralRangeFor state . toEnum)
+        variables
+    ambiguous = mkAmbiguousConstraintError owner capability target
+    templates = implementationCandidates facts capability target
+    candidates =
+      [ (template, instantiated, matched)
       | template <- templates,
-        Just ((headTarget, prerequisites), matched) <- [Trial.runStateT (trial candidateTarget exact template) state]
+        Just (instantiated, matched) <- [Trial.runStateT (trial template) state]
       ]
-    trial candidateTarget exact template = do
-      Trial.modify' (\current -> current {inferSolver = (inferSolver current) {solverRigidTypeVars = inferRigidTypeVars current <> unresolvedTargetVariables}})
-      (headTarget, prerequisites) <- freshImplementation template
-      Trial.StateT (fmap ((),) . (if exact then unifyTypesExactly else unifyTypes) headTarget candidateTarget)
-      Trial.StateT (fmap ((),) . unifyTypes headTarget target)
-      Trial.modify' (\current -> current {inferSolver = (inferSolver current) {solverRigidTypeVars = inferRigidTypeVars state}})
-      pure (headTarget, prerequisites)
-    preferred = case candidates (defaultLiteralTypes state target) True of
-      [] -> case candidates target True of [] -> candidates target False; exact -> exact
-      exact -> exact
-    solvePrerequisite previous constraint = do
-      (evidence, before) <- previous
-      let (owner, required) = constraintIdentity constraint
-      (selected, after) <- resolveCapabilityEvidence assumptions facts owner Nothing required before
-      Right (evidence <> [selected], after)
+    trial template = do
+      Trial.modify' $ \current ->
+        setRigidTypeVariables (solverRigidTypeVars current <> unresolvedTargetVariables) current
+      instantiated <- matchImplementationHead target template
+      Trial.modify' (restoreRigidTypeVariables state)
+      pure instantiated
+    solvePrerequisite constraint =
+      let (requiredCapability, required) = schemeConstraintIdentity constraint
+       in Trial.StateT (resolveCapabilityEvidence owner facts assumptions requiredCapability required)
 
-defaultLiteralTypes :: InferState -> ExpressionType -> ExpressionType
-defaultLiteralTypes state =
-  defaultLiteralTypesWith state SemanticInt
-
-defaultBindingLiteralTypes :: InferState -> ExpressionType -> ExpressionType
-defaultBindingLiteralTypes state =
-  defaultLiteralTypesWith state (SemanticNumeric NumericInt64)
-
-defaultLiteralTypesWith :: InferState -> ExpressionType -> ExpressionType -> ExpressionType
-defaultLiteralTypesWith state integerLiteralDefault =
-  substituteSemanticVariables defaultVariable
+-- Validate the generic promise once, then abstract its selected evidence over
+-- the declaration's own binders. No inference variables escape this boundary.
+checkImplementationSuperclasses ::
+  SourceUnitOwner -> ScopeCapabilityFacts -> ImplementationTemplate -> Either Diagnostic ScopeCapabilityFacts
+checkImplementationSuperclasses owner facts template
+  | Just _ <- implementationSuperclasses template = Right facts
+  | otherwise = do
+      let (instantiated, allocated) = Trial.runState (freshImplementation template) initialSolverState
+          target = instantiatedType instantiated
+          rigid = setRigidTypeVariables (IntSet.fromList (map fromEnum (toList target))) allocated
+      (recipes, _) <- Trial.runStateT (traverse (check instantiated) parents) rigid
+      rnf recipes `seq` pure (publish recipes)
   where
-    defaultVariable variable
-      | isJust (integerLiteralRangeFor state (SemanticVariable variable)) = integerLiteralDefault
-      | otherwise = SemanticVariable variable
+    parents = classSuperclasses (checkedClass facts (implementationCapability template))
+    publish recipes = registerImplementation (template {implementationSuperclasses = Just recipes}) facts
+    check instantiated parent =
+      Trial.StateT $
+        resolveCapabilityEvidence
+          owner
+          facts
+          (reverse (zip (instantiatedConstraints instantiated) [0 ..]))
+          parent
+          (instantiatedType instantiated)
 
-addInferredConstraint :: TypeSchemeConstraint -> InferState -> InferState
-addInferredConstraint constraint state =
-  modifyInferenceOutput
-    ( \output ->
-        output
-          { outputInferredConstraints =
-              constraint : outputInferredConstraints output,
-            outputInferredConstraintCount = outputInferredConstraintCount output + 1
-          }
-    )
-    state
-
-typeSchemePrimitiveConstraints :: InferState -> Set InferenceVariable -> [TypeSchemePrimitiveConstraint]
-typeSchemePrimitiveConstraints state schemeVariables
-  | Set.null schemeVariables = []
-  | otherwise = numericConstraints ++ equalityConstraints
+-- Projection preserves the target of its supplied dictionary, so templates need
+-- no bound-type substitution or fresh metavariables during instantiation.
+instantiateSuperclass ::
+  ScopeCapabilityFacts ->
+  [DictionaryRecipe ImplId parameter [Int]] ->
+  SuperclassRecipe ->
+  DictionaryRecipe ImplId parameter [Int]
+instantiateSuperclass facts arguments =
+  runIdentity . traverseDictionaryRecipe pure parameter
   where
-    targetTypeFor typeVar =
-      let targetType = resolveType state (SemanticVariable typeVar)
-          targetVariables = freeTypeVariables targetType
-       in if not (Set.null targetVariables) && targetVariables `Set.isSubsetOf` schemeVariables
-            then Just targetType
-            else Nothing
-
-    numericConstraints =
-      [ TypeSchemeNumericConstraint numericConstraint targetType
-      | (typeVar, numericConstraint) <- Map.toList (inferNumericVars state),
-        Just targetType <- [targetTypeFor typeVar]
-      ]
-
-    equalityConstraints =
-      [ TypeSchemeStrictEqualityConstraint targetType
-      | typeVar <- Set.toList (inferStrictEqualityVars state),
-        Just targetType <- [targetTypeFor typeVar]
-      ]
-
--- The shared implementation/default checker must not silently strengthen a
--- universally quantified method with numeric or structural-equality promises.
-checkMethodPrimitiveConstraints :: Text -> SourceSpan -> Set InferenceVariable -> [TypeSchemeConstraint] -> InferState -> InferState -> InferState
-checkMethodPrimitiveConstraints method spanValue variables assumptions before after
-  | inferErrorCount after > inferErrorCount before = after
-  | otherwise = foldl' check after (typeSchemePrimitiveConstraints after variables)
-  where
-    facts = capabilityFactsFromState after
-    check current requirement =
-      let (label, target) = case requirement of
-            TypeSchemeNumericConstraint _ argument -> ("Num", argument)
-            TypeSchemeStrictEqualityConstraint argument -> ("Equatable", argument)
-          owners = [capability | capability@(CapabilityId name) <- Map.keys (scopeClassFacts facts), identifierText name == label]
-          entailed capability = case resolveCapabilityEvidence assumptions facts capability Nothing target current of
-            Right _ -> True
-            Left _ -> False
-       in if any entailed owners
-            then current
-            else addTypeError current (mkUndeclaredSignatureConstraintError method True label target spanValue)
+    parameter index path = pure (project path (at index arguments))
+    project [] evidence = evidence
+    project path (DictionaryParameter argument supplied) = DictionaryParameter argument (supplied <> path)
+    project (slot : rest) (DictionaryImplementation identity prerequisites) =
+      let selected =
+            requireInvariant
+              "missing superclass implementation"
+              (Map.lookup identity (scopeImplementations facts))
+          offset = length (schemeClassConstraints (implementationScheme selected))
+       in project rest (at (offset + slot) prerequisites)
+    at index = requireInvariant "missing superclass evidence argument" . (!? index)

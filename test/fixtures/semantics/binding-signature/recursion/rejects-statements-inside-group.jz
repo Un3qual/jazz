@@ -1,0 +1,4 @@
+
+  left = \(x) -> right x.
+  left 1.
+  right = \(x) -> left x.

@@ -1,0 +1,10 @@
+class C(a) {
+m : a -> Bool.
+}.
+impl C(Int8) {
+m = \(x) -> True.
+}.
+impl C(Int16) {
+m = \(x) -> False.
+}.
+result = (\(x) -> C::m x) 1.

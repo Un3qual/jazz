@@ -9,7 +9,7 @@ instance and returns a value from [Maybe](maybe.md).
 ## `reduce`
 
 ```jazz jazz-signature
-reduce :: @{Reducible(f)}: (a -> a -> a) -> f(a) -> Maybe(a).
+reduce : @{Reducible(f)}: (a -> a -> a) -> f(a) -> Maybe(a).
 ```
 
 Returns Nothing for an empty collection. A singleton returns Just its element.

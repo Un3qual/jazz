@@ -1,0 +1,11 @@
+data Box a = Box a.
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag(Box([[Int32]])) {
+flag = \(box) -> True.
+}.
+impl RuntimeFlag(Box([[Int64]])) {
+flag = \(box) -> False.
+}.
+(RuntimeFlag::flag) (Box [[1], []]).

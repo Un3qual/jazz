@@ -1,0 +1,8 @@
+class Equatable(a) {
+equals : a -> a -> Bool.
+}.
+impl Equatable(Int) {
+equals = 1.
+}.
+result = Equatable::equals 1 1.
+result.

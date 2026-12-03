@@ -7,7 +7,7 @@ roots = [
   '^Jazz\.Benchmark\.Stages\.runBenchmarkMain$',
   # Shared benchmark/corpus API; each Cabal component uses only a subset.
   # benchmark/Jazz/Benchmark/Metadata.hs
-  '^Jazz\.Benchmark\.Metadata\.(BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode|CompatibilityDecision|CompatibilityField|CompatibilityMismatch|CompatibilityPolicy|EnvironmentFact|benchmarkArtifactPaths|benchmarkBuildModeForProfiling|benchmarkEnvironmentJson|benchmarkRunIdentity|benchmarkTimeModeFromArguments|captureBenchmarkEnvironment|checkBenchmarkCompatibility|classifyProcessFact|createBenchmarkArtifactDirectory|writeBenchmarkEnvironment)$',
+  '^Jazz\.Benchmark\.Metadata\.(BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode|EnvironmentFact|benchmarkArtifactPaths|benchmarkBuildModeForProfiling|benchmarkEnvironmentJson|benchmarkRunIdentity|benchmarkTimeModeFromArguments|captureBenchmarkEnvironment|classifyProcessFact|createBenchmarkArtifactDirectory|writeBenchmarkEnvironment)$',
   # Shared benchmark inspection API; component usage differs.
   '^Jazz\.Benchmark\.ScaleCases\.compilerScaleCaseSourceCount$',
   # Shared benchmark/corpus API; each Cabal component uses only a subset.
@@ -26,20 +26,23 @@ roots = [
   # src/Jazz/Compiler/Profiling.hs
   '^Jazz\.Compiler\.Profiling\.(compilerProfilingEnabled)$',
   # Shared resolved runtime fixtures are used by three separate components.
-  '^Jazz\.Compiler\.Semantics\.Runtime\.ResolvedFixture\.(observeFixture|evaluateFixture|evaluateFixtureWithHost|fixtureDeclarations)$',
-  # Shared test-support API; each Cabal component uses only a subset.
-  # test/Jazz/Compiler/Parser/TestSupport.hs
-  '^Jazz\.Compiler\.Parser\.TestSupport\.(surfaceExprAt|surfacePatternAt)$',
+  '^Jazz\.Compiler\.Semantics\.Runtime\.ResolvedFixture\.(observeFixture|evaluateFixture|evaluateFixtureWithHost)$',
   # Shared test-support API; each Cabal component uses only a subset.
   # test/Jazz/Compiler/Semantics/Runtime/Fixtures.hs
-  '^Jazz\.Compiler\.Semantics\.Runtime\.Fixtures\.(caseArm|classMethodSignature|dataConstructor|expressionBinary|expressionConstrainedAs|expressionConstructor|expressionIf|expressionLambda|expressionOperatorValue|expressionPatternCase|expressionQualifiedMethod|expressionSectionLeft|expressionSectionRight|expressionTuple|expressionTypeApplication|fixtureResolvedTypeName|fixtureTypeVariable|fixtureValueName|implMethod|patternConstructor|patternLiteral|patternTuple|patternVariable|patternWildcard|statementClass|statementData|statementImpl|statementLet|statementSignature)$',
-  # Shared test-support API; each Cabal component uses only a subset.
+  '^Jazz\.Compiler\.Semantics\.Runtime\.Fixtures\.(FixtureExpr|caseArm|dataConstructor|expressionApply|expressionBlock|expressionConstructor|expressionIf|expressionKernelBinary|expressionKernelFunction|expressionLambda|expressionList|expressionLiteral|expressionPatternCase|expressionTuple|expressionUnselectedMethod|expressionVariable|fixtureValueName|patternConstructor|patternLiteral|patternList|patternTuple|patternVariable|patternWildcard|statementData|statementExpression|statementLet|fixtureScope|compileFixture)$',
   # Shared test-support API; each Cabal component uses only a subset.
   # test/Jazz/TestCore.hs
-  '^Jazz\.TestCore\.(assertLoweredCoreEqual|loweredApply|loweredAsPattern|loweredBinary|loweredBlock|loweredCaseArm|loweredClass|loweredClassMethodSignature|loweredConsListPattern|loweredConstructor|loweredConstructorAt|loweredConstructorPattern|loweredData|loweredExpression|loweredIf|loweredImpl|loweredImplMethod|loweredImport|loweredLambda|loweredLet|loweredList|loweredListPattern|loweredLiteral|loweredLiteralPattern|loweredModule|loweredOperatorValue|loweredOrPattern|loweredPatternCase|loweredSectionLeft|loweredSectionRight|loweredSignature|loweredTuple|loweredTuplePattern|loweredTypeApplication|loweredVariable|loweredVariablePattern|loweredWildcardPattern|parseSurfaceProgramPoints)$',
+  '^Jazz\.TestCore\.(resolveFixture|resolveSourceFixture|resolveParsedModule|resolveModuleFixture|fixturePatternLiteral|moduleSpans|moduleReferences|moduleBinders|fixtureNames|publishClosedFixture|inventoryFixture)$',
   # Shared test-support API; each Cabal component uses only a subset.
+  '^Jazz\.Compiler\.Parser\.Contract\.(syntaxCases|syntaxFailures|semanticFailures)$',
+  # Shared recursive nominal fixtures; components use different subsets.
+  '^Jazz\.Compiler\.NominalFixtures\.(nominalFixtures|nominalSnapshot)$',
+  # Raw adapters live only in shared test support; components use different subsets.
+  '^Jazz\.TestRuntime\.(evaluateRuntimeExpressionObserved|prepareExpressionScope|evaluatePreparedScopeObserved)$',
+  '^Jazz\.Compiler\.Parser\.TestSupport\.(lexSource|parsePatternTokens)$',
+  '^Jazz\.TestHarness\.firstSecondarySpan$',
   # test/Jazz/TestHarness.hs
-  '^Jazz\.TestHarness\.(assertContains|assertDiagnosticContains|assertEqual|assertLeftContains|assertLeftDiagnosticCodeAndContains|assertLeftDiagnosticContains|assertRight|assertSingleDiagnosticCode|assertSingleDiagnosticContains|assertSingleDiagnosticPrimaryStart|assertSingleDiagnosticRelatedStart|assertSingleDiagnosticSubject|assertSingleErrorContains)$',
+  '^Jazz\.TestHarness\.(assertContains|assertDiagnosticContains|assertEqual|assertLeftContains|assertLeftDiagnosticCodeAndContains|assertLeftDiagnosticContains|assertRight|assertSingleDiagnosticCode|assertSingleDiagnosticContains|assertSingleDiagnosticPrimaryStart|assertSingleDiagnosticRelatedStart|assertSingleDiagnosticSubject|assertSingleErrorContains|noPreludeOptions|testModulePath)$',
   # Shared test-support API; each Cabal component uses only a subset.
   # test/Jazz/TestSource.hs
   '^Jazz\.TestSource\.(readCheckedInJazzModuleSource|readCheckedInJazzSource|readCheckedInJazzTestFixture)$',
@@ -54,50 +57,43 @@ root-modules = []
 # result head, so a retained type in a constraint cannot root a new wrapper.
 # New types and source files require review before entering this baseline.
 root-instances = [
+  # ParsedSource replaces Expr Parsed at the syntax inspection boundary.
+  { module = '^src/Jazz/Compiler/AST\.hs$', instance = '^Eq ParsedSource$' },
+  # Opaque build results retain their compact debug view for native benchmark clients.
+  { module = '^src/Jazz/Compiler/Modules/Compiler\.hs$', instance = '^Show BuildResult$' },
+  # Located source syntax retains structural equality for compiler inspection.
+  { module = '^src/Jazz/Compiler/Parser/TokenStream\.hs$', instance = '^Show TokenStream$' },
   # RFC 0019 retains the shared Kind structural and traversal interfaces.
   { module = '^src/Jazz/Compiler/TypeRepresentation\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Functor|Foldable|Traversable) (\(Kind variable\)|Kind)$' },
-  # Persisted benchmark metadata readers are part of the artifact format API.
-  { instance = '^FromJSON (BenchmarkBuildMode|BenchmarkTimeMode|BenchmarkEnvironment)$' },
-  { instance = '^FromJSON value => FromJSON \(EnvironmentFact value\)$' },
-  { module = '^benchmark/Jazz/Benchmark/Metadata\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(EnvironmentFact value\)|BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode|CompatibilityDecision|CompatibilityField|CompatibilityMismatch|CompatibilityPolicy)$' },
+  { module = '^benchmark/Jazz/Benchmark/Metadata\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(EnvironmentFact value\)|BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode)$' },
   { module = '^benchmark/Jazz/Benchmark/ScaleCases\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (CompilerScaleCase|CompilerScaleScenario)$' },
   { module = '^program-support/Jazz/ProgramCorpus/Runner\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ProgramCaseResult)$' },
   { module = '^program-support/Jazz/ProgramCorpus/Types\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (FeatureTag|ProgramBudgetMetric|ProgramBudgetViolation|ProgramBudgets|ProgramCase|ProgramCaseDocument|ProgramCorpus|ProgramCorpusDocument|ProgramCorpusViolation|ProgramPathField|ProgramTermination|WorkloadClass)$' },
   { module = '^src/Jazz/CLI/Main\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (CliOptions|CliOutput|RawCliOptions)$' },
-  { module = '^src/Jazz/Compiler/AST\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(CoreNode phase sort\))$' },
-  { module = '^src/Jazz/Compiler/Analyzer\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (AnalysisBinding|AnalysisInputs)$' },
-  { module = '^src/Jazz/Compiler/BuiltinCatalog\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (BuiltinOwnership|BuiltinSymbol)$' },
-  { module = '^src/Jazz/Compiler/DiagnosticCatalog\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (DiagnosticCode|DiagnosticMetadata|DiagnosticSeverity|DiagnosticSubsystem)$' },
+  { module = '^src/Jazz/Compiler/AST\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(ResolvedNode sort\))$' },
+  { module = '^src/Jazz/Compiler/BuiltinCatalog\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (BuiltinSymbol)$' },
+  { module = '^src/Jazz/Compiler/Diagnostics/Catalog\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (DiagnosticCode|DiagnosticSeverity)$' },
   { module = '^src/Jazz/Compiler/Diagnostics\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (Diagnostic|DiagnosticContext|DiagnosticLabel|DiagnosticMessage|DiagnosticOrigin)$' },
   { module = '^src/Jazz/Compiler/Driver\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (CompileResult|RunExecution|RunResult)$' },
-  { module = '^src/Jazz/Compiler/ModuleExports\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (LocatedModuleExportName|ModuleExportSelector|ModuleTypeConstructorSelector)$' },
-  { module = '^src/Jazz/Compiler/ModuleGraph\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (DeclaredImportExposure|DeclaredModuleExports|DeclaredModuleFacts|ProgramInvariantFailure|ResolvedModuleFacts)$' },
-  { module = '^src/Jazz/Compiler/ModuleIdentity\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ModuleIdentity|ModuleQualifier|SourceFile|SourceUnitOwner)$' },
-  { module = '^src/Jazz/Compiler/ModuleResolver\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ModuleResolutionConfig)$' },
+  { module = '^src/Jazz/Compiler/Modules/Exports\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (LocatedModuleExportName|ModuleExportSelector|ModuleTypeConstructorSelector)$' },
+  { module = '^src/Jazz/Compiler/AST\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (DeclaredImportExposure)$' },
+  { module = '^src/Jazz/Compiler/Modules/Identity\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ModuleIdentity|ModuleQualifier|SourceFile|SourceUnitOwner)$' },
+  { module = '^src/Jazz/Compiler/Modules/Resolver\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ModuleResolutionConfig)$' },
   { module = '^src/Jazz/Compiler/Name\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (Name)$' },
-  { module = '^src/Jazz/Compiler/Parser/Context\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ParserContext|StatementContext)$' },
   { module = '^src/Jazz/Compiler/Parser/Lexer\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (LexerError)$' },
-  { module = '^src/Jazz/Compiler/Parser/Operator\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (Associativity|OperatorInfo|OperatorTable)$' },
+  { module = '^src/Jazz/Compiler/Operator\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (Associativity|OperatorInfo)$' },
   { module = '^src/Jazz/Compiler/Parser/TokenParser\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ParserError)$' },
-  { module = '^src/Jazz/Compiler/PatternCoverage\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ConstructorWitnessName|DataConstructorInventory|VisibleConstructor)$' },
-  { module = '^src/Jazz/Compiler/Prelude\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (PreparedPrelude|ResolvedPrelude)$' },
+  { module = '^src/Jazz/Compiler/Validation/PatternCoverage\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (ConstructorWitnessName)$' },
+  { module = '^src/Jazz/Compiler/Prelude\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (PreludeSource)$' },
   { module = '^src/Jazz/Compiler/Profiling\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (CompilerStage|CompilerStageBoundary)$' },
-  { module = '^src/Jazz/Compiler/Runtime/Engine\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (RuntimeResultObligation)$' },
-  { module = '^src/Jazz/Compiler/Runtime/Observation\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(RuntimeObservationResult value\)|RuntimeApplicationKind|RuntimeBuiltinKind|RuntimeConstructionKind|RuntimeDeferredCacheKind|RuntimeHostOperationKind|RuntimeObservationRequest|RuntimeProfileEvent|RuntimeProfileFrame|RuntimeTermination)$' },
-  { module = '^src/Jazz/Compiler/Runtime/Types\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (DeferredHostBindingKey|DeferredHostScopeId|ModuleEvaluationMode|RuntimeConstructorShape|RuntimeExplicitResultHints|RuntimeFloatMetadata|RuntimeIntMetadata)$' },
-  { module = '^src/Jazz/Compiler/RuntimeHost\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (HostIOCategory|RuntimeHostExit)$' },
-  { module = '^src/Jazz/Compiler/SemanticFacts\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (AnalyzedNumericConstraint|AnalyzedPrimitiveConstraint|AnalyzedScheme|AnalyzedSchemeConstraint|EvidenceReference|PatternConstructorFact|PatternRefutability|SemanticFactInvariantFailure|SemanticInstantiation)$' },
-  { module = '^src/Jazz/Compiler/TypeInference/DiagnosticCause\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(TypeErrorCause typeValue\))$' },
-  { module = '^src/Jazz/Compiler/TypeInference/Pattern\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (PatternBindings)$' },
-  { module = '^src/Jazz/Compiler/TypeInference/Result\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (InferenceResult)$' },
-  { module = '^src/Jazz/Compiler/SemanticDeclarations\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (SignatureTypeFailure)$' },
-  { module = '^src/Jazz/Compiler/TypeInference/Traversal\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (InferenceMode)$' },
-  { module = '^src/Jazz/Compiler/TypeRepresentation\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(SignatureConstraint typeName variable\)|\(SignatureConstraint typeName\)|\(SignaturePayload typeName variable tokenName\)|\(SignatureToken name\)|\(SignatureType typeName variable\)|\(SignatureType typeName\)|SignatureToken)$' },
-  { module = '^src/Jazz/Compiler/WarningConfig\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (WarningSettings)$' },
-  { module = '^src/Jazz/Compiler/SemanticDeclarations\.hs$', instance = '(^|=> )(Ord IntegerLiteralRange|Traversable SchemePrimitiveConstraint)$' },
+  { module = '^src/Jazz/Compiler/Runtime/Observation\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(RuntimeObservationResult value\)|RuntimeApplicationKind|RuntimeBuiltinKind|RuntimeConstructionKind|RuntimeDeferredCacheKind|RuntimeHostOperationKind|RuntimeObservationRequest|RuntimeProfileEvent|RuntimeTermination)$' },
+  { module = '^src/Jazz/Compiler/Runtime/Host\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (HostIOCategory)$' },
+  { module = '^src/Jazz/Compiler/SemanticFacts\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (SemanticFactInvariantFailure)$' },
+  { module = '^src/Jazz/Compiler/Diagnostics/Cause\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(TypeErrorCause typeValue\))$' },
+  { module = '^src/Jazz/Compiler/Checking/Result\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (CheckResult|\(CheckResult artifact\))$' },
+  { module = '^src/Jazz/Compiler/TypeRepresentation\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (\(SignatureConstraint typeName variable\)|\(SignatureConstraint typeName\)|\(SignaturePayload typeName variable\))$' },
+  { module = '^src/Jazz/Compiler/Diagnostics/Warnings\.hs$', instance = '(^|=> )(Eq|Ord|Show|Generic|NFData|Enum|Bounded|Functor|Foldable|Traversable) (WarningSettings)$' },
+  { module = '^src/Jazz/Compiler/SemanticDeclarations\.hs$', instance = '(^|=> )(Ord IntegerLiteralRange)$' },
   # Literal construction interfaces used by test/tooling clients.
-  { instance = '^IsString (Identifier|UnresolvedName)$' },
-  # Megaparsec stream/error interfaces, including its optional default renderer.
-  { instance = '^ShowErrorComponent (LexerError|ParserError)$' },
-  { instance = '^(VisualStream|TraversableStream) TokenStream$' },
+  { instance = '^IsString Identifier$' },
 ]

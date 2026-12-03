@@ -1,0 +1,4 @@
+class Equatable(a) { }.
+impl Equatable(Int) {
+equals = __kernel_equalsInt64.
+}.

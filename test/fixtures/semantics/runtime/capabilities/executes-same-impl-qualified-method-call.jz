@@ -1,0 +1,9 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+notEquals : a -> a -> Bool.
+}.
+impl RuntimeEq(Int) {
+equals = __kernel_equalsInt64.
+notEquals = \(left, right) -> RuntimeEq::equals left right != True.
+}.
+RuntimeEq::notEquals 1 2.

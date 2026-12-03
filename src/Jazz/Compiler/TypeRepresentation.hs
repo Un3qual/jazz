@@ -12,14 +12,16 @@
 module Jazz.Compiler.TypeRepresentation
   ( InferenceVariable (..),
     NumericType (..),
+    SchemeBinderId (..),
     SemanticType (.., SemanticList, SemanticData),
     Kind (..),
     semanticApplicationSpine,
     substituteSemanticVariables,
-    SignatureConstraint (..),
+    traverseSemanticSubstitution,
+    traverseTypeLeaves,
+    Constraint (..),
     SignaturePayload (..),
-    SignatureToken (..),
-    SignatureType (..),
+    SignatureType,
   )
 where
 
@@ -31,7 +33,7 @@ import Data.Bitraversable
     bifoldMapDefault,
     bimapDefault,
   )
-import Data.Text (Text)
+import Data.Functor.Identity (Identity (..))
 import GHC.Generics (Generic)
 
 -- | Nominal identity for a solver-owned type variable.
@@ -46,6 +48,12 @@ newtype InferenceVariable = InferenceVariable Int
 
 instance Show InferenceVariable where
   show (InferenceVariable variable) = show variable
+
+-- | A binder within one declaration, distinct from solver metavariables.
+newtype SchemeBinderId = SchemeBinderId Int
+  deriving stock (Eq, Generic, Ord, Show)
+  deriving newtype (Enum, Num)
+  deriving anyclass (NFData)
 
 -- | Fixed-width numeric types supported throughout the compiler pipeline.
 data NumericType
@@ -72,12 +80,10 @@ data Kind variable
   deriving stock (Eq, Ord, Show, Functor, Foldable, Traversable, Generic)
   deriving anyclass (NFData)
 
--- | Recursive semantic type shape used by inference and analyzed facts.
--- Parameters distinguish nominal type identities and inference variables.
+-- | Recursive type shape shared by signatures and inference.
+-- Parameters distinguish source names, nominal identities and variable domains.
 data SemanticType typeName variable
-  = SemanticInt
-  | SemanticFloat
-  | SemanticNumeric NumericType
+  = SemanticNumeric NumericType
   | SemanticBool
   | SemanticChar
   | SemanticText
@@ -101,7 +107,9 @@ pattern SemanticData name arguments <- (semanticApplicationSpine -> (SemanticNam
   where
     SemanticData name arguments = foldl SemanticApplication (SemanticNamedConstructor name) arguments
 
-semanticApplicationSpine :: SemanticType name variable -> (SemanticType name variable, [SemanticType name variable])
+semanticApplicationSpine ::
+  SemanticType name variable ->
+  (SemanticType name variable, [SemanticType name variable])
 semanticApplicationSpine = go []
   where
     go arguments (SemanticApplication constructor argument) = go (argument : arguments) constructor
@@ -114,137 +122,60 @@ instance Bifoldable SemanticType where
   bifoldMap = bifoldMapDefault
 
 instance Bitraversable SemanticType where
-  bitraverse mapTypeName mapVariable semanticType =
-    case semanticType of
-      SemanticInt -> pure SemanticInt
-      SemanticFloat -> pure SemanticFloat
-      SemanticNumeric numericType -> pure (SemanticNumeric numericType)
-      SemanticBool -> pure SemanticBool
-      SemanticChar -> pure SemanticChar
-      SemanticText -> pure SemanticText
-      SemanticListConstructor -> pure SemanticListConstructor
-      SemanticNamedConstructor name -> SemanticNamedConstructor <$> mapTypeName name
-      SemanticApplication constructor argument ->
-        SemanticApplication <$> bitraverse mapTypeName mapVariable constructor <*> bitraverse mapTypeName mapVariable argument
-      SemanticTuple elementTypes ->
-        SemanticTuple <$> traverse (bitraverse mapTypeName mapVariable) elementTypes
-      SemanticFunction argumentType resultType ->
-        SemanticFunction
-          <$> bitraverse mapTypeName mapVariable argumentType
-          <*> bitraverse mapTypeName mapVariable resultType
-      SemanticVariable variable -> SemanticVariable <$> mapVariable variable
+  bitraverse names variables =
+    traverseTypeLeaves (fmap SemanticNamedConstructor . names) (fmap SemanticVariable . variables)
 
 -- | Substitute variables without changing semantic type names or structure.
-substituteSemanticVariables :: (variable -> SemanticType name replacement) -> SemanticType name variable -> SemanticType name replacement
-substituteSemanticVariables replace typeValue = case typeValue of
-  SemanticInt -> SemanticInt
-  SemanticFloat -> SemanticFloat
-  SemanticNumeric numeric -> SemanticNumeric numeric
-  SemanticBool -> SemanticBool
-  SemanticChar -> SemanticChar
-  SemanticText -> SemanticText
-  SemanticListConstructor -> SemanticListConstructor
-  SemanticNamedConstructor name -> SemanticNamedConstructor name
-  SemanticApplication constructor argument -> SemanticApplication (recur constructor) (recur argument)
-  SemanticTuple elements -> SemanticTuple (map recur elements)
-  SemanticFunction argument result -> SemanticFunction (recur argument) (recur result)
-  SemanticVariable variable -> replace variable
+substituteSemanticVariables ::
+  (variable -> SemanticType name replacement) ->
+  SemanticType name variable ->
+  SemanticType name replacement
+substituteSemanticVariables replace = runIdentity . traverseSemanticSubstitution (Identity . replace)
+
+-- | Insert replacements as-is, with effects owned by the variable callback.
+traverseSemanticSubstitution ::
+  (Applicative f) =>
+  (variable -> f (SemanticType name replacement)) ->
+  SemanticType name variable ->
+  f (SemanticType name replacement)
+traverseSemanticSubstitution = traverseTypeLeaves (pure . SemanticNamedConstructor)
+
+-- | Replace either leaf with a complete type; inserted trees are not revisited.
+traverseTypeLeaves ::
+  (Applicative f) =>
+  (name -> f (SemanticType replacementName replacementVariable)) ->
+  (variable -> f (SemanticType replacementName replacementVariable)) ->
+  SemanticType name variable ->
+  f (SemanticType replacementName replacementVariable)
+traverseTypeLeaves names variables typeValue = case typeValue of
+  SemanticNumeric numeric -> pure (SemanticNumeric numeric)
+  SemanticBool -> pure SemanticBool
+  SemanticChar -> pure SemanticChar
+  SemanticText -> pure SemanticText
+  SemanticListConstructor -> pure SemanticListConstructor
+  SemanticNamedConstructor name -> names name
+  SemanticApplication constructor argument -> SemanticApplication <$> recur constructor <*> recur argument
+  SemanticTuple elements -> SemanticTuple <$> traverse recur elements
+  SemanticFunction argument result -> SemanticFunction <$> recur argument <*> recur result
+  SemanticVariable variable -> variables variable
   where
-    recur = substituteSemanticVariables replace
+    recur = traverseTypeLeaves names variables
+{-# INLINEABLE traverseTypeLeaves #-}
 
--- | Recursive syntax shared by surface and resolved signatures. The first
--- parameter identifies named types; the second identifies type variables.
-data SignatureType typeName variable
-  = TypeInt
-  | TypeFloat
-  | TypeNumeric NumericType
-  | TypeBool
-  | TypeChar
-  | TypeText
-  | TypeVariable variable
-  | TypeName typeName
-  | TypeApplication typeName [SignatureType typeName variable]
-  | TypeList (SignatureType typeName variable)
-  | TypeTuple [SignatureType typeName variable]
-  | TypeFunction
-      (SignatureType typeName variable)
-      (SignatureType typeName variable)
-  deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
-  deriving anyclass (NFData)
-
-instance Bifunctor SignatureType where
-  bimap = bimapDefault
-
-instance Bifoldable SignatureType where
-  bifoldMap = bifoldMapDefault
-
-instance Bitraversable SignatureType where
-  bitraverse mapTypeName mapVariable signatureType =
-    case signatureType of
-      TypeInt -> pure TypeInt
-      TypeFloat -> pure TypeFloat
-      TypeNumeric numericType -> pure (TypeNumeric numericType)
-      TypeBool -> pure TypeBool
-      TypeChar -> pure TypeChar
-      TypeText -> pure TypeText
-      TypeVariable variable -> TypeVariable <$> mapVariable variable
-      TypeName typeName -> TypeName <$> mapTypeName typeName
-      TypeApplication typeName arguments ->
-        TypeApplication
-          <$> mapTypeName typeName
-          <*> traverse (bitraverse mapTypeName mapVariable) arguments
-      TypeList innerType ->
-        TypeList <$> bitraverse mapTypeName mapVariable innerType
-      TypeTuple elementTypes ->
-        TypeTuple <$> traverse (bitraverse mapTypeName mapVariable) elementTypes
-      TypeFunction argumentType resultType ->
-        TypeFunction
-          <$> bitraverse mapTypeName mapVariable argumentType
-          <*> bitraverse mapTypeName mapVariable resultType
+-- | Authored signature payloads use the same tree with source-name variables.
+type SignatureType = SemanticType
 
 -- | A capability name applied to signature arguments.
-data SignatureConstraint typeName variable
-  = SignatureConstraint typeName [SignatureType typeName variable]
-  deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
+data Constraint className argument
+  = Constraint className argument
+  deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
-instance Bifunctor SignatureConstraint where
-  bimap = bimapDefault
-
-instance Bifoldable SignatureConstraint where
-  bifoldMap = bifoldMapDefault
-
-instance Bitraversable SignatureConstraint where
-  bitraverse mapTypeName mapVariable (SignatureConstraint typeName arguments) =
-    SignatureConstraint
-      <$> mapTypeName typeName
-      <*> traverse (bitraverse mapTypeName mapVariable) arguments
-
--- | Tokenized fallback for unsupported signature surfaces.
-data SignatureToken name
-  = SignatureNameToken name
-  | SignatureIntToken Integer
-  | SignatureArrowToken
-  | SignatureAtToken
-  | SignatureColonToken
-  | SignatureLParenToken
-  | SignatureRParenToken
-  | SignatureLBraceToken
-  | SignatureRBraceToken
-  | SignatureLBracketToken
-  | SignatureRBracketToken
-  | SignatureCommaToken
-  | SignatureOperatorToken Text
-  | SignatureOtherToken Text
-  deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
-  deriving anyclass (NFData)
-
--- | Structured supported signatures plus tokenized unsupported syntax.
-data SignaturePayload typeName variable tokenName
+-- | Syntactically valid signatures, checked semantically during inference.
+data SignaturePayload typeName variable
   = SignatureType (SignatureType typeName variable)
   | ConstrainedSignature
-      [SignatureConstraint typeName variable]
+      [Constraint typeName (SignatureType typeName variable)]
       (SignatureType typeName variable)
-  | UnsupportedSignature [SignatureToken tokenName]
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)

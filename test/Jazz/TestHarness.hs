@@ -1,7 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.TestHarness
-  ( NamedTest,
+  ( noPreludeOptions,
+    testModulePath,
+    NamedTest,
+    firstSecondarySpan,
     assertContains,
     assertDiagnosticContains,
     assertEqual,
@@ -23,21 +26,25 @@ where
 import Control.Exception (Exception, catch, throwIO)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.DiagnosticCatalog
-  ( diagnosticCodeText,
-  )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     SourceSpan,
     diagnosticCode,
     diagnosticPrimarySpan,
-    diagnosticRelatedSpan,
+    diagnosticSecondaryLabels,
     diagnosticSubject,
+    labelSpan,
     sourceSpanStart,
+  )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( diagnosticCodeText,
   )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Driver (CompilerOptions (..), PreludeSource (PreludeAbsent), defaultCompilerOptions)
+import Jazz.Compiler.Modules.Identity (ModulePath)
+import Jazz.Compiler.Modules.Resolver (parseModulePathText)
 import System.Exit (exitFailure, exitSuccess)
 
 newtype TestFailure = TestFailure Text
@@ -172,7 +179,7 @@ assertSingleDiagnosticRelatedStart :: Text -> SourceSpan -> [Diagnostic] -> IO (
 assertSingleDiagnosticRelatedStart label expectedSpan diagnostics =
   case diagnostics of
     [diagnostic] ->
-      assertEqual label (Just expectedSpan) (sourceSpanStart <$> diagnosticRelatedSpan diagnostic)
+      assertEqual label True (expectedSpan `elem` map (sourceSpanStart . labelSpan) (diagnosticSecondaryLabels diagnostic))
     _ ->
       failTest
         ( label
@@ -199,3 +206,15 @@ assertSingleErrorContains = assertSingleDiagnosticContains
 
 failTest :: Text -> IO a
 failTest = throwIO . TestFailure
+
+noPreludeOptions :: CompilerOptions
+noPreludeOptions = defaultCompilerOptions {compilerPrelude = PreludeAbsent}
+
+-- Authored test inputs use the same validated path boundary as the CLI.
+testModulePath :: Text -> ModulePath
+testModulePath = either (error . Text.unpack . renderDiagnostic) id . parseModulePathText
+
+firstSecondarySpan :: Diagnostic -> Maybe SourceSpan
+firstSecondarySpan diagnostic = case diagnosticSecondaryLabels diagnostic of
+  [] -> Nothing
+  label : _ -> Just (labelSpan label)

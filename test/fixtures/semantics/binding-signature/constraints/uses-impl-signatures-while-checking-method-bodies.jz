@@ -1,0 +1,15 @@
+class Check(a) {
+check : a -> Bool.
+notCheck : a -> Bool.
+}.
+impl Check(Int) {
+check = \(candidate) -> True.
+notCheck = \(candidate) -> __kernel_equalsBool (Check::check candidate) False.
+}.
+impl Check(Bool) {
+check = \(candidate) -> False.
+notCheck = \(candidate) -> __kernel_equalsBool (Check::check candidate) False.
+}.
+result : Bool.
+result = Check::notCheck 1.
+result.

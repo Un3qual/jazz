@@ -1,0 +1,13 @@
+data Wrap a = Wrap Int64 a.
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag(Wrap(Int)) {
+flag = \(wrap) -> True.
+}.
+impl RuntimeFlag(Wrap(Int32)) {
+flag = \(wrap) -> False.
+}.
+wrapped : Wrap(Int).
+wrapped = Wrap 1 1.
+(RuntimeFlag::flag) wrapped.

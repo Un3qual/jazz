@@ -58,7 +58,7 @@ each capability. `Text` ordering is lexicographic by Unicode scalar value.
 `Char` ordering uses its scalar value. `show` produces the same stable value
 syntax used by runtime rendering, while defaults are zero-like values.
 
-The prelude also exposes `filter`, `hd`, `tl`, `print!`, target-named
+The prelude also exposes `filter`, `hd`, `tl`, target-named
 numeric conversions from `toInt8` through `toFloat64`, and the aliases `toInt`
 and `toFloat`. Use generic methods for shared collection behavior and qualified
 module functions for specialized operations. Kernel bridge names are implementation details and are visible

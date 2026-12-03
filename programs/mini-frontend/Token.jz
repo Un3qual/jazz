@@ -9,7 +9,7 @@ module Token {
     | PlusToken
     | UnknownToken Text.
 
-  classifyToken :: Text -> Token.
+  classifyToken : Text -> Token.
   classifyToken = \(text) -> if text == "let" then
     LetToken
     else if text == "=" then
@@ -24,12 +24,12 @@ module Token {
               NameToken text
               else UnknownToken text.
 
-  classifyTokensReversed :: [Text] -> [Token] -> [Token].
-  classifyTokensReversed = \(texts, reversed) -> case texts {
-    | [] -> reversed
-    | [text | rest] -> classifyTokensReversed rest (List::prepend (classifyToken text) reversed)
+  classifyTokensReversed : [Text] -> [Token] -> [Token].
+  classifyTokensReversed = \(texts, reversed) -> case texts of {
+    | [] -> reversed.
+    | [text | rest] -> classifyTokensReversed rest (List::prepend (classifyToken text) reversed).
   }.
 
-  classifyTokens :: [Text] -> [Token].
+  classifyTokens : [Text] -> [Token].
   classifyTokens = \(texts) -> List::reverse (classifyTokensReversed texts []).
 }

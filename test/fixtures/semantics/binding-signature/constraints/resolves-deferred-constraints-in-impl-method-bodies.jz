@@ -1,0 +1,7 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+class Use(a) { use : a -> a. }.
+impl Use(Bool) { use = id. }.
+candidate = 1.

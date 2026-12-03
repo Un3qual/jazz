@@ -67,6 +67,10 @@ Rendered values use stable Jazz-like syntax:
 ### `Float`
 
 `Float` is the default-width floating alias for IEEE binary64 `Float64`.
+Unsuffixed fractional literals such as `1.5` always have this type. Use `1.5f16`
+or `1.5f32` for narrower literals, or an explicit conversion such as
+`toFloat32 1.5`. A signature cannot change the width of a floating literal,
+including inside a block, collection, branch, or function body.
 
 ### `Float16`
 
@@ -94,27 +98,38 @@ the same `()` spelling.
 
 ## Numeric values and conversion
 
-Integers use arbitrary-size runtime storage until a concrete numeric target
-applies. Width-specific integral operations enforce their ranges. Same-width
+Integer literals must fit their inferred integral type; unconstrained literals
+default to `Int64`. Width-specific integral operations enforce their ranges. Same-width
 `Float16`, `Float32`, and `Float64` arithmetic preserves that width, with
 deterministic target rounding. Arithmetic overflow is checked at runtime with
 `E3025`, including operations whose operands are both literals. Literal operands
 outside the expected type's range are rejected during type checking.
 
 Operators and named functions use the same argument rules. Concrete operands of
-different numeric types require explicit conversion. An uncommitted literal can
-be inferred at the required type under the ordinary literal rules. Infix syntax,
+different numeric types require explicit conversion. An uncommitted integer literal can
+be inferred at the required type under the ordinary integer literal rules. Infix syntax,
 operator values, sections and aliases have no separate promotion exceptions.
 
 The bundled Prelude exposes `toInt8`, `toInt16`, `toInt32`, `toInt64`,
 `toUInt8`, `toUInt16`, `toUInt32`, `toUInt64`, `toFloat16`, `toFloat32`, and
-`toFloat64`; `toInt` and `toFloat` alias the 64-bit targets. These conversions
-accept numeric inputs only. Integral targets are exact and range-checked;
+`toFloat64`; `toInt` and `toFloat` alias the 64-bit targets. Each destination
+has an ordinary class, such as `ToInt8(a)`, with supplied implementations for
+every built-in numeric source type. Integral targets are exact and range-checked;
 float-to-integer conversion additionally requires a finite integral value.
 Floating targets round deterministically and diagnose overflow instead of
-producing infinity. Statically known invalid conversions are compile-time
-errors; invalid dynamic narrowing or float-to-integer conversion fails at
-runtime with `E3024`.
+producing infinity. Conversion values are checked when the call executes,
+including literal arguments and calls through aliases or higher-order functions.
+Invalid narrowing or float-to-integer conversion fails at runtime with `E3024`.
+For example, `toUInt8 256` compiles and fails when evaluated; an unexecuted
+branch containing that call does not fail. Invalid source types and literals
+outside their own type remain compile-time errors.
+
+Conversions use the value after rounding to its declared floating width. The
+original decimal spelling does not affect later conversions. For example,
+`0.99999999999999999` is represented as `1.0` and converts to integer `1`;
+`9223372036854775807.0` rounds outside Int64's range and cannot convert to Int64.
+Use an integer literal when an exact integer boundary is needed. Authored
+floating literals outside their own width's range still fail before rounding.
 
 Division by integer zero or either signed floating zero is a runtime error.
 
@@ -128,6 +143,8 @@ implementation; callable types have no bundled equality implementation.
 ## Runtime failures
 
 Pattern matching is structural and ordered. A dynamic failure that cannot be
-rejected statically produces a fatal diagnostic with a stable code. Host I/O
+rejected statically produces a fatal diagnostic with a stable code and the
+operation's source location. Demanding a failed binding again reuses the original
+failure and location without repeating its effects. Host I/O
 failures are values where recovery is possible; the public contracts are in
 [IO](../standard-library/io.md) and [IOError](../standard-library/io-error.md).

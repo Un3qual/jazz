@@ -1,0 +1,3 @@
+class Equatable(a) { equals : a -> a -> Bool. }.
+ambiguous = \(x) -> x == x.
+ambiguous.

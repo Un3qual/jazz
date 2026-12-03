@@ -202,7 +202,7 @@ class ExampleRunnerTests(unittest.TestCase):
 
     def test_accepts_supported_warning_flags(self) -> None:
         for warning_flag in (
-            "-Wsame-scope-rebinding",
+            "-Wunused-binding",
             "-Wno-shadowing-outer-scope",
             "-Werror=unused-binding",
             "-Werror",

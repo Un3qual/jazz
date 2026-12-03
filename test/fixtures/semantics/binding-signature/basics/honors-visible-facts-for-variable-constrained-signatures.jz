@@ -1,0 +1,7 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+impl Equatable(Bool) { }.
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+x = id 1.
+y = id True.

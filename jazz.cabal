@@ -27,6 +27,7 @@ extra-doc-files:
 extra-source-files:
     .gitignore
     .hlint.yaml
+    .hlint-compiler.yaml
     weeder-production.toml
     weeder.toml
     examples/README.md
@@ -46,6 +47,7 @@ extra-source-files:
     editors/vscode-jazz/fixtures/*.jz
     editors/vscode-jazz/fixtures/*.jz.txt
     test/fixtures/runtime-observation/**/*.jz
+    test/fixtures/semantics/**/*.jz
     AGENTS.md
     flake.nix
     flake.lock
@@ -53,6 +55,7 @@ extra-source-files:
     cabal.project.profile-hotspots
     cabal.project.profile-stages
     scripts/*.py
+    scripts/*.mjs
     scripts/*.sh
     scripts/ci/*.sh
 
@@ -92,99 +95,113 @@ library jazz-internal
   exposed-modules:
       Jazz.CLI.Main
       Jazz.Compiler.AST
-      Jazz.Compiler.Analyzer
-      Jazz.Compiler.Analyzer.UnusedBindings
+      Jazz.Compiler.Validation.BindingWarnings
       Jazz.Compiler.BuiltinCatalog
       Jazz.Compiler.BundledPrelude
-      Jazz.Compiler.CapabilityFacts
-      Jazz.Compiler.Diagnostics
+      Jazz.Compiler.Identity
+      Jazz.Compiler.Lowering
+        Jazz.Compiler.DictionaryRecipe
+    Jazz.Compiler.Diagnostics
+      Jazz.Compiler.Diagnostics.Catalog
+      Jazz.Compiler.Diagnostics.Runtime
+      Jazz.Compiler.Diagnostics.Syntax
+      Jazz.Compiler.Diagnostics.Modules
+      Jazz.Compiler.Diagnostics.Cause
+      Jazz.Compiler.Diagnostics.Declarations
       Jazz.Compiler.Diagnostics.Render
-      Jazz.Compiler.Diagnostics.Strictness
-      Jazz.Compiler.DiagnosticCatalog
+      Jazz.Compiler.Diagnostics.TypeRendering
+      Jazz.Compiler.Diagnostics.Warnings
       Jazz.Compiler.Driver
+      Jazz.Compiler.EffectMarker
       Jazz.Compiler.Force
       Jazz.Compiler.FractionalLiteral
       Jazz.Compiler.Identifier
-      Jazz.Compiler.Literal
+      Jazz.Compiler.Invariant
+      Jazz.Compiler.Keywords
       Jazz.Compiler.KindInference
-      Jazz.Compiler.ModuleGraph
-      Jazz.Compiler.ModuleAnalysis
-      Jazz.Compiler.ModuleIdentity
-      Jazz.Compiler.ModuleExports
-      Jazz.Compiler.ModuleInterface
-      Jazz.Compiler.ModuleCompiler
-      Jazz.Compiler.ModuleResolver
-      Jazz.Compiler.ModuleResolver.Imports
-      Jazz.Compiler.ModuleResolver.Names
-      Jazz.Compiler.ModuleRuntime
+      Jazz.Compiler.LexicalScope
+      Jazz.Compiler.Literal
+      Jazz.Compiler.Modules.Compiler
+      Jazz.Compiler.Modules.Exports
+      Jazz.Compiler.Modules.Resolved
+      Jazz.Compiler.Modules.Resolved.Internal
+      Jazz.Compiler.Modules.Identity
+      Jazz.Compiler.Modules.ImportScope
+      Jazz.Compiler.Modules.Interface
+      Jazz.Compiler.Modules.Resolver
+      Jazz.Compiler.Modules.Resolver.Imports
+      Jazz.Compiler.Modules.Resolver.Names
+      Jazz.Compiler.Modules.Resolver.NameScope
+      Jazz.Compiler.Modules.Resolver.Syntax
+      Jazz.Compiler.Modules.Runtime
       Jazz.Compiler.Name
+      Jazz.Compiler.Operator
+      Jazz.Compiler.OperatorSpelling
       Jazz.Compiler.Parser
-      Jazz.Compiler.Parser.AST
-      Jazz.Compiler.Parser.Context
-      Jazz.Compiler.Parser.CapabilityDeclaration
       Jazz.Compiler.Parser.Declaration
-      Jazz.Compiler.Parser.DeclarationTokens
       Jazz.Compiler.Parser.Expression
       Jazz.Compiler.Parser.Failure
       Jazz.Compiler.Parser.Lexer
-      Jazz.Compiler.Parser.Lower
+      Jazz.Compiler.Parser.Literal
       Jazz.Compiler.Parser.ModuleDeclaration
-      Jazz.Compiler.Parser.Operator
       Jazz.Compiler.Parser.Pattern
       Jazz.Compiler.Parser.Signature
+      Jazz.Compiler.Parser.Syntax
       Jazz.Compiler.Parser.TokenParser
       Jazz.Compiler.Parser.TokenStream
-      Jazz.Compiler.Pattern
-      Jazz.Compiler.PatternCoverage
-      Jazz.Compiler.PreludeContract
+      Jazz.Compiler.Validation.PatternCoverage
       Jazz.Compiler.Prelude
       Jazz.Compiler.Profiling
-      Jazz.Compiler.Purity
-      Jazz.Compiler.RecursiveBindings
       Jazz.Compiler.Runtime
+      Jazz.Compiler.Runtime.Callable
+      Jazz.Compiler.Runtime.Cell
+      Jazz.Compiler.Runtime.Dictionaries
       Jazz.Compiler.Runtime.Engine
-      Jazz.Compiler.Runtime.HostEvaluation
-      Jazz.Compiler.Runtime.Outcome
+      Jazz.Compiler.Runtime.Executable
+      Jazz.Compiler.Runtime.Host
+      Jazz.Compiler.Runtime.Numeric
       Jazz.Compiler.Runtime.Observation
-      Jazz.Compiler.Runtime.Observation.Profile
+      Jazz.Compiler.Runtime.Observation.ProfileEncoding
       Jazz.Compiler.Runtime.Observation.Render
+      Jazz.Compiler.Runtime.Outcome
       Jazz.Compiler.Runtime.Primitives
-      Jazz.Compiler.Runtime.Request
-      Jazz.Compiler.Runtime.ScopePlan
+      Jazz.Compiler.Runtime.Rendering
+      Jazz.Compiler.Runtime.ScopeCells
       Jazz.Compiler.Runtime.Semantics
       Jazz.Compiler.Runtime.Types
-      Jazz.Compiler.RuntimeHost
-      Jazz.Compiler.CoreIdentity
       Jazz.Compiler.SemanticDeclarations
       Jazz.Compiler.SemanticFacts
-      Jazz.Compiler.SignatureRendering
-      Jazz.Compiler.SourceProgram
+      Jazz.Compiler.SourceRead
       Jazz.Compiler.SourceSpan
-      Jazz.Compiler.SourceUnitOwnership
-      Jazz.Compiler.StableSet
-      Jazz.Compiler.TypeInference
-      Jazz.Compiler.TypeInference.Analyzed
+      Jazz.Compiler.SourceUnit
+      Jazz.Compiler.Checking
+      Jazz.Compiler.Validation
       Jazz.Compiler.TypeInference.Capabilities
-      Jazz.Compiler.TypeInference.DiagnosticCause
-      Jazz.Compiler.TypeInference.Diagnostics
-      Jazz.Compiler.TypeInference.Environment
-      Jazz.Compiler.TypeInference.Interface
+      Jazz.Compiler.TypeInference.Computation
+      Jazz.Compiler.Validation.Purity
+      Jazz.Compiler.TypeInference.Evidence
       Jazz.Compiler.TypeInference.Instantiation
-      Jazz.Compiler.TypeInference.ImplChecking
+      Jazz.Compiler.TypeInference.ModuleBindings
       Jazz.Compiler.TypeInference.Pattern
-      Jazz.Compiler.TypeInference.Result
-      Jazz.Compiler.TypeInference.Scope
-      Jazz.Compiler.TypeInference.Signature
-      Jazz.Compiler.TypeInference.State
+      Jazz.Compiler.CheckedSyntax
+      Jazz.Compiler.Checking.Result
+      Jazz.Compiler.TypeInference.Schemes
+      Jazz.Compiler.TypeInference.TypeElaboration
       Jazz.Compiler.TypeInference.Solver
-      Jazz.Compiler.TypeInference.Traversal
+      Jazz.Compiler.TypeInference.State
       Jazz.Compiler.TypeInference.TypeOps
       Jazz.Compiler.TypeInference.Types
       Jazz.Compiler.TypeRepresentation
-      Jazz.Compiler.WarningConfig
   other-modules:
-      Jazz.Compiler.TypeInference.Draft
-      Jazz.Compiler.ModuleImportScope
+      Jazz.Compiler.Runtime.Engine.Machine
+      Jazz.Compiler.Modules.Resolver.Exports
+      Jazz.Compiler.Validation.PatternCoverage.Constructors
+      Jazz.Compiler.Validation.PatternCoverage.Pattern
+      Jazz.Compiler.TypeInference.Capabilities.Declarations
+      Jazz.Compiler.TypeInference.ClassDeclarations
+      Jazz.Compiler.TypeInference.Terms
+      Jazz.Compiler.TypeInference.BindingGroups
+      Jazz.Compiler.TypeInference.DeclarationHeaders
   build-depends:
       aeson >= 2.2 && < 2.3,
       base >= 4.22 && < 4.23,
@@ -193,8 +210,11 @@ library jazz-internal
       deepseq >= 1.5 && < 1.6,
       directory >= 1.3 && < 1.4,
       filepath >= 1.5 && < 1.6,
+      generic-lens >= 2.2 && < 2.4,
+      lens >= 5.3 && < 5.4,
       megaparsec >= 9 && < 10,
       parser-combinators >= 1.3 && < 1.4,
+      template-haskell >= 2.24 && < 2.25,
       text >= 2.1 && < 2.2,
       transformers >= 0.6 && < 0.7,
       vector >= 0.13 && < 0.14
@@ -220,11 +240,13 @@ common test-common
   other-modules:
       Jazz.TestCore
       Jazz.TestHarness
+      Jazz.Compiler.Parser.Contract
   default-language: Haskell2010
   build-depends:
       base >= 4.22 && < 4.23,
       bytestring >= 0.12 && < 0.13,
       containers >= 0.8 && < 0.9,
+      deepseq >= 1.5 && < 1.6,
       directory >= 1.3 && < 1.4,
       filepath >= 1.5 && < 1.6,
       jazz:jazz-internal,
@@ -260,6 +282,7 @@ benchmark jazz-bench
   other-modules:
       Jazz.Benchmark.Force
       Jazz.Benchmark.Metadata
+      Jazz.Benchmark.RootAccess
       Jazz.Benchmark.ScaleCases
       Jazz.Benchmark.StageInputs
       Jazz.Benchmark.Stages
@@ -307,6 +330,7 @@ test-suite benchmark-stage-spec
   other-modules:
       Jazz.Benchmark.Force
       Jazz.Benchmark.Metadata
+      Jazz.Benchmark.RootAccess
       Jazz.Benchmark.ScaleCases
       Jazz.Benchmark.StageInputs
       Jazz.Benchmark.Stages
@@ -326,6 +350,7 @@ test-suite runtime-observation-spec
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Runtime/ObservationSpec.hs
   other-modules:
+      Jazz.TestRuntime
       Jazz.Compiler.Runtime.OutcomeTests
       Jazz.Compiler.Runtime.Observation.ProfileTests
       Jazz.Compiler.Runtime.Observation.StatisticsTests
@@ -336,6 +361,7 @@ test-suite runtime-observation-spec
 
 test-suite profiling-spec
   import: test-common
+  other-modules: Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/ProfilingSpec.hs
   build-depends:
@@ -350,6 +376,7 @@ test-suite generated-invariants-spec
 
 test-suite haskell-typeclass-contracts-spec
   import: test-common
+  other-modules: Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/HaskellTypeclassContractsSpec.hs
 
@@ -402,11 +429,13 @@ test-suite module-resolution-spec
 
 test-suite module-exports-spec
   import: test-common
+  other-modules: Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Modules/ModuleExportsSpec.hs
 
 test-suite module-pipeline-contract-spec
   import: test-common
+  other-modules: Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Modules/ModulePipelineContractSpec.hs
 
@@ -434,30 +463,23 @@ test-suite adt-pattern-parser-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/AdtPatternParserSpec.hs
-  other-modules:
-      Jazz.Compiler.Parser.AdtPattern.DeclarationsTests
-      Jazz.Compiler.Parser.AdtPattern.InvalidSyntaxTests
-      Jazz.Compiler.Parser.AdtPattern.PatternsTests
-      Jazz.Compiler.Parser.AdtPattern.Shared
 
 test-suite declaration-parser-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/DeclarationParserSpec.hs
-  other-modules:
-      Jazz.Compiler.Parser.TestSupport
 
 test-suite source-ranges-spec
   import: test-common
+  build-depends: megaparsec >= 9 && < 10
   type: exitcode-stdio-1.0
+  other-modules: Jazz.Compiler.Parser.TestSupport
   main-is: Jazz/Compiler/Parser/SourceRangesSpec.hs
 
 test-suite expression-parser-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/ExpressionParserSpec.hs
-  other-modules:
-      Jazz.Compiler.Parser.TestSupport
 
 test-suite if-expression-parser-spec
   import: test-common
@@ -493,22 +515,15 @@ test-suite parser-foundation-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/ParserFoundationSpec.hs
-  other-modules:
-      Jazz.Compiler.Parser.Foundation.ExpressionsTests
-      Jazz.Compiler.Parser.Foundation.InvalidSyntaxTests
-      Jazz.Compiler.Parser.Foundation.ModulesTests
-      Jazz.Compiler.Parser.Foundation.Shared
-      Jazz.Compiler.Parser.Foundation.SignaturesTests
 
 test-suite pattern-parser-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/PatternParserSpec.hs
-  other-modules:
-      Jazz.Compiler.Parser.TestSupport
 
 test-suite token-parser-spec
   import: test-common
+  build-depends: megaparsec >= 9 && < 10
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Parser/TokenParserSpec.hs
   other-modules:
@@ -530,18 +545,22 @@ test-suite binding-signature-coherence-spec
   main-is: Jazz/Compiler/Semantics/BindingSignatureCoherenceSpec.hs
   other-modules:
       Jazz.Compiler.Semantics.BindingSignature.BasicsTests
+      Jazz.Compiler.Semantics.BindingSignature.ComputationTests
       Jazz.Compiler.Semantics.BindingSignature.ConstraintsTests
       Jazz.Compiler.Semantics.BindingSignature.DiagnosticsTests
       Jazz.Compiler.Semantics.BindingSignature.GeneralizationTests
       Jazz.Compiler.Semantics.BindingSignature.InferenceOwnershipTests
       Jazz.Compiler.Semantics.BindingSignature.RecursionTests
       Jazz.Compiler.Semantics.BindingSignature.Shared
+      Jazz.Repository.Root
+      Jazz.TestSource
 
 test-suite builtin-catalog-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Semantics/BuiltinCatalogSpec.hs
   other-modules:
+      Jazz.TestRuntime
       Jazz.Compiler.Semantics.Runtime.Fixtures
       Jazz.Compiler.Semantics.Runtime.ResolvedFixture
       Jazz.Repository.Root
@@ -577,25 +596,21 @@ test-suite primitive-semantics-spec
       Jazz.Compiler.Semantics.PrimitiveSemantics.ScalarCollection
       Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
 
-test-suite pattern-semantics-spec
-  import: test-common
-  type: exitcode-stdio-1.0
-  main-is: Jazz/Compiler/Semantics/PatternSemanticsSpec.hs
-
 test-suite pattern-coverage-spec
   import: test-common
+  other-modules: Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Semantics/PatternCoverageSpec.hs
 
-test-suite purity-semantics-spec
+test-suite effect-marker-semantics-spec
   import: test-common
   type: exitcode-stdio-1.0
-  main-is: Jazz/Compiler/Semantics/PuritySemanticsSpec.hs
+  main-is: Jazz/Compiler/Semantics/EffectMarkerSemanticsSpec.hs
 
-test-suite rebinding-warning-spec
+test-suite binding-warning-spec
   import: test-common
   type: exitcode-stdio-1.0
-  main-is: Jazz/Compiler/Semantics/RebindingWarningSpec.hs
+  main-is: Jazz/Compiler/Semantics/BindingWarningsSpec.hs
 
 test-suite recursive-bindings-spec
   import: test-common
@@ -606,7 +621,9 @@ test-suite runtime-semantics-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Semantics/RuntimeSemanticsSpec.hs
+  build-depends: deepseq >= 1.5 && < 1.6
   other-modules:
+      Jazz.TestRuntime
       Jazz.Compiler.Semantics.Runtime.CapabilitiesTests
       Jazz.Compiler.Semantics.Runtime.ControlFlowTests
       Jazz.Compiler.Semantics.Runtime.Fixtures
@@ -617,19 +634,19 @@ test-suite runtime-semantics-spec
       Jazz.Compiler.Semantics.Runtime.RenderingTests
       Jazz.Compiler.Semantics.Runtime.ScopeTests
       Jazz.Compiler.Semantics.Runtime.Shared
+      Jazz.Repository.Root
+      Jazz.TestSource
 
 test-suite repository-audit-spec
   import: test-common
   type: exitcode-stdio-1.0
   main-is: Jazz/Repository/AuditSpec.hs
   build-depends:
+      Cabal-syntax >= 3.16 && < 3.17,
       aeson >= 2.2 && < 2.3,
       process >= 1.6 && < 1.7
   other-modules:
       Jazz.Repository.AuthoredSources
       Jazz.Repository.FeatureInventory
-      Jazz.Repository.HaskellSourcePolicy
-      Jazz.Repository.JazzSourceFormat
       Jazz.Repository.OpaqueCarrierContracts
-      Jazz.Repository.PackagePolicy
       Jazz.Repository.Root

@@ -61,20 +61,19 @@ PRELUDE_SIGNATURES = {
     "filter": "(a -> Bool) -> [a] -> [a]",
     "hd": "[a] -> a",
     "tl": "[a] -> [a]",
-    "print!": "a -> a",
-    "toInt8": "@{Num(a)}: a -> Int8",
-    "toInt16": "@{Num(a)}: a -> Int16",
-    "toInt32": "@{Num(a)}: a -> Int32",
-    "toInt64": "@{Num(a)}: a -> Int64",
-    "toUInt8": "@{Num(a)}: a -> UInt8",
-    "toUInt16": "@{Num(a)}: a -> UInt16",
-    "toUInt32": "@{Num(a)}: a -> UInt32",
-    "toUInt64": "@{Num(a)}: a -> UInt64",
-    "toFloat16": "@{Num(a)}: a -> Float16",
-    "toFloat32": "@{Num(a)}: a -> Float32",
-    "toFloat64": "@{Num(a)}: a -> Float64",
-    "toInt": "@{Num(a)}: a -> Int64",
-    "toFloat": "@{Num(a)}: a -> Float64",
+    "toInt8": "@{ToInt8(a)}: a -> Int8",
+    "toInt16": "@{ToInt16(a)}: a -> Int16",
+    "toInt32": "@{ToInt32(a)}: a -> Int32",
+    "toInt64": "@{ToInt64(a)}: a -> Int64",
+    "toUInt8": "@{ToUInt8(a)}: a -> UInt8",
+    "toUInt16": "@{ToUInt16(a)}: a -> UInt16",
+    "toUInt32": "@{ToUInt32(a)}: a -> UInt32",
+    "toUInt64": "@{ToUInt64(a)}: a -> UInt64",
+    "toFloat16": "@{ToFloat16(a)}: a -> Float16",
+    "toFloat32": "@{ToFloat32(a)}: a -> Float32",
+    "toFloat64": "@{ToFloat64(a)}: a -> Float64",
+    "toInt": "@{ToInt64(a)}: a -> Int64",
+    "toFloat": "@{ToFloat64(a)}: a -> Float64",
 }
 
 MODULE_HEADER_RE = re.compile(r"\bmodule\s+\w+\s*\((.*?)\)\s*\{", re.DOTALL)
@@ -86,7 +85,7 @@ DATA_RE = re.compile(
 )
 CONSTRUCTOR_RE = re.compile(r"(?:^|\|)\s*([A-Z][A-Za-z0-9_]*)\b")
 SIGNATURE_RE = re.compile(
-    r"(?m)^\s{2}([a-zA-Z][A-Za-z0-9_!]*)\s*::\s*(.*?)\.\s*$"
+    r"(?m)^\s{2}([a-zA-Z][A-Za-z0-9_!]*)\s*:(?!:)\s*(.*?)\.\s*$"
 )
 
 
@@ -103,7 +102,7 @@ def heading_count(document: str, name: str) -> int:
 
 
 def exact_signature_present(document: str, name: str, signature: str) -> bool:
-    expected = re.escape(f"{name} :: {signature}.")
+    expected = re.escape(f"{name} : {signature}.")
     pattern = re.compile(
         rf"(?m)^(?P<fence>`{{3,}}|~{{3,}})jazz"
         rf"(?P<metadata>(?:[ \t][^\r\n]*)?)\r?\n"

@@ -3,35 +3,35 @@ module Graph {
 
   data PlanState = PlanState [Text] [Text].
 
-  containsText :: Text -> [Text] -> Bool.
-  containsText = \(target, values) -> case values {
-    | [] -> False
-    | [item | rest] -> if item == target then True else containsText target rest
+  containsText : Text -> [Text] -> Bool.
+  containsText = \(target, values) -> case values of {
+    | [] -> False.
+    | [item | rest] -> if item == target then True else containsText target rest.
   }.
 
-  dependenciesFor :: Text -> [(Text, [Text])] -> [Text].
-  dependenciesFor = \(target, graph) -> case graph {
-    | [] -> []
-    | [(name, dependencies) | rest] -> if name == target then dependencies else dependenciesFor target rest
+  dependenciesFor : Text -> [(Text, [Text])] -> [Text].
+  dependenciesFor = \(target, graph) -> case graph of {
+    | [] -> [].
+    | [(name, dependencies) | rest] -> if name == target then dependencies else dependenciesFor target rest.
   }.
 
-  planMany :: [Text] -> [(Text, [Text])] -> [Text] -> [Text] -> PlanState.
-  planMany = \(nodes, graph, visited, reversedOrder) -> case nodes {
-    | [] -> PlanState visited reversedOrder
-    | [node | rest] -> case planNode node graph visited reversedOrder {
-      | PlanState nextVisited nextOrder -> planMany rest graph nextVisited nextOrder
-    }
+  planMany : [Text] -> [(Text, [Text])] -> [Text] -> [Text] -> PlanState.
+  planMany = \(nodes, graph, visited, reversedOrder) -> case nodes of {
+    | [] -> PlanState visited reversedOrder.
+    | [node | rest] -> case planNode node graph visited reversedOrder of {
+      | PlanState nextVisited nextOrder -> planMany rest graph nextVisited nextOrder.
+    }.
   }.
 
-  planNode :: Text -> [(Text, [Text])] -> [Text] -> [Text] -> PlanState.
+  planNode : Text -> [(Text, [Text])] -> [Text] -> [Text] -> PlanState.
   planNode = \(node, graph, visited, reversedOrder) -> if (containsText node visited) then
     PlanState visited reversedOrder
-    else case planMany (dependenciesFor node graph) graph (List::prepend node visited) reversedOrder {
-      | PlanState nextVisited nextOrder -> PlanState nextVisited (List::prepend node nextOrder)
+    else case planMany (dependenciesFor node graph) graph (List::prepend node visited) reversedOrder of {
+      | PlanState nextVisited nextOrder -> PlanState nextVisited (List::prepend node nextOrder).
     }.
 
-  dependencyPlan :: Text -> [(Text, [Text])] -> [Text].
-  dependencyPlan = \(entry, graph) -> case planNode entry graph [] [] {
-    | PlanState visited reversedOrder -> List::reverse reversedOrder
+  dependencyPlan : Text -> [(Text, [Text])] -> [Text].
+  dependencyPlan = \(entry, graph) -> case planNode entry graph [] [] of {
+    | PlanState visited reversedOrder -> List::reverse reversedOrder.
   }.
 }

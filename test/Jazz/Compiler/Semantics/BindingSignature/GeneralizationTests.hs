@@ -11,173 +11,60 @@ import Jazz.Compiler.Diagnostics.Render
   )
 import Jazz.Compiler.Driver
   ( compileErrors,
-    compileSourceWithPrelude,
+    compileSource,
     runCompileErrors,
     runOutput,
     runRuntimeErrors,
-    runSourceWithPrelude,
+    runSource,
   )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Semantics.BindingSignature.Shared
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
+    assertSingleDiagnosticCode,
+    noPreludeOptions,
   )
 
 generalizationTests :: [NamedTest]
 generalizationTests =
-  [ ("source pipeline instantiates ordinary binding schemes per use", testSourceInstantiatesOrdinaryBindingSchemesPerUse),
-    ("source pipeline instantiates signed generic schemes per use", testSourceInstantiatesSignedGenericSchemesPerUse),
-    ("source pipeline instantiates signed generic ADT schemes per use", testSourceInstantiatesSignedGenericAdtSchemesPerUse),
-    ("source pipeline instantiates signed generic constructor aliases per use", testSourceInstantiatesSignedGenericConstructorAliasesPerUse),
-    ("source pipeline instantiates variable constrained signatures per use", testSourceInstantiatesVariableConstrainedSignaturePerUse),
-    ("source pipeline instantiates primitive constrained signatures per use", testSourceInstantiatesPrimitiveConstrainedSignaturePerUse),
-    ("source pipeline applies explicit type application to generalized signatures", testSourceAppliesExplicitTypeApplicationToGeneralizedSignature),
-    ("source pipeline applies explicit named type applications", testSourceAppliesExplicitNamedTypeApplication),
-    ("source pipeline applies nested explicit named type applications", testSourceAppliesNestedExplicitNamedTypeApplication),
-    ("source pipeline applies explicit type application to first source variable", testSourceAppliesExplicitTypeApplicationToFirstSourceVariable),
+  [ ("universal local signatures cannot capture an outer monotype", testUniversalSignatureEscape),
+    ("universal local signatures retain independent quantifiers", testUniversalSignatureControl),
+    ("aliases and returned functions retain ordinary schemes", testAliasAndReturnedFunctionSchemes),
+    ("constraints still reject invalid uses and discarded values", testInvalidAliasAndReturnedConstraints),
+    ("explicit type arguments follow function-type order through methods and aliases", testMethodTypeArgumentOrder),
+    ("source pipeline instantiates ordinary binding schemes per use", withSourceFixture "generalization/instantiates-ordinary-binding-schemes-per-use.jz" assertSourceOk),
+    ("source pipeline instantiates signed generic schemes per use", withSourceFixture "generalization/instantiates-signed-generic-schemes-per-use.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline instantiates signed generic ADT schemes per use", withSourceFixture "generalization/instantiates-signed-generic-adt-schemes-per-use.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline instantiates signed generic constructor aliases per use", withSourceFixture "generalization/instantiates-signed-generic-constructor-aliases-per-use.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline instantiates variable constrained signatures per use", withSourceFixture "generalization/instantiates-variable-constrained-signature-per-use.jz" assertSourceOk),
+    ("source pipeline instantiates ordinary numeric classes per use", withSourceFixture "generalization/instantiates-ordinary-numeric-class-per-use.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline applies explicit type application to generalized signatures", withSourceFixture "generalization/applies-explicit-type-application-to-generalized-signature.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline applies explicit named type applications", withSourceFixture "generalization/applies-explicit-named-type-application.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline applies nested explicit named type applications", withSourceFixture "generalization/applies-nested-explicit-named-type-application.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline applies explicit type application to first source variable", withSourceFixture "generalization/applies-explicit-type-application-to-first-source-variable.jz" assertSourceOkWithoutPrelude),
     ("source pipeline applies explicit type application to inferred type order", testSourceAppliesExplicitTypeApplicationToInferredTypeOrder),
-    ("source pipeline rejects primitive-incompatible explicit type application", testSourceRejectsPrimitiveIncompatibleExplicitTypeApplication),
-    ("source pipeline rejects explicit type application on monomorphic bindings", testSourceRejectsExplicitTypeApplicationOnMonomorphicBinding),
-    ("source pipeline rejects extra explicit type application arguments", testSourceRejectsExtraExplicitTypeApplicationArgument),
-    ("source pipeline does not shift inference variables after rejected variable type application", testSourceRejectsVariableConstrainedTypeApplicationWithoutShiftingState),
-    ("source pipeline retains shared outer variables after rebinding", testSourceRetainsSharedOuterVariableAfterRebinding),
+    ("source pipeline rejects missing instances on explicit type application", withSourceFixture "generalization/rejects-missing-instance-on-explicit-type-application.jz" (`assertSourceSingleErrorContainsWithoutPrelude` "missing impl fact 'Num(Bool)'")),
+    ("source pipeline rejects explicit type application on monomorphic bindings", withSourceFixture "generalization/rejects-explicit-type-application-on-monomorphic-binding.jz" (`assertSourceSingleErrorContains` "explicit type application target must be a generalized binding")),
+    ("source pipeline rejects extra explicit type application arguments", withSourceFixture "generalization/rejects-extra-explicit-type-application-argument.jz" (`assertSourceSingleErrorContainsWithoutPrelude` "explicit type application target must be a generalized binding")),
+    ("signature failure stops the module; successful allocations preserve diagnostic names", testSignatureFailureBoundary),
+    ("source pipeline retains shared outer variables after rebinding", withSourceFixture "generalization/retains-shared-outer-variable-after-rebinding.jz" (`assertSourceErrorContains` "if condition must have type Bool")),
     ("source pipeline removes shadowed outer variables from generalization env", testSourceRemovesShadowedOuterVariableFromGeneralizationEnv),
-    ("source pipeline keeps constructor bindings out of generalization env", testSourceKeepsConstructorBindingsOutOfGeneralizationEnv)
+    ("source pipeline keeps constructor bindings out of generalization env", withSourceFixture "generalization/keeps-constructor-bindings-out-of-generalization-env.jz" assertSourceOkWithoutPrelude)
   ]
-
-testSourceInstantiatesOrdinaryBindingSchemesPerUse :: IO ()
-testSourceInstantiatesOrdinaryBindingSchemesPerUse =
-  assertSourceOk
-    """
-    id = \\(x) -> x.
-    intValue = id 1.
-    boolValue = id True.
-    """
-
-testSourceInstantiatesSignedGenericSchemesPerUse :: IO ()
-testSourceInstantiatesSignedGenericSchemesPerUse =
-  assertSourceOkWithoutPrelude
-    """
-    id :: a -> a.
-    id = \\(x) -> x.
-    intValue = id 1.
-    boolValue = id True.
-    """
-
-testSourceInstantiatesSignedGenericAdtSchemesPerUse :: IO ()
-testSourceInstantiatesSignedGenericAdtSchemesPerUse =
-  assertSourceOkWithoutPrelude
-    ( """
-      data Box a = Box a.
-      keep :: Box(a) -> Box(a).
-      keep = \\(candidate) -> candidate.
-      intBox = keep (Box 1).
-      boolBox = keep (Box True).
-      """
-    )
-
-testSourceInstantiatesSignedGenericConstructorAliasesPerUse :: IO ()
-testSourceInstantiatesSignedGenericConstructorAliasesPerUse =
-  assertSourceOkWithoutPrelude
-    ( """
-      data Box a = Box a.
-      make :: a -> Box(a).
-      make = Box.
-      first = make 1.
-      second = make True.
-      """
-    )
-
-testSourceInstantiatesVariableConstrainedSignaturePerUse :: IO ()
-testSourceInstantiatesVariableConstrainedSignaturePerUse =
-  assertSourceOk
-    """
-    id :: @{Equatable(a)}: a -> a.
-    id = \\(x) -> x.
-    x = id 1.
-    y = id True.
-    """
-
-testSourceInstantiatesPrimitiveConstrainedSignaturePerUse :: IO ()
-testSourceInstantiatesPrimitiveConstrainedSignaturePerUse =
-  assertSourceOkWithoutPrelude
-    """
-    class Num(a) { }.
-    impl Num(Int32) { }.
-    impl Num(Int64) { }.
-    add :: @{Num(a)}: a -> a -> a.
-    add = \\(x, y) -> x + y.
-    a32 :: Int32.
-    a32 = 1.
-    b32 :: Int32.
-    b32 = 2.
-    small = add a32 b32.
-    a64 :: Int64.
-    a64 = 3.
-    b64 :: Int64.
-    b64 = 4.
-    wide = add a64 b64.
-    """
-
-testSourceAppliesExplicitTypeApplicationToGeneralizedSignature :: IO ()
-testSourceAppliesExplicitTypeApplicationToGeneralizedSignature =
-  assertSourceOkWithoutPrelude
-    """
-    class Equatable(a) { }.
-    impl Equatable(Int) { }.
-    id :: @{Equatable(a)}: a -> a.
-    id = \\(x) -> x.
-    candidate = id @Int 1.
-    candidate.
-    """
-
-testSourceAppliesExplicitNamedTypeApplication :: IO ()
-testSourceAppliesExplicitNamedTypeApplication =
-  assertSourceOkWithoutPrelude
-    """
-    data Box a = Box a.
-    identity :: a -> a.
-    identity = \\(candidate) -> candidate.
-    result = identity @Box(Char) (Box 'x').
-    """
-
-testSourceAppliesNestedExplicitNamedTypeApplication :: IO ()
-testSourceAppliesNestedExplicitNamedTypeApplication =
-  assertSourceOkWithoutPrelude
-    ( """
-      data IOError = IOError.
-      data Result a b = Ok a | Err b.
-      identity :: a -> a.
-      identity = \\(candidate) -> candidate.
-      result = identity @Result(IOError, Text) (Err \"bad\").
-      """
-    )
-
-testSourceAppliesExplicitTypeApplicationToFirstSourceVariable :: IO ()
-testSourceAppliesExplicitTypeApplicationToFirstSourceVariable =
-  assertSourceOkWithoutPrelude
-    """
-    class Equatable(a) { }.
-    impl Equatable(Int) { }.
-    choose :: @{Equatable(b)}: b -> a -> b.
-    choose = \\(x, y) -> x.
-    candidate = choose @Int 1 True.
-    candidate.
-    """
 
 testSourceAppliesExplicitTypeApplicationToInferredTypeOrder :: IO ()
 testSourceAppliesExplicitTypeApplicationToInferredTypeOrder = do
   result <-
-    runSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      disabledRuntimeHost
       ( """
         flip = \\(f, x, y) -> f y x.
-        candidate = flip @Int (\\(left, right) -> __kernel_add left 1) True 2.
+        candidate = flip @(Int) (\\(left, right) -> __kernel_addInt64 left 1) True 2.
         candidate.
         """
       )
@@ -185,79 +72,34 @@ testSourceAppliesExplicitTypeApplicationToInferredTypeOrder = do
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "3") (runOutput result)
 
-testSourceRejectsPrimitiveIncompatibleExplicitTypeApplication :: IO ()
-testSourceRejectsPrimitiveIncompatibleExplicitTypeApplication =
-  assertSourceSingleErrorContainsWithoutPrelude
-    """
-    class Num(a) { }.
-    impl Num(Bool) { }.
-    addSelf :: @{Num(a)}: a -> a.
-    addSelf = \\(x) -> __kernel_add x x.
-    bad = addSelf @Bool True.
-    """
-    "primitive numeric constraint"
-
-testSourceRejectsExplicitTypeApplicationOnMonomorphicBinding :: IO ()
-testSourceRejectsExplicitTypeApplicationOnMonomorphicBinding =
-  assertSourceSingleErrorContains
-    """
-    inc :: Int -> Int.
-    inc = \\(x) -> x + 1.
-    candidate = inc @Int 1.
-    """
-    "explicit type application target must be a generalized binding"
-
-testSourceRejectsExtraExplicitTypeApplicationArgument :: IO ()
-testSourceRejectsExtraExplicitTypeApplicationArgument =
-  assertSourceSingleErrorContainsWithoutPrelude
-    """
-    class Equatable(a) { }.
-    impl Equatable(Int) { }.
-    id :: @{Equatable(a)}: a -> a.
-    id = \\(x) -> x.
-    candidate = id @Int @Bool 1.
-    """
-    "explicit type application target must be a generalized binding"
-
-testSourceRejectsVariableConstrainedTypeApplicationWithoutShiftingState :: IO ()
-testSourceRejectsVariableConstrainedTypeApplicationWithoutShiftingState = do
+testSignatureFailureBoundary :: IO ()
+testSignatureFailureBoundary = do
   result <-
-    compileSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       """
-      bad :: @{Equatable(f), Comparable(a)}: f(a) -> a.
+      bad : @{Equatable(f), Comparable(a)}: f(a) -> a.
       bad = \\(x) -> x.
-      use = [] 1.
       """
+  assertSingleDiagnosticCode "failed signature stops the module" "E2009" (compileErrors result)
+  independent <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      "identity = \\(x) -> x. use = identity [] 1."
   assertContains
-    "later diagnostic names its variable independently of earlier allocations"
-    "cannot apply function of type [t0] to argument of type Int"
-    (Text.unlines (map renderDiagnostic (compileErrors result)))
-
-testSourceRetainsSharedOuterVariableAfterRebinding :: IO ()
-testSourceRetainsSharedOuterVariableAfterRebinding =
-  assertSourceErrorContains
-    """
-    outer = \\(x) -> {
-      first = \\(ignored) -> x.
-      second = first.
-      first = 1.
-      third = second.
-      intValue = third True + 1.
-      boolValue = if third False then 1 else 0.
-      (intValue, boolValue).
-    }.
-    outer 7.
-    """
-    "if condition must have type Bool"
+    "variable names are independent of preceding successful allocations"
+    "cannot apply function of type [t0] to argument of type Int64"
+    (Text.unlines (map renderDiagnostic (compileErrors independent)))
 
 testSourceRemovesShadowedOuterVariableFromGeneralizationEnv :: IO ()
 testSourceRemovesShadowedOuterVariableFromGeneralizationEnv = do
   result <-
-    runSourceWithPrelude
-      defaultWarningSettings
-      Nothing
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      disabledRuntimeHost
       """
       outer = \\(x) -> {
         captured = \\(ignored) -> x.
@@ -271,12 +113,82 @@ testSourceRemovesShadowedOuterVariableFromGeneralizationEnv = do
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "(True, 2)") (runOutput result)
 
-testSourceKeepsConstructorBindingsOutOfGeneralizationEnv :: IO ()
-testSourceKeepsConstructorBindingsOutOfGeneralizationEnv =
-  assertSourceOkWithoutPrelude
-    """
-    data Box a = Box a.
-    identity = \\(candidate) -> candidate.
-    intBox = Box (identity 1).
-    boolBox = Box (identity True).
-    """
+-- These compare observable behavior across the syntactic forms that previously
+-- selected different typing rules; they do not inspect inference identifiers.
+testAliasAndReturnedFunctionSchemes :: IO ()
+testAliasAndReturnedFunctionSchemes =
+  mapM_
+    check
+    [ (numeric <> "double = \\(x) -> Num::add x x. (double 1, double 1.5).", "(2, 3.0)"),
+      (numeric <> "saved = { Num::add. }. (saved 1 2, saved 1.5 2.5).", "(3, 4.0)"),
+      ("prepend : a -> [a] -> [a]. prepend = __kernel_listPrependRaw. prepend @Int 1 [].", "[1]"),
+      ("(__kernel_listPrependRaw @Int 1 [], __kernel_hd @Bool [True]).", "([1], True)"),
+      (methods <> "pick = { C::same. }. pick 1 2.", "True"),
+      (methods <> "pick = { local = C::same. local. }. pick 1 2.", "True"),
+      (methods <> "f : Int -> Bool. f = { \\(x) -> C::same x x. }. f 1.", "True"),
+      (methods <> "class D(a) { check : a -> Bool. }. impl D(Int) { check = { \\(x) -> C::same x x. }. }. D::check 1.", "True")
+    ]
+  where
+    numeric = "class Num(a) { add : a -> a -> a. }. impl Num(Int) { add = __kernel_addInt64. }. impl Num(Float) { add = __kernel_addFloat64. }. "
+    methods = "class C(a) { same : a -> a -> Bool. }. impl C(Int) { same = \\(x,y) -> True. }. "
+    check (source, expected) = do
+      result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost source
+      assertEqual source [] (runCompileErrors result)
+      assertEqual source [] (runRuntimeErrors result)
+      assertEqual source (Just expected) (runOutput result)
+
+testInvalidAliasAndReturnedConstraints :: IO ()
+testInvalidAliasAndReturnedConstraints =
+  mapM_
+    check
+    [ ("prepend : Int -> [Int] -> [Int]. prepend = __kernel_listPrependRaw. prepend True [].", "E2006"),
+      ("add : Int -> Int -> Int. add = __kernel_addInt64. add 1.5 2.5.", "E2006"),
+      ("double = \\(x) -> __kernel_addInt64 x x. double True.", "E2006"),
+      ("class C(a) { same : a -> a -> Bool. }. impl C(Int) { same = \\(x,y) -> True. }. { C::same. 1. }.", "E2009"),
+      ("class C(a) { same : a -> a -> Bool. }. impl C(Int) { same = \\(x,y) -> True. }. { C::same. }.", "E2009")
+    ]
+  where
+    check (source, code) = do
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+      assertSingleDiagnosticCode source code (compileErrors result)
+
+testMethodTypeArgumentOrder :: IO ()
+testMethodTypeArgumentOrder =
+  mapM_
+    check
+    [ "C::choose",
+      "if True then C::choose else C::choose",
+      "\\(x, y) -> C::choose x y"
+    ]
+  where
+    declarations = "class C(a) { choose : b -> a -> b. }. impl C(Int) { choose = \\(x, y) -> x. }. "
+    check initializer = do
+      let bindings = "pick = " <> initializer <> ". other = pick. "
+          call = "(C::choose @Bool True 1, pick @Bool True 1, other @Bool True 1)."
+      result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost (declarations <> bindings <> call)
+      assertEqual initializer [] (runCompileErrors result)
+      assertEqual initializer [] (runRuntimeErrors result)
+      assertEqual initializer (Just "(True, True, True)") (runOutput result)
+      rejected <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions (declarations <> bindings <> "other @Int True 1.")
+      assertSingleDiagnosticCode initializer "E2006" (compileErrors rejected)
+
+-- A universal annotation promises every a independently of the enclosing x.
+-- The unsigned version may infer a shared monotype; the annotation may not.
+testUniversalSignatureEscape :: IO ()
+testUniversalSignatureEscape =
+  mapM_
+    (\source -> assertSourceSingleErrorContainsWithoutPrelude source "universal signature")
+    [ "outer = \\(x) -> { f : a -> a. f = \\(v) -> if True then v else g (). g = \\() -> { f x. x. }. f. }.",
+      "f = \\(x) -> { g : a -> a. g = \\(y) -> x. g. }. f True.",
+      "f = \\(x) -> { g : a -> a. g = \\(y) -> { x y. y. }. g. }.",
+      "f = \\(x) -> { g : a -> a. g = \\(y) -> if True then y else x. g. }."
+    ]
+
+testUniversalSignatureControl :: IO ()
+testUniversalSignatureControl =
+  mapM_
+    assertSourceOkWithoutPrelude
+    [ "f = \\(x) -> { g : a -> a. g = \\(y) -> y. (g True, g 1, x). }. f True.",
+      "f : a -> a. f = \\(x) -> { g : a -> a. g = \\(y) -> y. g x. }.",
+      "f = \\(x) -> { g = \\(y) -> x. g. }. f True."
+    ]

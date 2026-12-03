@@ -1,0 +1,85 @@
+# Machine dispatch state. Edit records here; keep execution explanations in prose.
+curation_exhausted = true
+curation = []
+
+ready = []
+
+[[blocked]]
+id = "JN-RUNTIME-CELL-LIFETIME-PLAN-001"
+title = "Consider independent-session runtime value transport"
+blocked_on = "Explicit portability requirement and ownership design"
+reason = "Direct program execution returns output and observations, without published runtime module cells or a resumable program session. Explicit internal allocator ordering and incompatible-participant guards remain for dictionary sharing and lifetime correctness. General cross-allocator or inter-program value transport requires a separate explicit product requirement and ownership contract."
+last_verified = "2026-11-06"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-BOOTSTRAP-INTERPRETER-PROFILE-PLAN-001"
+title = "Reconsider deferred self-hosting"
+blocked_on = "Explicit execution goal and fresh accepted design required"
+reason = "RFC 0022 removes the hosted frontend and its exclusive support, superseding RFC 0016 retention. Maintain the Haskell compiler and Jazz standard library; historical parity and scale plans do not authorize restoration."
+last_verified = "2026-09-15"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-MODULE-REBASE-PLAN-001"
+title = "Design explicit module re-exports and operator transport"
+blocked_on = "No additional accepted module API child"
+reason = "RFC 0021 is implemented through 467fcbfd: explicit re-exports preserve original value, type, class, and runtime identities; qualified operators carry their defining fixity. Rebase verification is recorded in the plan; hosted parity and scale obligations are retired under RFC 0022. Further module API changes need a separate accepted contract."
+last_verified = "2026-09-15"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-USER-DEFINED-OPERATORS-PLAN-001"
+title = "Transport custom operators through explicit module APIs"
+blocked_on = "No additional accepted operator child"
+reason = "Source-local operators, RFC 0020 ordinary dispatch, and RFC 0021 explicit operator import/export with defining fixity are implemented through 467fcbfd. Rebase verification is recorded in the plan; hosted parity and scale obligations are retired under RFC 0022. Further operator changes need a separate accepted contract."
+last_verified = "2026-09-15"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-TYPE-GRAMMAR-CLOSURE-PLAN-001"
+title = "Plan further kind and solver changes"
+blocked_on = "No further accepted solver child"
+reason = "RFC 0019 constructor kinds, canonical applications, generic implementation templates, ordinary method schemes, and evidence are complete, including the dependent library integration. Functional dependencies, associated types, higher-rank types, and additional solver changes require a separate accepted contract."
+last_verified = "2026-09-14"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-PATTERN-FUTURE-FORMS-PLAN-001"
+title = "Plan future pattern forms beyond the active subset"
+blocked_on = "Pattern synonyms explicitly deferred; no candidate child"
+reason = "Literal, wildcard, variable, constructor, exact-length list, cons-like list, fixed-arity tuple, as-patterns, top-level case-arm or-patterns, top-level lambda-parameter or-patterns, and single `if` guards now execute in the active subset. Maintainer confirmed on `2026-06-30` that pattern synonyms should stay blocked for now; reopen only after a separate binder/type/runtime contract names target paths and focused verification."
+last_verified = "2026-06-30"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-PRIMITIVE-SURFACE-EXPANSION-PLAN-001"
+title = "Plan primitive semantics expansion beyond the v1 runtime subset"
+blocked_on = "No accepted primitive delta after host text I/O"
+reason = "The v1 primitive/runtime subset includes integer and floating arithmetic/comparison/equality, ordinary operator functions with explicit mixed numeric conversions and Equatable evidence for list/tuple/ADT equality, validated single-line `Char`/`Text` literals, signatures, literal patterns, strict `Char`/`Text` equality, source rendering, module transport, explicit-import scalar `Text` length/emptiness/uncons, strict UTF-8 host text I/O, arguments, and exit, plus `map`, `filter`, `hd`, `tl`, numeric conversions, defaults, and suffixes. Indexing, slicing, classification, ordering, concatenation/builders, search, bytes/binary I/O, handles, implicit `Char`/`Text` conversion, implicit numeric mixed-width behavior, `Float16`/`Float32` promotion, and broader numeric solver work remain blocked until separate contracts are accepted."
+last_verified = "2026-09-14"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-RUNTIME-PRODUCTIZE-CLOSURE-PLAN-001"
+title = "Productize interpreter-first execution beyond docs closure"
+blocked_on = "Additional runtime product delta beyond compile/run/help/stdin-selector baseline"
+reason = "The runtime/driver active path now has diagnostic-only compile results, run-mode execution, module graph helpers, bundled-prelude reproducibility coverage, explicit CLI help output, and an explicit `-` stdin source selector for standalone compile and `--run`. The interpreter-first compile/run/help/stdin-selector baseline is closed. Additional runtime product work remains blocked until another concrete delta is accepted."
+last_verified = "2026-06-29"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-PURITY-EFFECT-TYPING-PLAN-001"
+title = "Plan full effect typing beyond marker checks"
+blocked_on = "No accepted full effects contract"
+reason = "Interim name-based effect-marker checks, including direct calls and aliases, are implemented. The obsolete print identity stub is removed. Higher-order effects, effect types, inferred effects and effect typing in signatures require a separate accepted design."
+last_verified = "2026-09-29"
+notes = ".codex/execution/blocker-contracts.md"
+
+[[blocked]]
+id = "JN-ABSTRACTION-SEMANTICS-PLAN-001"
+title = "Plan further capability extensions"
+blocked_on = "No additional accepted capability child"
+reason = "RFC 0019 is implemented through 99a15625: generic evidence, constructor kinds, ordinary methods, defaults, superclasses, transitive instances, collection capabilities, Text map, Reduce, and all 183 public renames are verified. Functional dependencies, associated types, multi-parameter classes, Empty, and automatic destination selection remain deferred pending a separate accepted contract."
+last_verified = "2026-09-14"
+notes = ".codex/execution/blocker-contracts.md"

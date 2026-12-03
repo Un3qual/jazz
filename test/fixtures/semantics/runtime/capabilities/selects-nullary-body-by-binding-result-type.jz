@@ -1,0 +1,12 @@
+class RuntimeDefault(a) {
+defaultValue : a.
+}.
+impl RuntimeDefault(Int) {
+defaultValue = 41.
+}.
+impl RuntimeDefault(Bool) {
+defaultValue = True.
+}.
+itemValue : Int.
+itemValue = RuntimeDefault::defaultValue.
+itemValue.

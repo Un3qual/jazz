@@ -1,61 +1,30 @@
-{-# LANGUAGE DataKinds #-}
-
 -- | Named strictness boundaries for compiler phases and benchmarks.
 --
 -- Pure compiler products use their declaration-local 'NFData' contracts.
 -- Runtime output remains deliberately selective: only the rendered result is
--- forced, so closures and unused runtime exports do not need an 'NFData'
--- instance.
+-- forced, so closures do not need an 'NFData' instance.
 module Jazz.Compiler.Force
-  ( forceAnalyzedProgramResult,
-    forceDiagnostic,
-    forceLoweredExpr,
-    forceInferenceResult,
-    forceListWith,
-    forceRuntimeProgramOutputResult,
-    forceSurfaceExpr,
-    forceTokens,
+  ( forceListWith,
+    forceRuntimeOutputResult,
   )
 where
 
 import Control.DeepSeq (rnf)
-import qualified Data.Text as Text
-import Jazz.Compiler.AST (CorePhase (Analyzed, Lowered), Expr)
-import Jazz.Compiler.Diagnostics (Diagnostic)
-import Jazz.Compiler.Diagnostics.Strictness (forceDiagnostic)
-import Jazz.Compiler.ModuleGraph (CoreProgram)
-import Jazz.Compiler.ModuleRuntime (RuntimeProgram (runtimeProgramOutput))
-import Jazz.Compiler.Parser.AST (SurfaceExpr)
-import Jazz.Compiler.Parser.Lexer (Token)
-import Jazz.Compiler.Runtime.Semantics (renderRuntimeValue)
+import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
+import Jazz.Compiler.Runtime.Rendering (renderRuntimeValue)
 import Jazz.Compiler.Runtime.Types (RuntimeValue)
-import Jazz.Compiler.TypeInference.Result (InferenceResult)
 
-forceLoweredExpr :: Expr 'Lowered -> ()
-forceLoweredExpr = rnf
-
-forceTokens :: [Token] -> ()
-forceTokens = rnf
-
-forceSurfaceExpr :: SurfaceExpr -> ()
-forceSurfaceExpr = rnf
-
-forceInferenceResult :: InferenceResult -> ()
-forceInferenceResult = rnf
-
-forceAnalyzedProgramResult :: ([Diagnostic], Maybe (CoreProgram 'Analyzed)) -> ()
-forceAnalyzedProgramResult = rnf
-
-forceRuntimeProgramOutputResult :: Either Diagnostic RuntimeProgram -> ()
-forceRuntimeProgramOutputResult result =
+forceRuntimeOutputResult :: RuntimeOutcome (Maybe RuntimeValue) -> ()
+forceRuntimeOutputResult result =
   case result of
-    Left diagnostic -> forceDiagnostic diagnostic
-    Right runtimeProgram ->
-      maybe () forceRenderedRuntimeValue (runtimeProgramOutput runtimeProgram)
+    RuntimeOutcomeFailed diagnostic -> rnf diagnostic
+    RuntimeOutcomeExited status -> rnf status
+    RuntimeOutcomeCompleted value ->
+      maybe () forceRenderedRuntimeValue value
 
 forceRenderedRuntimeValue :: RuntimeValue -> ()
 forceRenderedRuntimeValue runtimeValue =
-  Text.length (renderRuntimeValue runtimeValue) `seq` ()
+  rnf (renderRuntimeValue runtimeValue)
 
 forceListWith :: (value -> ()) -> [value] -> ()
 forceListWith forceValue values =

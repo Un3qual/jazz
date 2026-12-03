@@ -1,114 +1,96 @@
 data Ordering = LT | EQ | GT.
 
-not :: Bool -> Bool.
+not : Bool -> Bool.
 not = \(condition) -> if condition then False else True.
 
 class Equatable(a) {
-equals :: a -> a -> Bool.
-differs :: a -> a -> Bool.
+equals : a -> a -> Bool.
+differs : a -> a -> Bool.
 differs = \(left, right) -> not (equals left right).
 }.
 class @{Equatable(a)}: Comparable(a) {
-compare :: a -> a -> Ordering.
+compare : a -> a -> Ordering.
 }.
 class Num(a) {
-add :: a -> a -> a.
-subtract :: a -> a -> a.
-multiply :: a -> a -> a.
-divide :: a -> a -> a.
+add : a -> a -> a.
+subtract : a -> a -> a.
+multiply : a -> a -> a.
+divide : a -> a -> a.
 }.
 
 class Integral(a) { }.
 class Fractional(a) { }.
 class Showable(a) {
-show :: a -> Text.
+show : a -> Text.
 }.
 class Default(a) {
-defaultValue :: a.
+defaultValue : a.
 }.
 class Mappable(f) {
-map :: (a -> b) -> f(a) -> f(b).
+map : (a -> b) -> f(a) -> f(b).
 }.
 class Reducible(f) {
-foldLeft :: (b -> a -> b) -> b -> f(a) -> b.
-foldRight :: (a -> b -> b) -> b -> f(a) -> b.
+foldLeft : (b -> a -> b) -> b -> f(a) -> b.
+foldRight : (a -> b -> b) -> b -> f(a) -> b.
 }.
 class Combinable(a) {
-combine :: a -> a -> a.
+combine : a -> a -> a.
 }.
 
-apply :: (a -> b) -> a -> b.
+apply : (a -> b) -> a -> b.
 apply = \(function, argument) -> function argument.
-lessThan :: @{Comparable(a)}: a -> a -> Bool.
-lessThan = \(left, right) -> case compare left right { | LT -> True | EQ -> False | GT -> False }.
-lessThanOrEqual :: @{Comparable(a)}: a -> a -> Bool.
-lessThanOrEqual = \(left, right) -> case compare left right { | LT -> True | EQ -> True | GT -> False }.
-greaterThan :: @{Comparable(a)}: a -> a -> Bool.
-greaterThan = \(left, right) -> case compare left right { | LT -> False | EQ -> False | GT -> True }.
-greaterThanOrEqual :: @{Comparable(a)}: a -> a -> Bool.
-greaterThanOrEqual = \(left, right) -> case compare left right { | LT -> False | EQ -> True | GT -> True }.
+lessThan : @{Comparable(a)}: a -> a -> Bool.
+lessThan = \(left, right) -> case compare left right of { | LT -> True. | EQ -> False. | GT -> False. }.
+lessThanOrEqual : @{Comparable(a)}: a -> a -> Bool.
+lessThanOrEqual = \(left, right) -> case compare left right of { | LT -> True. | EQ -> True. | GT -> False. }.
+greaterThan : @{Comparable(a)}: a -> a -> Bool.
+greaterThan = \(left, right) -> case compare left right of { | LT -> False. | EQ -> False. | GT -> True. }.
+greaterThanOrEqual : @{Comparable(a)}: a -> a -> Bool.
+greaterThanOrEqual = \(left, right) -> case compare left right of { | LT -> False. | EQ -> True. | GT -> True. }.
 
-__prelude_compareText :: Text -> Text -> Ordering.
-__prelude_compareText = \(left, right) -> case __kernel_textUnconsRaw left {
-| [] -> case __kernel_textUnconsRaw right {
-  | [] -> EQ
-  | [(rightFirst, rightRest) | _] -> LT
-  }
-| [(leftFirst, leftRest) | _] -> case __kernel_textUnconsRaw right {
-  | [] -> GT
-  | [(rightFirst, rightRest) | _] -> if __kernel_lessThan (__kernel_charToUInt32 leftFirst) (__kernel_charToUInt32 rightFirst) then LT else if __kernel_greaterThan (__kernel_charToUInt32 leftFirst) (__kernel_charToUInt32 rightFirst) then GT else __prelude_compareText leftRest rightRest
-  }
+__prelude_compareText : Text -> Text -> Ordering.
+__prelude_compareText = \(left, right) -> case __kernel_textUnconsRaw left of {
+| [] -> case __kernel_textUnconsRaw right of {
+  | [] -> EQ.
+  | [(rightFirst, rightRest) | _] -> LT.
+  }.
+| [(leftFirst, leftRest) | _] -> case __kernel_textUnconsRaw right of {
+  | [] -> GT.
+  | [(rightFirst, rightRest) | _] -> if __kernel_lessThanUInt32 (__kernel_charToUInt32 leftFirst) (__kernel_charToUInt32 rightFirst) then LT else if __kernel_greaterThanUInt32 (__kernel_charToUInt32 leftFirst) (__kernel_charToUInt32 rightFirst) then GT else __prelude_compareText leftRest rightRest.
+  }.
 }.
 
-impl Equatable(Int) {
-equals = __kernel_equals.
-}.
-impl Equatable(Float) {
-equals = __kernel_equals.
-}.
 impl Equatable(Bool) {
-equals = __kernel_equals.
+equals = __kernel_equalsBool.
+}.
+__prelude_equalsBoolJazz : Bool -> Bool -> Bool.
+__prelude_equalsBoolJazz = \(left, right) -> if left then right else not right.
+
+__prelude_equalsTextJazz : Text -> Text -> Bool.
+__prelude_equalsTextJazz = \(left, right) -> case __kernel_textUnconsRaw left of {
+| [] -> case __kernel_textUnconsRaw right of {
+  | [] -> True.
+  | [_ | _] -> False.
+  }.
+| [(leftFirst, leftRest) | _] -> case __kernel_textUnconsRaw right of {
+  | [] -> False.
+  | [(rightFirst, rightRest) | _] -> if __kernel_equalsChar leftFirst rightFirst
+      then __prelude_equalsTextJazz leftRest rightRest else False.
+  }.
 }.
 impl Equatable(Char) {
-equals = __kernel_equals.
+equals = __kernel_equalsChar.
 }.
 impl Equatable(Text) {
-equals = __kernel_equals.
-}.
-impl Comparable(Int) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
-}.
-impl Comparable(Float) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+equals = __kernel_equalsText.
 }.
 impl Comparable(Char) {
-compare = \(left, right) -> if __kernel_lessThan (__kernel_charToUInt32 left) (__kernel_charToUInt32 right) then LT else if __kernel_greaterThan (__kernel_charToUInt32 left) (__kernel_charToUInt32 right) then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanUInt32 (__kernel_charToUInt32 left) (__kernel_charToUInt32 right) then LT else if __kernel_greaterThanUInt32 (__kernel_charToUInt32 left) (__kernel_charToUInt32 right) then GT else EQ.
 }.
 impl Comparable(Text) {
 compare = __prelude_compareText.
 }.
-impl Num(Int) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
-}.
 
-impl Num(Float) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
-}.
-
-impl Integral(Int) { }.
-impl Fractional(Float) { }.
-impl Default(Int) {
-defaultValue = 0.
-}.
-impl Default(Float) {
-defaultValue = 0.0.
-}.
 impl Default(Bool) {
 defaultValue = False.
 }.
@@ -118,15 +100,11 @@ defaultValue = '\0'.
 impl Default(Text) {
 defaultValue = "".
 }.
-impl Showable(Int) {
-show = __kernel_renderValue.
-}.
-impl Showable(Float) {
-show = __kernel_renderValue.
-}.
 impl Showable(Bool) {
 show = __kernel_renderValue.
 }.
+__prelude_showBoolJazz : Bool -> Text.
+__prelude_showBoolJazz = \(item) -> if item then "True" else "False".
 impl Showable(Char) {
 show = __kernel_renderValue.
 }.
@@ -134,16 +112,16 @@ impl Showable(Text) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Int8) {
-equals = __kernel_equals.
+equals = __kernel_equalsInt8.
 }.
 impl Comparable(Int8) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanInt8 left right then LT else if __kernel_greaterThanInt8 left right then GT else EQ.
 }.
 impl Num(Int8) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addInt8.
+subtract = __kernel_subtractInt8.
+multiply = __kernel_multiplyInt8.
+divide = __kernel_divideInt8.
 }.
 
 impl Integral(Int8) { }.
@@ -154,16 +132,16 @@ impl Showable(Int8) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Int16) {
-equals = __kernel_equals.
+equals = __kernel_equalsInt16.
 }.
 impl Comparable(Int16) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanInt16 left right then LT else if __kernel_greaterThanInt16 left right then GT else EQ.
 }.
 impl Num(Int16) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addInt16.
+subtract = __kernel_subtractInt16.
+multiply = __kernel_multiplyInt16.
+divide = __kernel_divideInt16.
 }.
 
 impl Integral(Int16) { }.
@@ -174,16 +152,16 @@ impl Showable(Int16) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Int32) {
-equals = __kernel_equals.
+equals = __kernel_equalsInt32.
 }.
 impl Comparable(Int32) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanInt32 left right then LT else if __kernel_greaterThanInt32 left right then GT else EQ.
 }.
 impl Num(Int32) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addInt32.
+subtract = __kernel_subtractInt32.
+multiply = __kernel_multiplyInt32.
+divide = __kernel_divideInt32.
 }.
 
 impl Integral(Int32) { }.
@@ -194,16 +172,16 @@ impl Showable(Int32) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Int64) {
-equals = __kernel_equals.
+equals = __kernel_equalsInt64.
 }.
 impl Comparable(Int64) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanInt64 left right then LT else if __kernel_greaterThanInt64 left right then GT else EQ.
 }.
 impl Num(Int64) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addInt64.
+subtract = __kernel_subtractInt64.
+multiply = __kernel_multiplyInt64.
+divide = __kernel_divideInt64.
 }.
 
 impl Integral(Int64) { }.
@@ -214,16 +192,16 @@ impl Showable(Int64) {
 show = __kernel_renderValue.
 }.
 impl Equatable(UInt8) {
-equals = __kernel_equals.
+equals = __kernel_equalsUInt8.
 }.
 impl Comparable(UInt8) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanUInt8 left right then LT else if __kernel_greaterThanUInt8 left right then GT else EQ.
 }.
 impl Num(UInt8) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addUInt8.
+subtract = __kernel_subtractUInt8.
+multiply = __kernel_multiplyUInt8.
+divide = __kernel_divideUInt8.
 }.
 
 impl Integral(UInt8) { }.
@@ -234,16 +212,16 @@ impl Showable(UInt8) {
 show = __kernel_renderValue.
 }.
 impl Equatable(UInt16) {
-equals = __kernel_equals.
+equals = __kernel_equalsUInt16.
 }.
 impl Comparable(UInt16) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanUInt16 left right then LT else if __kernel_greaterThanUInt16 left right then GT else EQ.
 }.
 impl Num(UInt16) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addUInt16.
+subtract = __kernel_subtractUInt16.
+multiply = __kernel_multiplyUInt16.
+divide = __kernel_divideUInt16.
 }.
 
 impl Integral(UInt16) { }.
@@ -254,16 +232,16 @@ impl Showable(UInt16) {
 show = __kernel_renderValue.
 }.
 impl Equatable(UInt32) {
-equals = __kernel_equals.
+equals = __kernel_equalsUInt32.
 }.
 impl Comparable(UInt32) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanUInt32 left right then LT else if __kernel_greaterThanUInt32 left right then GT else EQ.
 }.
 impl Num(UInt32) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addUInt32.
+subtract = __kernel_subtractUInt32.
+multiply = __kernel_multiplyUInt32.
+divide = __kernel_divideUInt32.
 }.
 
 impl Integral(UInt32) { }.
@@ -274,16 +252,16 @@ impl Showable(UInt32) {
 show = __kernel_renderValue.
 }.
 impl Equatable(UInt64) {
-equals = __kernel_equals.
+equals = __kernel_equalsUInt64.
 }.
 impl Comparable(UInt64) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanUInt64 left right then LT else if __kernel_greaterThanUInt64 left right then GT else EQ.
 }.
 impl Num(UInt64) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addUInt64.
+subtract = __kernel_subtractUInt64.
+multiply = __kernel_multiplyUInt64.
+divide = __kernel_divideUInt64.
 }.
 
 impl Integral(UInt64) { }.
@@ -294,77 +272,82 @@ impl Showable(UInt64) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Float16) {
-equals = __kernel_equals.
+equals = __kernel_equalsFloat16.
 }.
 impl Comparable(Float16) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanFloat16 left right then LT else if __kernel_greaterThanFloat16 left right then GT else EQ.
 }.
 impl Num(Float16) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addFloat16.
+subtract = __kernel_subtractFloat16.
+multiply = __kernel_multiplyFloat16.
+divide = __kernel_divideFloat16.
 }.
 
 impl Fractional(Float16) { }.
 impl Default(Float16) {
-defaultValue = __kernel_toFloat16 0.
+defaultValue = __kernel_convertInt64ToFloat16 0.
 }.
 impl Showable(Float16) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Float32) {
-equals = __kernel_equals.
+equals = __kernel_equalsFloat32.
 }.
 impl Comparable(Float32) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanFloat32 left right then LT else if __kernel_greaterThanFloat32 left right then GT else EQ.
 }.
 impl Num(Float32) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addFloat32.
+subtract = __kernel_subtractFloat32.
+multiply = __kernel_multiplyFloat32.
+divide = __kernel_divideFloat32.
 }.
 
 impl Fractional(Float32) { }.
 impl Default(Float32) {
-defaultValue = __kernel_toFloat32 0.
+defaultValue = __kernel_convertInt64ToFloat32 0.
 }.
 impl Showable(Float32) {
 show = __kernel_renderValue.
 }.
 impl Equatable(Float64) {
-equals = __kernel_equals.
+equals = __kernel_equalsFloat64.
 }.
 impl Comparable(Float64) {
-compare = \(left, right) -> if __kernel_lessThan left right then LT else if __kernel_greaterThan left right then GT else EQ.
+compare = \(left, right) -> if __kernel_lessThanFloat64 left right then LT else if __kernel_greaterThanFloat64 left right then GT else EQ.
 }.
 impl Num(Float64) {
-add = __kernel_add.
-subtract = __kernel_subtract.
-multiply = __kernel_multiply.
-divide = __kernel_divide.
+add = __kernel_addFloat64.
+subtract = __kernel_subtractFloat64.
+multiply = __kernel_multiplyFloat64.
+divide = __kernel_divideFloat64.
 }.
 
 impl Fractional(Float64) { }.
 impl Default(Float64) {
-defaultValue = __kernel_toFloat64 0.
+defaultValue = __kernel_convertInt64ToFloat64 0.
 }.
 impl Showable(Float64) {
 show = __kernel_renderValue.
 }.
 
 impl Equatable(()) {
-equals = __kernel_equals.
+equals = \(left, right) -> True.
 }.
 impl Equatable(Ordering) {
-equals = __kernel_equals.
+equals = \(left, right) -> case (left, right) of {
+| (LT, LT) -> True.
+| (EQ, EQ) -> True.
+| (GT, GT) -> True.
+| _ -> False.
+}.
 }.
 impl @{Equatable(a)}: Equatable([a]) {
-equals = \(left, right) -> case (left, right) {
-| ([], []) -> True
-| ([x | xs], [y | ys]) -> if equals x y then equals xs ys else False
-| _ -> False
+equals = \(left, right) -> case (left, right) of {
+| ([], []) -> True.
+| ([x | xs], [y | ys]) -> if equals x y then equals xs ys else False.
+| _ -> False.
 }.
 }.
 impl @{Equatable(a), Equatable(b)}: Equatable((a, b)) {
@@ -373,13 +356,49 @@ equals = \((a, b), (x, y)) -> if equals a x then equals b y else False.
 impl @{Equatable(a), Equatable(b), Equatable(c)}: Equatable((a, b, c)) {
 equals = \((a, b, c), (x, y, z)) -> if equals a x then if equals b y then equals c z else False else False.
 }.
+__prelude_listReverseJazz : [a] -> [a].
+__prelude_listReverseJazz = \(values) -> __prelude_listReverseFrom values [].
+__prelude_listReverseFrom : [a] -> [a] -> [a].
+__prelude_listReverseFrom = \(values, reversed) -> case values of {
+| [] -> reversed.
+| [first | rest] -> __prelude_listReverseFrom rest (__kernel_listPrependRaw first reversed).
+}.
+
+# The empty branches retain the native diagnostics; nonempty access is Jazz.
+__prelude_hdJazz : [a] -> a.
+__prelude_hdJazz = \(values) -> case values of {
+| [] -> __kernel_hd values.
+| [first | _] -> first.
+}.
+__prelude_tlJazz : [a] -> [a].
+__prelude_tlJazz = \(values) -> case values of {
+| [] -> __kernel_tl values.
+| [_ | rest] -> rest.
+}.
+
+__prelude_listMapJazz : (a -> b) -> [a] -> [b].
+__prelude_listMapJazz = \(transform, values) -> __prelude_listMapFrom transform values [].
+__prelude_listMapFrom : (a -> b) -> [a] -> [b] -> [b].
+__prelude_listMapFrom = \(transform, values, reversed) -> case values of {
+| [] -> __kernel_listReverseRaw reversed.
+| [first | rest] -> __prelude_listMapFrom transform rest (__kernel_listPrependRaw (transform first) reversed).
+}.
+
+__prelude_listFilterJazz : (a -> Bool) -> [a] -> [a].
+__prelude_listFilterJazz = \(predicate, values) -> __prelude_listFilterFrom predicate values [].
+__prelude_listFilterFrom : (a -> Bool) -> [a] -> [a] -> [a].
+__prelude_listFilterFrom = \(predicate, values, reversed) -> case values of {
+| [] -> __kernel_listReverseRaw reversed.
+| [first | rest] -> if predicate first then __prelude_listFilterFrom predicate rest (__kernel_listPrependRaw first reversed) else __prelude_listFilterFrom predicate rest reversed.
+}.
+
 impl Mappable(List) {
 map = __kernel_map.
 }.
 impl Reducible(List) {
-foldLeft = \(step, initial, values) -> case values {
-| [] -> initial
-| [first | rest] -> foldLeft step (step initial first) rest
+foldLeft = \(step, initial, values) -> case values of {
+| [] -> initial.
+| [first | rest] -> foldLeft step (step initial first) rest.
 }.
 foldRight = \(step, initial, values) -> foldLeft (\(acc, item) -> step item acc) initial (__kernel_listReverseRaw values).
 }.
@@ -390,71 +409,142 @@ impl Combinable(Text) {
 combine = __kernel_textAppend.
 }.
 
-__kernel_add = __kernel_add.
-__kernel_subtract = __kernel_subtract.
-__kernel_multiply = __kernel_multiply.
-__kernel_divide = __kernel_divide.
-__kernel_equals = __kernel_equals.
-__kernel_lessThan = __kernel_lessThan.
-__kernel_greaterThan = __kernel_greaterThan.
-__kernel_map = __kernel_map.
-__kernel_filter = __kernel_filter.
-__kernel_hd = __kernel_hd.
-__kernel_tl = __kernel_tl.
-__kernel_print! = __kernel_print!.
-__kernel_toInt8 = __kernel_toInt8.
-__kernel_toInt16 = __kernel_toInt16.
-__kernel_toInt32 = __kernel_toInt32.
-__kernel_toInt64 = __kernel_toInt64.
-__kernel_toUInt8 = __kernel_toUInt8.
-__kernel_toUInt16 = __kernel_toUInt16.
-__kernel_toUInt32 = __kernel_toUInt32.
-__kernel_toUInt64 = __kernel_toUInt64.
-__kernel_toFloat16 = __kernel_toFloat16.
-__kernel_toFloat32 = __kernel_toFloat32.
-__kernel_toFloat64 = __kernel_toFloat64.
-__kernel_listPrependRaw = __kernel_listPrependRaw.
-__kernel_listReverseRaw = __kernel_listReverseRaw.
-__kernel_charToUInt32 = __kernel_charToUInt32.
-__kernel_charFromUInt32Raw = __kernel_charFromUInt32Raw.
-__kernel_charIsAlpha = __kernel_charIsAlpha.
-__kernel_charIsAlphaNum = __kernel_charIsAlphaNum.
-__kernel_charIsDigit = __kernel_charIsDigit.
-__kernel_charIsSpace = __kernel_charIsSpace.
-__kernel_charIsHexDigit = __kernel_charIsHexDigit.
-__kernel_charIsLower = __kernel_charIsLower.
-__kernel_charIsUpper = __kernel_charIsUpper.
-__kernel_charToLower = __kernel_charToLower.
-__kernel_charToUpper = __kernel_charToUpper.
-__kernel_textLength = __kernel_textLength.
-__kernel_textUnconsRaw = __kernel_textUnconsRaw.
-__kernel_textAppend = __kernel_textAppend.
-__kernel_textAppendChar = __kernel_textAppendChar.
-__kernel_textFromChars = __kernel_textFromChars.
-__kernel_textConcat = __kernel_textConcat.
-__kernel_renderValue = __kernel_renderValue.
-__kernel_readTextRaw! = __kernel_readTextRaw!.
-__kernel_writeTextRaw! = __kernel_writeTextRaw!.
-__kernel_readStdinRaw! = __kernel_readStdinRaw!.
-__kernel_writeStdoutRaw! = __kernel_writeStdoutRaw!.
-__kernel_writeStderrRaw! = __kernel_writeStderrRaw!.
-__kernel_arguments! = __kernel_arguments!.
-__kernel_exit! = __kernel_exit!.
-
 filter = __kernel_filter.
 hd = __kernel_hd.
 tl = __kernel_tl.
-print! = __kernel_print!.
-toInt8 = __kernel_toInt8.
-toInt16 = __kernel_toInt16.
-toInt32 = __kernel_toInt32.
-toInt64 = __kernel_toInt64.
-toUInt8 = __kernel_toUInt8.
-toUInt16 = __kernel_toUInt16.
-toUInt32 = __kernel_toUInt32.
-toUInt64 = __kernel_toUInt64.
-toFloat16 = __kernel_toFloat16.
-toFloat32 = __kernel_toFloat32.
-toFloat64 = __kernel_toFloat64.
+class ToInt8(a) { toInt8 : a -> Int8. }.
+class ToInt16(a) { toInt16 : a -> Int16. }.
+class ToInt32(a) { toInt32 : a -> Int32. }.
+class ToInt64(a) { toInt64 : a -> Int64. }.
+class ToUInt8(a) { toUInt8 : a -> UInt8. }.
+class ToUInt16(a) { toUInt16 : a -> UInt16. }.
+class ToUInt32(a) { toUInt32 : a -> UInt32. }.
+class ToUInt64(a) { toUInt64 : a -> UInt64. }.
+class ToFloat16(a) { toFloat16 : a -> Float16. }.
+class ToFloat32(a) { toFloat32 : a -> Float32. }.
+class ToFloat64(a) { toFloat64 : a -> Float64. }.
+
+impl ToInt8(Int8) { toInt8 = __kernel_convertInt8ToInt8. }.
+impl ToInt8(Int16) { toInt8 = __kernel_convertInt16ToInt8. }.
+impl ToInt8(Int32) { toInt8 = __kernel_convertInt32ToInt8. }.
+impl ToInt8(Int64) { toInt8 = __kernel_convertInt64ToInt8. }.
+impl ToInt8(UInt8) { toInt8 = __kernel_convertUInt8ToInt8. }.
+impl ToInt8(UInt16) { toInt8 = __kernel_convertUInt16ToInt8. }.
+impl ToInt8(UInt32) { toInt8 = __kernel_convertUInt32ToInt8. }.
+impl ToInt8(UInt64) { toInt8 = __kernel_convertUInt64ToInt8. }.
+impl ToInt8(Float16) { toInt8 = __kernel_convertFloat16ToInt8. }.
+impl ToInt8(Float32) { toInt8 = __kernel_convertFloat32ToInt8. }.
+impl ToInt8(Float64) { toInt8 = __kernel_convertFloat64ToInt8. }.
+impl ToInt16(Int8) { toInt16 = __kernel_convertInt8ToInt16. }.
+impl ToInt16(Int16) { toInt16 = __kernel_convertInt16ToInt16. }.
+impl ToInt16(Int32) { toInt16 = __kernel_convertInt32ToInt16. }.
+impl ToInt16(Int64) { toInt16 = __kernel_convertInt64ToInt16. }.
+impl ToInt16(UInt8) { toInt16 = __kernel_convertUInt8ToInt16. }.
+impl ToInt16(UInt16) { toInt16 = __kernel_convertUInt16ToInt16. }.
+impl ToInt16(UInt32) { toInt16 = __kernel_convertUInt32ToInt16. }.
+impl ToInt16(UInt64) { toInt16 = __kernel_convertUInt64ToInt16. }.
+impl ToInt16(Float16) { toInt16 = __kernel_convertFloat16ToInt16. }.
+impl ToInt16(Float32) { toInt16 = __kernel_convertFloat32ToInt16. }.
+impl ToInt16(Float64) { toInt16 = __kernel_convertFloat64ToInt16. }.
+impl ToInt32(Int8) { toInt32 = __kernel_convertInt8ToInt32. }.
+impl ToInt32(Int16) { toInt32 = __kernel_convertInt16ToInt32. }.
+impl ToInt32(Int32) { toInt32 = __kernel_convertInt32ToInt32. }.
+impl ToInt32(Int64) { toInt32 = __kernel_convertInt64ToInt32. }.
+impl ToInt32(UInt8) { toInt32 = __kernel_convertUInt8ToInt32. }.
+impl ToInt32(UInt16) { toInt32 = __kernel_convertUInt16ToInt32. }.
+impl ToInt32(UInt32) { toInt32 = __kernel_convertUInt32ToInt32. }.
+impl ToInt32(UInt64) { toInt32 = __kernel_convertUInt64ToInt32. }.
+impl ToInt32(Float16) { toInt32 = __kernel_convertFloat16ToInt32. }.
+impl ToInt32(Float32) { toInt32 = __kernel_convertFloat32ToInt32. }.
+impl ToInt32(Float64) { toInt32 = __kernel_convertFloat64ToInt32. }.
+impl ToInt64(Int8) { toInt64 = __kernel_convertInt8ToInt64. }.
+impl ToInt64(Int16) { toInt64 = __kernel_convertInt16ToInt64. }.
+impl ToInt64(Int32) { toInt64 = __kernel_convertInt32ToInt64. }.
+impl ToInt64(Int64) { toInt64 = __kernel_convertInt64ToInt64. }.
+impl ToInt64(UInt8) { toInt64 = __kernel_convertUInt8ToInt64. }.
+impl ToInt64(UInt16) { toInt64 = __kernel_convertUInt16ToInt64. }.
+impl ToInt64(UInt32) { toInt64 = __kernel_convertUInt32ToInt64. }.
+impl ToInt64(UInt64) { toInt64 = __kernel_convertUInt64ToInt64. }.
+impl ToInt64(Float16) { toInt64 = __kernel_convertFloat16ToInt64. }.
+impl ToInt64(Float32) { toInt64 = __kernel_convertFloat32ToInt64. }.
+impl ToInt64(Float64) { toInt64 = __kernel_convertFloat64ToInt64. }.
+impl ToUInt8(Int8) { toUInt8 = __kernel_convertInt8ToUInt8. }.
+impl ToUInt8(Int16) { toUInt8 = __kernel_convertInt16ToUInt8. }.
+impl ToUInt8(Int32) { toUInt8 = __kernel_convertInt32ToUInt8. }.
+impl ToUInt8(Int64) { toUInt8 = __kernel_convertInt64ToUInt8. }.
+impl ToUInt8(UInt8) { toUInt8 = __kernel_convertUInt8ToUInt8. }.
+impl ToUInt8(UInt16) { toUInt8 = __kernel_convertUInt16ToUInt8. }.
+impl ToUInt8(UInt32) { toUInt8 = __kernel_convertUInt32ToUInt8. }.
+impl ToUInt8(UInt64) { toUInt8 = __kernel_convertUInt64ToUInt8. }.
+impl ToUInt8(Float16) { toUInt8 = __kernel_convertFloat16ToUInt8. }.
+impl ToUInt8(Float32) { toUInt8 = __kernel_convertFloat32ToUInt8. }.
+impl ToUInt8(Float64) { toUInt8 = __kernel_convertFloat64ToUInt8. }.
+impl ToUInt16(Int8) { toUInt16 = __kernel_convertInt8ToUInt16. }.
+impl ToUInt16(Int16) { toUInt16 = __kernel_convertInt16ToUInt16. }.
+impl ToUInt16(Int32) { toUInt16 = __kernel_convertInt32ToUInt16. }.
+impl ToUInt16(Int64) { toUInt16 = __kernel_convertInt64ToUInt16. }.
+impl ToUInt16(UInt8) { toUInt16 = __kernel_convertUInt8ToUInt16. }.
+impl ToUInt16(UInt16) { toUInt16 = __kernel_convertUInt16ToUInt16. }.
+impl ToUInt16(UInt32) { toUInt16 = __kernel_convertUInt32ToUInt16. }.
+impl ToUInt16(UInt64) { toUInt16 = __kernel_convertUInt64ToUInt16. }.
+impl ToUInt16(Float16) { toUInt16 = __kernel_convertFloat16ToUInt16. }.
+impl ToUInt16(Float32) { toUInt16 = __kernel_convertFloat32ToUInt16. }.
+impl ToUInt16(Float64) { toUInt16 = __kernel_convertFloat64ToUInt16. }.
+impl ToUInt32(Int8) { toUInt32 = __kernel_convertInt8ToUInt32. }.
+impl ToUInt32(Int16) { toUInt32 = __kernel_convertInt16ToUInt32. }.
+impl ToUInt32(Int32) { toUInt32 = __kernel_convertInt32ToUInt32. }.
+impl ToUInt32(Int64) { toUInt32 = __kernel_convertInt64ToUInt32. }.
+impl ToUInt32(UInt8) { toUInt32 = __kernel_convertUInt8ToUInt32. }.
+impl ToUInt32(UInt16) { toUInt32 = __kernel_convertUInt16ToUInt32. }.
+impl ToUInt32(UInt32) { toUInt32 = __kernel_convertUInt32ToUInt32. }.
+impl ToUInt32(UInt64) { toUInt32 = __kernel_convertUInt64ToUInt32. }.
+impl ToUInt32(Float16) { toUInt32 = __kernel_convertFloat16ToUInt32. }.
+impl ToUInt32(Float32) { toUInt32 = __kernel_convertFloat32ToUInt32. }.
+impl ToUInt32(Float64) { toUInt32 = __kernel_convertFloat64ToUInt32. }.
+impl ToUInt64(Int8) { toUInt64 = __kernel_convertInt8ToUInt64. }.
+impl ToUInt64(Int16) { toUInt64 = __kernel_convertInt16ToUInt64. }.
+impl ToUInt64(Int32) { toUInt64 = __kernel_convertInt32ToUInt64. }.
+impl ToUInt64(Int64) { toUInt64 = __kernel_convertInt64ToUInt64. }.
+impl ToUInt64(UInt8) { toUInt64 = __kernel_convertUInt8ToUInt64. }.
+impl ToUInt64(UInt16) { toUInt64 = __kernel_convertUInt16ToUInt64. }.
+impl ToUInt64(UInt32) { toUInt64 = __kernel_convertUInt32ToUInt64. }.
+impl ToUInt64(UInt64) { toUInt64 = __kernel_convertUInt64ToUInt64. }.
+impl ToUInt64(Float16) { toUInt64 = __kernel_convertFloat16ToUInt64. }.
+impl ToUInt64(Float32) { toUInt64 = __kernel_convertFloat32ToUInt64. }.
+impl ToUInt64(Float64) { toUInt64 = __kernel_convertFloat64ToUInt64. }.
+impl ToFloat16(Int8) { toFloat16 = __kernel_convertInt8ToFloat16. }.
+impl ToFloat16(Int16) { toFloat16 = __kernel_convertInt16ToFloat16. }.
+impl ToFloat16(Int32) { toFloat16 = __kernel_convertInt32ToFloat16. }.
+impl ToFloat16(Int64) { toFloat16 = __kernel_convertInt64ToFloat16. }.
+impl ToFloat16(UInt8) { toFloat16 = __kernel_convertUInt8ToFloat16. }.
+impl ToFloat16(UInt16) { toFloat16 = __kernel_convertUInt16ToFloat16. }.
+impl ToFloat16(UInt32) { toFloat16 = __kernel_convertUInt32ToFloat16. }.
+impl ToFloat16(UInt64) { toFloat16 = __kernel_convertUInt64ToFloat16. }.
+impl ToFloat16(Float16) { toFloat16 = __kernel_convertFloat16ToFloat16. }.
+impl ToFloat16(Float32) { toFloat16 = __kernel_convertFloat32ToFloat16. }.
+impl ToFloat16(Float64) { toFloat16 = __kernel_convertFloat64ToFloat16. }.
+impl ToFloat32(Int8) { toFloat32 = __kernel_convertInt8ToFloat32. }.
+impl ToFloat32(Int16) { toFloat32 = __kernel_convertInt16ToFloat32. }.
+impl ToFloat32(Int32) { toFloat32 = __kernel_convertInt32ToFloat32. }.
+impl ToFloat32(Int64) { toFloat32 = __kernel_convertInt64ToFloat32. }.
+impl ToFloat32(UInt8) { toFloat32 = __kernel_convertUInt8ToFloat32. }.
+impl ToFloat32(UInt16) { toFloat32 = __kernel_convertUInt16ToFloat32. }.
+impl ToFloat32(UInt32) { toFloat32 = __kernel_convertUInt32ToFloat32. }.
+impl ToFloat32(UInt64) { toFloat32 = __kernel_convertUInt64ToFloat32. }.
+impl ToFloat32(Float16) { toFloat32 = __kernel_convertFloat16ToFloat32. }.
+impl ToFloat32(Float32) { toFloat32 = __kernel_convertFloat32ToFloat32. }.
+impl ToFloat32(Float64) { toFloat32 = __kernel_convertFloat64ToFloat32. }.
+impl ToFloat64(Int8) { toFloat64 = __kernel_convertInt8ToFloat64. }.
+impl ToFloat64(Int16) { toFloat64 = __kernel_convertInt16ToFloat64. }.
+impl ToFloat64(Int32) { toFloat64 = __kernel_convertInt32ToFloat64. }.
+impl ToFloat64(Int64) { toFloat64 = __kernel_convertInt64ToFloat64. }.
+impl ToFloat64(UInt8) { toFloat64 = __kernel_convertUInt8ToFloat64. }.
+impl ToFloat64(UInt16) { toFloat64 = __kernel_convertUInt16ToFloat64. }.
+impl ToFloat64(UInt32) { toFloat64 = __kernel_convertUInt32ToFloat64. }.
+impl ToFloat64(UInt64) { toFloat64 = __kernel_convertUInt64ToFloat64. }.
+impl ToFloat64(Float16) { toFloat64 = __kernel_convertFloat16ToFloat64. }.
+impl ToFloat64(Float32) { toFloat64 = __kernel_convertFloat32ToFloat64. }.
+impl ToFloat64(Float64) { toFloat64 = __kernel_convertFloat64ToFloat64. }.
+
 toInt = toInt64.
 toFloat = toFloat64.

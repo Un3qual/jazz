@@ -12,15 +12,14 @@ where
 import Jazz.Compiler.Driver
   ( compileErrors,
     compileSource,
+    defaultCompilerOptions,
   )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
   ( assertCompileError,
     assertCompileErrorWithBundledPrelude,
     assertCompiles,
     assertCompilesWithBundledPrelude,
-  )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
   )
 import Jazz.TestHarness
   ( NamedTest,
@@ -69,16 +68,16 @@ mixedCollectionTests =
 
 testAcceptsArithmeticIntOperands :: IO ()
 testAcceptsArithmeticIntOperands = do
-  result <- compileSource defaultWarningSettings "(1 + 2) * 3 / 1 - 2."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "(1 + 2) * 3 / 1 - 2."
   assertEqual "compile errors" [] (compileErrors result)
 
 testSourcePipelineTypesPrivateTextTraversalPrimitives :: IO ()
 testSourcePipelineTypesPrivateTextTraversalPrimitives =
   assertCompiles
     """
-    length :: Int.
+    length : Int.
     length = __kernel_textLength \"a\\u{1F642}\".
-    parts :: [(Char, Text)].
+    parts : [(Char, Text)].
     parts = __kernel_textUnconsRaw \"a\\u{1F642}\".
     """
 
@@ -97,25 +96,25 @@ testSourcePipelineTypesCollectionScalarPrimitives :: IO ()
 testSourcePipelineTypesCollectionScalarPrimitives =
   assertCompiles
     ( """
-      items :: [Text].
+      items : [Text].
       items = __kernel_listPrependRaw \"first\" [\"second\"].
-      reversed :: [Text].
+      reversed : [Text].
       reversed = __kernel_listReverseRaw items.
-      scalar :: UInt32.
+      scalar : UInt32.
       scalar = __kernel_charToUInt32 '\\u{1F642}'.
-      decoded :: [Char].
+      decoded : [Char].
       decoded = __kernel_charFromUInt32Raw scalar.
-      classes :: (Bool, Bool, Bool, Bool, Bool, Bool, Bool).
+      classes : (Bool, Bool, Bool, Bool, Bool, Bool, Bool).
       classes = (__kernel_charIsAlpha 'é', __kernel_charIsAlphaNum '9', __kernel_charIsDigit '9', __kernel_charIsSpace '\\t', __kernel_charIsHexDigit 'F', __kernel_charIsLower 'é', __kernel_charIsUpper 'É').
-      lower :: Char.
+      lower : Char.
       lower = __kernel_charToLower 'É'.
-      upper :: Char.
+      upper : Char.
       upper = __kernel_charToUpper 'é'.
-      built :: Text.
+      built : Text.
       built = __kernel_textAppendChar (__kernel_textAppend \"Ja\" \"z\") 'z'.
-      fromChars :: Text.
+      fromChars : Text.
       fromChars = __kernel_textFromChars ['J', 'a', 'z', 'z'].
-      concatenated :: Text.
+      concatenated : Text.
       concatenated = __kernel_textConcat ["Ja", "zz"].
       """
     )
@@ -147,19 +146,19 @@ testSourcePipelineTypesPrivateHostIOPrimitives :: IO ()
 testSourcePipelineTypesPrivateHostIOPrimitives =
   assertCompiles
     ( """
-      read! :: (Bool, Text, Text, Text).
+      read! : (Bool, Text, Text, Text).
       read! = __kernel_readTextRaw! \"source.jz\".
-      write! :: (Bool, Text, Text, Text).
+      write! : (Bool, Text, Text, Text).
       write! = __kernel_writeTextRaw! \"output.txt\" \"Jazz\".
-      stdin! :: (Bool, Text, Text, Text).
+      stdin! : (Bool, Text, Text, Text).
       stdin! = __kernel_readStdinRaw! ().
-      stdout! :: (Bool, Text, Text, Text).
+      stdout! : (Bool, Text, Text, Text).
       stdout! = __kernel_writeStdoutRaw! \"out\".
-      stderr! :: (Bool, Text, Text, Text).
+      stderr! : (Bool, Text, Text, Text).
       stderr! = __kernel_writeStderrRaw! \"err\".
-      args! :: [Text].
+      args! : [Text].
       args! = __kernel_arguments! ().
-      terminated! :: ().
+      terminated! : ().
       terminated! = __kernel_exit! 0.
       """
     )
@@ -186,7 +185,7 @@ testSourcePipelineRejectsInvalidHostIOArguments =
 
 testRejectsArithmeticTypeMismatch :: IO ()
 testRejectsArithmeticTypeMismatch = do
-  result <- compileSource defaultWarningSettings "1 + True."
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "1 + True."
   assertSingleDiagnosticContains
     "arithmetic type error"
     "E2006"

@@ -1,0 +1,15 @@
+class Num(a) { add : a -> a -> a. }.
+impl Num(Int32) { add = __kernel_addInt32. }.
+impl Num(Int64) { add = __kernel_addInt64. }.
+sumValues : @{Num(a)}: a -> a -> a.
+sumValues = Num::add.
+a32 : Int32.
+a32 = 1.
+b32 : Int32.
+b32 = 2.
+small = sumValues a32 b32.
+a64 : Int64.
+a64 = 3.
+b64 : Int64.
+b64 = 4.
+wide = sumValues a64 b64.

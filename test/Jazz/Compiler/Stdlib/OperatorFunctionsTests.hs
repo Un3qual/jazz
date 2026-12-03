@@ -3,6 +3,7 @@
 module Jazz.Compiler.Stdlib.OperatorFunctionsTests (operatorFunctionTests) where
 
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Jazz.Compiler.Driver (runCompileErrors, runRuntimeErrors)
 import Jazz.Compiler.Stdlib.Shared (assertSuccessfulStdlibOutput, runStdlibSource)
 import Jazz.TestHarness (NamedTest, assertEqual, assertSingleDiagnosticCode)
@@ -11,6 +12,7 @@ operatorFunctionTests :: [NamedTest]
 operatorFunctionTests =
   [ ("all operators dispatch through ordinary methods", testOperatorMethods),
     ("operator names respect lexical bindings", testOperatorScope),
+    ("ordinary conversion classes cover every numeric source and destination", testConversionClasses),
     ("dollar conversions retain runtime validation", testDollarConversionValidation),
     ("arithmetic functions retain runtime overflow checks", testArithmeticOverflow)
   ]
@@ -66,7 +68,7 @@ testOperatorScope = do
 rejectsMixedNumericOperands :: Text -> NamedTest
 rejectsMixedNumericOperands expression =
   ( "ordinary numeric argument rules: " <> expression,
-    rejects "E2006" ("left :: Int. left = 1. right :: Float. right = 1.0. " <> expression <> ".")
+    rejects "E2006" ("left : Int. left = 1. right : Float. right = 1.0. " <> expression <> ".")
   )
 
 rejects :: Text -> Text -> IO ()
@@ -86,6 +88,16 @@ testArithmeticOverflow :: IO ()
 testArithmeticOverflow = mapM_ check ["200 + 100", "add 200 100", "0 - 1", "subtract 0 1", "16 * 16", "multiply 16 16"]
   where
     check expression = do
-      result <- runStdlibSource ["OperatorFunctions"] ("module OperatorFunctions { x :: UInt8. x = " <> expression <> ". x. }")
+      result <- runStdlibSource ["OperatorFunctions"] ("module OperatorFunctions { x : UInt8. x = " <> expression <> ". x. }")
       assertEqual "arithmetic compile errors" [] (runCompileErrors result)
       assertSingleDiagnosticCode "arithmetic runtime error" "E3025" (runRuntimeErrors result)
+
+-- Exercise the public methods, including all source dictionaries, in one module.
+testConversionClasses :: IO ()
+testConversionClasses = do
+  let types = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float16", "Float32", "Float64"]
+      calls = ["to" <> target <> " (to" <> source <> " 1)" | source <- types, target <- types]
+      expected = [if "Float" `Text.isPrefixOf` target then "1.0" else "1" | _ <- types, target <- types]
+      tuple items = "(" <> Text.intercalate ", " items <> ")"
+  result <- runStdlibSource ["Conversions"] ("module Conversions { " <> tuple calls <> ". }")
+  assertSuccessfulStdlibOutput (tuple expected) result

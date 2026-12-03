@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | Thin CLI layer that translates arguments, env, and file lookups into the
 -- driver entrypoints used by tests and the executable.
@@ -12,6 +13,7 @@ module Jazz.CLI.Main
     RuntimeStatisticsFormat (..),
     cliExecutionMode,
     cliInput,
+    cliImplementations,
     cliPreludeSelection,
     cliWarningFlags,
     cliWarningsConfigPath,
@@ -19,84 +21,92 @@ module Jazz.CLI.Main
     runCliWith,
     runCliWithHost,
     runCliWithHostAndProfileWriter,
+    writeCliOutput,
     main,
   )
 where
 
+import Control.Applicative ((<|>))
 import Control.Exception
   ( IOException,
+    bracketOnError,
     displayException,
-    evaluate,
-    onException,
     try,
   )
+import Control.Monad (void)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LazyByteString
 import Data.Either (isRight)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf)
-import qualified Data.List.NonEmpty as NonEmpty
-import Data.Maybe (isJust)
+import Data.List (isPrefixOf, stripPrefix)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
-import qualified Data.Text.IO as TextIO
 import Jazz.Compiler.BundledPrelude
-  ( loadBundledPreludeSource,
-  )
-import Jazz.Compiler.DiagnosticCatalog
-  ( ErrorCode (..),
+  ( Implementation (..),
+    LibraryImplementations (..),
+    bundledPreludeSourceFor,
+    defaultLibraryImplementations,
+    parseImplementation,
+    selectBundledLibrarySource,
   )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     DiagnosticOrigin (..),
     mkErrorDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( ErrorCode (..),
+  )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Warnings
+  ( WarningSettings,
+    resolveWarningSettings,
+  )
 import Jazz.Compiler.Driver
   ( CompileResult (..),
-    ResolvedPrelude (..),
+    CompilerOptions (..),
+    PreludeSource (..),
+    RunExecution (..),
     RunResult,
     compileErrors,
-    compileModuleGraphWithResolvedPrelude,
-    compileSourceWithResolvedPrelude,
-    runCompileErrors,
+    compileModuleGraph,
+    compileSource,
     runDiagnostics,
-    runExitStatus,
-    runModuleGraphWithResolvedPreludeAndHostObserved,
-    runOutput,
-    runRuntimeErrors,
+    runExecution,
+    runModuleGraph,
     runRuntimeObservation,
-    runSourceWithResolvedPreludeAndHostObserved,
+    runSource,
   )
-import Jazz.Compiler.ModuleIdentity (modulePathTextSegments)
-import Jazz.Compiler.ModuleResolver
+import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.Modules.Identity (ModulePath, SourceFile, mkSourceFile, standaloneSourceFile)
+import Jazz.Compiler.Modules.Resolver
   ( ModuleResolutionConfig (..),
     parseModulePathText,
+  )
+import Jazz.Compiler.Runtime (renderRuntimeValue)
+import Jazz.Compiler.Runtime.Host
+  ( RuntimeHost (..),
+    disabledRuntimeHost,
+    productionRuntimeHost,
   )
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationReport (..),
     RuntimeObservationRequest (..),
   )
-import Jazz.Compiler.Runtime.Observation.Profile
+import Jazz.Compiler.Runtime.Observation.ProfileEncoding
   ( encodeRuntimeSemanticProfile,
   )
 import Jazz.Compiler.Runtime.Observation.Render
   ( encodeRuntimeObservationJson,
     renderRuntimeObservationHuman,
   )
-import Jazz.Compiler.RuntimeHost
-  ( RuntimeHost (..),
-    disabledRuntimeHost,
-    productionRuntimeHost,
-  )
-import Jazz.Compiler.WarningConfig
-  ( WarningSettings,
-    resolveWarningSettings,
-  )
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile, readSourceHandle)
 import System.Directory
   ( removeFile,
     renameFile,
@@ -108,10 +118,12 @@ import System.FilePath
     takeFileName,
   )
 import System.IO
-  ( hClose,
+  ( Handle,
+    hClose,
     hFlush,
     openBinaryTempFile,
     stderr,
+    stdin,
     stdout,
   )
 
@@ -126,7 +138,7 @@ type RuntimeProfileWriter =
 data CliInput
   = CliStdin
   | CliSourceFile FilePath
-  | CliModuleGraph [Text] [FilePath]
+  | CliModuleGraph ModulePath [FilePath]
   deriving (Eq, Show)
 
 data CliPreludeSelection
@@ -137,10 +149,7 @@ data CliPreludeSelection
 
 data CliExecutionMode
   = CliCompile
-  | CliRun
-  | CliRunWithStatistics RuntimeStatisticsFormat
-  | CliRunWithProfile FilePath
-  | CliRunWithStatisticsAndProfile RuntimeStatisticsFormat FilePath
+  | CliRun (Maybe RuntimeStatisticsFormat) (Maybe FilePath)
   deriving (Eq, Show)
 
 -- | Parsed CLI configuration after argument validation.
@@ -149,6 +158,7 @@ data CliOptions = CliOptions
     cliWarningsConfigPath :: Maybe FilePath,
     cliInput :: CliInput,
     cliPreludeSelection :: CliPreludeSelection,
+    cliImplementations :: LibraryImplementations,
     cliExecutionMode :: CliExecutionMode
   }
   deriving (Eq, Show)
@@ -159,9 +169,10 @@ data RawCliOptions = RawCliOptions
     rawCliRunMode :: Bool,
     rawCliPreludePath :: Maybe FilePath,
     rawCliDisablePrelude :: Bool,
+    rawCliImplementations :: LibraryImplementations,
     rawCliRuntimeStatisticsFormat :: Maybe RuntimeStatisticsFormat,
     rawCliRuntimeProfilePath :: Maybe FilePath,
-    rawCliEntryModule :: Maybe [Text],
+    rawCliEntryModule :: Maybe ModulePath,
     rawCliModuleRoots :: [FilePath],
     rawCliSourcePath :: Maybe FilePath
   }
@@ -186,6 +197,8 @@ helpUsageText =
       "  --run                           Execute source and print the final runtime value.",
       "  --runtime-stats[=human|json]    Report deterministic Jazz runtime statistics.",
       "  --runtime-profile=PATH          Write a deterministic Speedscope profile.",
+      "  --list-implementation=haskell|jazz  Select bundled Prelude/List map and filter.",
+      "  --stdlib-implementation=haskell|jazz  Select list/text/Boolean/hex helpers.",
       "",
       "Source:",
       "  source.jz                       Read one source file instead of stdin.",
@@ -216,75 +229,53 @@ isHelpArg arg =
 cliArgumentDiagnostic :: Text -> Diagnostic
 cliArgumentDiagnostic = mkErrorDiagnostic E5002 ToolingOrigin
 
--- Parse currently supported warning and prelude-loading flags.
+-- Parse input, execution, prelude, and warning options.
 parseCliOptions :: [String] -> Either Diagnostic CliOptions
 parseCliOptions args = do
-  rawOptions <-
-    go
-      (RawCliOptions [] Nothing False Nothing False Nothing Nothing Nothing [] Nothing)
-      args
-  validate rawOptions
+  rawOptions <- go defaultRawCliOptions args
+  validateRawCliOptions rawOptions
   where
-    validate options
-      | rawCliDisablePrelude options && isJust (rawCliPreludePath options) =
-          Left (cliArgumentDiagnostic "cannot combine --prelude with --no-prelude")
-      | isJust (rawCliSourcePath options) && isJust (rawCliEntryModule options) =
-          Left (cliArgumentDiagnostic "cannot combine source file with --entry-module")
-      | not (rawCliRunMode options) && runtimeObservationRequested options =
-          Left (cliArgumentDiagnostic "runtime observation requires --run")
-      | not (null (rawCliModuleRoots options)) && not (isJust (rawCliEntryModule options)) =
-          Left (cliArgumentDiagnostic "cannot use --module-root without --entry-module")
-      | otherwise =
-          Right
-            CliOptions
-              { cliWarningFlags = reverse (rawCliWarningFlags options),
-                cliWarningsConfigPath = rawCliWarningsConfigPath options,
-                cliInput = validatedInput options,
-                cliPreludeSelection = validatedPreludeSelection options,
-                cliExecutionMode = validatedExecutionMode options
-              }
     go options [] = Right options
+    go _ (flag : values)
+      | Just message <- requiredValueMessage flag,
+        missingValue values =
+          Left (cliArgumentDiagnostic message)
     go options ("--warnings-config" : path : rest) =
       go options {rawCliWarningsConfigPath = Just path} rest
-    go _ ("--warnings-config" : []) =
-      Left (cliArgumentDiagnostic "missing path after --warnings-config")
-    go options ("--prelude" : path : rest)
-      | "--" `Text.isPrefixOf` Text.pack path = Left (cliArgumentDiagnostic "missing path after --prelude")
-      | otherwise = go options {rawCliPreludePath = Just path} rest
-    go _ ("--prelude" : []) =
-      Left (cliArgumentDiagnostic "missing path after --prelude")
+    go options ("--prelude" : path : rest) =
+      go options {rawCliPreludePath = Just path} rest
     go options ("--no-prelude" : rest) =
       go options {rawCliDisablePrelude = True} rest
     go options ("--run" : rest) =
       go options {rawCliRunMode = True} rest
+    go options ("--list-implementation" : value : rest) = do
+      implementation <- either (Left . cliArgumentDiagnostic) Right (parseImplementation "list" (Text.pack value))
+      go
+        options {rawCliImplementations = (rawCliImplementations options) {listImplementation = implementation}}
+        rest
+    go options ("--stdlib-implementation" : value : rest) = do
+      implementation <- either (Left . cliArgumentDiagnostic) Right (parseImplementation "stdlib" (Text.pack value))
+      go
+        options {rawCliImplementations = (rawCliImplementations options) {stdlibImplementation = implementation}}
+        rest
     go options ("--runtime-stats" : rest) =
       setRuntimeStatisticsFormat RuntimeStatisticsHuman options
         >>= (`go` rest)
     go options ("--runtime-profile" : profilePath : rest) =
       setRuntimeProfilePath (Text.pack profilePath) options
         >>= (`go` rest)
-    go _ ("--runtime-profile" : _) =
-      Left (cliArgumentDiagnostic "missing path in --runtime-profile=PATH")
-    go options ("--entry-module" : modulePathText : rest) =
-      case parseModulePathText (Text.pack modulePathText) of
-        Left err ->
-          Left err
-        Right modulePath ->
-          go
-            options
-              { rawCliEntryModule =
-                  Just (NonEmpty.toList (modulePathTextSegments modulePath))
-              }
-            rest
-    go _ ("--entry-module" : []) =
-      Left (cliArgumentDiagnostic "missing module path after --entry-module")
+    go options ("--entry-module" : modulePathText : rest) = do
+      modulePath <- parseModulePathText (Text.pack modulePathText)
+      go options {rawCliEntryModule = Just modulePath} rest
     go options ("--module-root" : moduleRoot : rest) =
       go options {rawCliModuleRoots = moduleRoot : rawCliModuleRoots options} rest
-    go _ ("--module-root" : []) =
-      Left (cliArgumentDiagnostic "missing path after --module-root")
     go options (arg : rest)
       | isHelpArg arg =
           go options rest
+      | Just value <- stripPrefix "--list-implementation=" arg =
+          go options ("--list-implementation" : value : rest)
+      | Just value <- stripPrefix "--stdlib-implementation=" arg =
+          go options ("--stdlib-implementation" : value : rest)
       | Just formatName <- Text.stripPrefix "--runtime-stats=" (Text.pack arg) =
           parseRuntimeStatisticsFormat formatName
             >>= \format ->
@@ -306,103 +297,150 @@ parseCliOptions args = do
       | otherwise =
           go options {rawCliSourcePath = Just arg} rest
 
-    runtimeObservationRequested options =
-      isJust (rawCliRuntimeStatisticsFormat options)
-        || isJust (rawCliRuntimeProfilePath options)
+    missingValue [] = True
+    missingValue (value : _) = value /= "-" && "-" `isPrefixOf` value
+    requiredValueMessage flag = case flag of
+      "--warnings-config" -> Just "missing path after --warnings-config"
+      "--prelude" -> Just "missing path after --prelude"
+      "--list-implementation" -> Just "--list-implementation requires haskell or jazz"
+      "--stdlib-implementation" -> Just "--stdlib-implementation requires haskell or jazz"
+      "--runtime-profile" -> Just "missing path in --runtime-profile=PATH"
+      "--entry-module" -> Just "missing module path after --entry-module"
+      "--module-root" -> Just "missing path after --module-root"
+      _ -> Nothing
 
-    parseRuntimeStatisticsFormat formatName =
-      case formatName of
-        "human" -> Right RuntimeStatisticsHuman
-        "json" -> Right RuntimeStatisticsJson
-        _ ->
-          Left
-            ( cliArgumentDiagnostic
-                ( "unknown runtime statistics format '"
-                    <> formatName
-                    <> "'; expected human or json"
-                )
+defaultRawCliOptions :: RawCliOptions
+defaultRawCliOptions =
+  RawCliOptions
+    { rawCliWarningFlags = [],
+      rawCliWarningsConfigPath = Nothing,
+      rawCliRunMode = False,
+      rawCliPreludePath = Nothing,
+      rawCliDisablePrelude = False,
+      rawCliImplementations = defaultLibraryImplementations,
+      rawCliRuntimeStatisticsFormat = Nothing,
+      rawCliRuntimeProfilePath = Nothing,
+      rawCliEntryModule = Nothing,
+      rawCliModuleRoots = [],
+      rawCliSourcePath = Nothing
+    }
+
+validateRawCliOptions :: RawCliOptions -> Either Diagnostic CliOptions
+validateRawCliOptions options
+  | rawCliDisablePrelude options && isJust (rawCliPreludePath options) =
+      Left (cliArgumentDiagnostic "cannot combine --prelude with --no-prelude")
+  | isJust (rawCliSourcePath options) && isJust (rawCliEntryModule options) =
+      Left (cliArgumentDiagnostic "cannot combine source file with --entry-module")
+  | not (rawCliRunMode options) && runtimeObservationRequested options =
+      Left (cliArgumentDiagnostic "runtime observation requires --run")
+  | not (null (rawCliModuleRoots options)) && isNothing (rawCliEntryModule options) =
+      Left (cliArgumentDiagnostic "cannot use --module-root without --entry-module")
+  | otherwise =
+      Right
+        CliOptions
+          { cliWarningFlags = reverse (rawCliWarningFlags options),
+            cliWarningsConfigPath = rawCliWarningsConfigPath options,
+            cliInput = validatedInput options,
+            cliPreludeSelection = validatedPreludeSelection options,
+            cliImplementations = rawCliImplementations options,
+            cliExecutionMode = validatedExecutionMode options
+          }
+
+runtimeObservationRequested :: RawCliOptions -> Bool
+runtimeObservationRequested options =
+  isJust (rawCliRuntimeStatisticsFormat options)
+    || isJust (rawCliRuntimeProfilePath options)
+
+parseRuntimeStatisticsFormat :: Text -> Either Diagnostic RuntimeStatisticsFormat
+parseRuntimeStatisticsFormat formatName =
+  case formatName of
+    "human" -> Right RuntimeStatisticsHuman
+    "json" -> Right RuntimeStatisticsJson
+    _ ->
+      Left
+        ( cliArgumentDiagnostic
+            ( "unknown runtime statistics format '"
+                <> formatName
+                <> "'; expected human or json"
             )
+        )
 
-    setRuntimeStatisticsFormat format options =
-      case rawCliRuntimeStatisticsFormat options of
-        Nothing -> Right options {rawCliRuntimeStatisticsFormat = Just format}
-        Just existingFormat
-          | existingFormat == format -> Right options
-          | otherwise ->
-              Left (cliArgumentDiagnostic "conflicting runtime statistics formats")
+setRuntimeStatisticsFormat :: RuntimeStatisticsFormat -> RawCliOptions -> Either Diagnostic RawCliOptions
+setRuntimeStatisticsFormat format options =
+  case rawCliRuntimeStatisticsFormat options of
+    Nothing -> Right options {rawCliRuntimeStatisticsFormat = Just format}
+    Just existingFormat
+      | existingFormat == format -> Right options
+      | otherwise ->
+          Left (cliArgumentDiagnostic "conflicting runtime statistics formats")
 
-    setRuntimeProfilePath profilePath options
-      | Text.null profilePath =
-          Left (cliArgumentDiagnostic "empty runtime profile path")
-      | otherwise =
-          case rawCliRuntimeProfilePath options of
-            Nothing ->
-              Right options {rawCliRuntimeProfilePath = Just (Text.unpack profilePath)}
-            Just existingPath
-              | existingPath == Text.unpack profilePath -> Right options
-              | otherwise ->
-                  Left (cliArgumentDiagnostic "conflicting runtime profile paths")
-
-    validatedInput options =
-      case rawCliEntryModule options of
-        Just entryModule ->
-          CliModuleGraph
-            entryModule
-            ( case reverse (rawCliModuleRoots options) of
-                [] -> ["."]
-                configuredRoots -> configuredRoots
-            )
+setRuntimeProfilePath :: Text -> RawCliOptions -> Either Diagnostic RawCliOptions
+setRuntimeProfilePath profilePath options
+  | Text.null profilePath =
+      Left (cliArgumentDiagnostic "empty runtime profile path")
+  | otherwise =
+      case rawCliRuntimeProfilePath options of
         Nothing ->
-          case rawCliSourcePath options of
-            Nothing -> CliStdin
-            Just "-" -> CliStdin
-            Just sourcePath -> CliSourceFile sourcePath
+          Right options {rawCliRuntimeProfilePath = Just (Text.unpack profilePath)}
+        Just existingPath
+          | existingPath == Text.unpack profilePath -> Right options
+          | otherwise ->
+              Left (cliArgumentDiagnostic "conflicting runtime profile paths")
 
-    validatedPreludeSelection options
-      | rawCliDisablePrelude options = CliPreludeDisabled
-      | otherwise =
-          case rawCliPreludePath options of
-            Just preludePath -> CliExplicitPrelude preludePath
-            Nothing -> CliDefaultPrelude
+validatedInput :: RawCliOptions -> CliInput
+validatedInput options =
+  case rawCliEntryModule options of
+    Just entryModule ->
+      CliModuleGraph
+        entryModule
+        ( case reverse (rawCliModuleRoots options) of
+            [] -> ["."]
+            configuredRoots -> configuredRoots
+        )
+    Nothing ->
+      case rawCliSourcePath options of
+        Nothing -> CliStdin
+        Just "-" -> CliStdin
+        Just sourcePath -> CliSourceFile sourcePath
 
-    validatedExecutionMode options =
-      case ( rawCliRunMode options,
-             rawCliRuntimeStatisticsFormat options,
-             rawCliRuntimeProfilePath options
-           ) of
-        (False, _, _) -> CliCompile
-        (True, Nothing, Nothing) -> CliRun
-        (True, Just statisticsFormat, Nothing) -> CliRunWithStatistics statisticsFormat
-        (True, Nothing, Just profilePath) -> CliRunWithProfile profilePath
-        (True, Just statisticsFormat, Just profilePath) ->
-          CliRunWithStatisticsAndProfile statisticsFormat profilePath
+validatedPreludeSelection :: RawCliOptions -> CliPreludeSelection
+validatedPreludeSelection options
+  | rawCliDisablePrelude options = CliPreludeDisabled
+  | otherwise =
+      maybe CliDefaultPrelude CliExplicitPrelude (rawCliPreludePath options)
+
+validatedExecutionMode :: RawCliOptions -> CliExecutionMode
+validatedExecutionMode options
+  | rawCliRunMode options =
+      CliRun (rawCliRuntimeStatisticsFormat options) (rawCliRuntimeProfilePath options)
+  | otherwise = CliCompile
 
 -- | End-to-end CLI entrypoint with injectable env/config/source lookups so the
 -- behavior stays testable without shelling out.
 runCliWith ::
   [String] ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO Text ->
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
   IO CliOutput
 runCliWith = runCliWithHost disabledRuntimeHost
 
 runCliWithHost ::
-  RuntimeHost IO ->
+  RuntimeHost ->
   [String] ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO Text ->
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
   IO CliOutput
 runCliWithHost = runCliWithHostAndProfileWriter writeRuntimeProfileAtomically
 
 runCliWithHostAndProfileWriter ::
   RuntimeProfileWriter ->
-  RuntimeHost IO ->
+  RuntimeHost ->
   [String] ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO Text ->
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
   IO CliOutput
 runCliWithHostAndProfileWriter profileWriter host args envLookup fileLookup loadSource = do
   stderrLineState <- newIORef Nothing
@@ -423,11 +461,11 @@ runCliWithHostAndProfileWriter profileWriter host args envLookup fileLookup load
 
 runCliWithHostAndProfileWriterCore ::
   RuntimeProfileWriter ->
-  RuntimeHost IO ->
+  RuntimeHost ->
   [String] ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO Text ->
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
   IO CliOutput
 runCliWithHostAndProfileWriterCore profileWriter host args envLookup fileLookup loadSource
   | any isHelpArg args =
@@ -451,7 +489,8 @@ runCliWithHostAndProfileWriterCore profileWriter host args envLookup fileLookup 
       options <- except (parseCliOptions args)
       settings <- ExceptT (resolveSettings options envLookup fileLookup)
       preludeSource <- ExceptT (resolvePreludeSource options envLookup fileLookup)
-      let observationRequest = cliRuntimeObservationRequest options
+      let compilerOptions = CompilerOptions settings preludeSource (cliRuntimeObservationRequest options)
+          libraryLookup path = selectBundledLibrarySource (cliImplementations options) <$> fileLookup path
           compileOrRun compile run =
             lift $
               if cliExecutionRuns (cliExecutionMode options)
@@ -461,15 +500,21 @@ runCliWithHostAndProfileWriterCore profileWriter host args envLookup fileLookup 
         CliModuleGraph entryModulePath configuredRoots ->
           let config = cliModuleConfig configuredRoots
            in compileOrRun
-                (compileModuleGraphWithResolvedPrelude settings preludeSource config entryModulePath fileLookup)
-                (runModuleGraphWithResolvedPreludeAndHostObserved observationRequest host settings preludeSource config entryModulePath fileLookup)
+                (compileModuleGraph compilerOptions config entryModulePath libraryLookup)
+                ( runModuleGraph
+                    compilerOptions
+                    host
+                    config
+                    entryModulePath
+                    libraryLookup
+                )
         input -> do
-          source <- ExceptT (loadCliSource input fileLookup loadSource)
+          (sourceFile, source) <- ExceptT (loadCliSource input fileLookup loadSource)
           compileOrRun
-            (compileSourceWithResolvedPrelude settings preludeSource source)
-            (runSourceWithResolvedPreludeAndHostObserved observationRequest host settings preludeSource source)
+            (compileSource sourceFile compilerOptions source)
+            (runSource sourceFile compilerOptions host source)
 
-trackRuntimeHostStderr :: IORef (Maybe Bool) -> RuntimeHost IO -> RuntimeHost IO
+trackRuntimeHostStderr :: IORef (Maybe Bool) -> RuntimeHost -> RuntimeHost
 trackRuntimeHostStderr lineState host =
   host
     { runtimeHostWriteStderr = \contents -> do
@@ -485,90 +530,137 @@ trackRuntimeHostStderr lineState host =
 main :: IO ()
 main = do
   args <- getArgs
-  output <- runCliWithHost productionRuntimeHost args lookupEnv readConfigMaybe TextIO.getContents
-  TextIO.hPutStr stdout (cliStdout output)
-  TextIO.hPutStr stderr (cliStderr output)
-  exitWith (toExitCode (cliExitCode output))
+  output <- runCliWithHost productionRuntimeHost args lookupEnv readSourceFile (readSourceHandle stdin)
+  code <- writeCliOutput stdout stderr output
+  exitWith (toExitCode code)
+
+-- | Output is a separate tooling boundary. Catch only I/O failures; asynchronous
+-- cancellation and compiler defects keep their original exception categories.
+writeCliOutput :: Handle -> Handle -> CliOutput -> IO Int
+writeCliOutput outputHandle errorHandle output = do
+  result <- try $ do
+    writeUtf8 outputHandle (cliStdout output)
+    writeUtf8 errorHandle (cliStderr output)
+  case result of
+    Right () -> pure (cliExitCode output)
+    Left failure -> do
+      let diagnostic =
+            mkErrorDiagnostic
+              E5006
+              ToolingOrigin
+              ("CLI output could not be written: " <> Text.pack (displayException (failure :: IOException)))
+      _ <- try (writeUtf8 errorHandle (renderDiagnostic diagnostic <> "\n")) :: IO (Either IOException ())
+      pure 2
+  where
+    writeUtf8 handle contents = do
+      ByteString.hPut handle (TextEncoding.encodeUtf8 contents)
+      hFlush handle
 
 -- | Resolve warning settings using the published precedence order between CLI,
 -- env vars, and config files.
 resolveSettings ::
   CliOptions ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
+  (FilePath -> IO SourceRead) ->
   IO (Either Diagnostic WarningSettings)
 resolveSettings options envLookup configLookup = do
   envWarningFlags <- fmap Text.pack <$> envLookup "JAZZ_WARNING_FLAGS"
   envErrorFlags <- fmap Text.pack <$> envLookup "JAZZ_WARNING_ERROR_FLAGS"
   envConfigPath <- envLookup "JAZZ_WARNING_CONFIG"
   let selectedConfigPath =
-        case cliWarningsConfigPath options of
-          Just cliPath -> ExplicitWarningConfig cliPath
-          Nothing ->
-            case envConfigPath of
-              Just envPath -> ExplicitWarningConfig envPath
-              Nothing -> DefaultWarningConfigProbe ".jazz-warnings"
+        maybe
+          (DefaultWarningConfigProbe ".jazz-warnings")
+          ExplicitWarningConfig
+          (cliWarningsConfigPath options <|> envConfigPath)
   configContentsResult <- loadWarningConfig selectedConfigPath configLookup
   pure (configContentsResult >>= resolveWarningSettings (cliWarningFlags options) envWarningFlags envErrorFlags)
 
 loadWarningConfig ::
   WarningConfigSelection ->
-  (FilePath -> IO (Maybe Text)) ->
+  (FilePath -> IO SourceRead) ->
   IO (Either Diagnostic (Maybe Text))
 loadWarningConfig configSelection configLookup =
   case configSelection of
     ExplicitWarningConfig configPath ->
       fmap Just <$> loadRequiredFile configLookup E5003 ToolingOrigin "warning config" configPath
-    DefaultWarningConfigProbe configPath ->
-      Right <$> configLookup configPath
+    DefaultWarningConfigProbe configPath -> do
+      result <- configLookup configPath
+      pure $ case result of
+        SourceMissing -> Right Nothing
+        SourceLoaded contents -> Right (Just contents)
+        SourceReadFailed reason -> Left (fileReadDiagnostic E5003 ToolingOrigin "warning config" configPath reason)
 
 loadCliSource ::
   CliInput ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO Text ->
-  IO (Either Diagnostic Text)
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
+  IO (Either Diagnostic (SourceFile, Text))
 loadCliSource input fileLookup loadStdin =
   case input of
-    CliStdin -> Right <$> loadStdin
+    CliStdin -> loadStandardInput
     CliSourceFile sourcePath ->
-      loadRequiredFile fileLookup E5004 ToolingOrigin "source" sourcePath
-    CliModuleGraph _ _ -> Right <$> loadStdin
+      fmap (mkSourceFile sourcePath,) <$> loadRequiredFile fileLookup E5004 ToolingOrigin "source" sourcePath
+    CliModuleGraph _ _ -> invariantFailure "module graph passed to standalone CLI source loader"
+  where
+    loadStandardInput =
+      ((standaloneSourceFile,) <$>)
+        <$> loadRequiredSource E5004 ToolingOrigin "source" "<stdin>" loadStdin
 
 -- | Resolve the prelude source according to CLI/env flags, defaulting to the
 -- bundled prelude when neither an explicit path nor `--no-prelude` is given.
 resolvePreludeSource ::
   CliOptions ->
   (String -> IO (Maybe String)) ->
-  (FilePath -> IO (Maybe Text)) ->
-  IO (Either Diagnostic ResolvedPrelude)
+  (FilePath -> IO SourceRead) ->
+  IO (Either Diagnostic PreludeSource)
 resolvePreludeSource options envLookup fileLookup = do
   envPreludePath <- envLookup "JAZZ_PRELUDE"
-  case cliPreludeSelection options of
-    CliPreludeDisabled -> pure (Right PreludeAbsent)
-    CliExplicitPrelude cliPath -> loadRequiredPrelude cliPath
-    CliDefaultPrelude ->
-      case envPreludePath of
-        Just envPath -> loadRequiredPrelude envPath
-        Nothing -> Right . PreludeBundled <$> loadBundledPreludeSource
+  let implementations = cliImplementations options
+      selectedFlag
+        | listImplementation implementations == JazzImplementation = Just "--list-implementation"
+        | stdlibImplementation implementations == JazzImplementation = Just "--stdlib-implementation"
+        | otherwise = Nothing
+  case selectedFlag of
+    Just flag
+      | cliPreludeSelection options /= CliDefaultPrelude || isJust envPreludePath ->
+          pure (Left (cliArgumentDiagnostic (flag <> "=jazz requires the bundled Prelude")))
+    _ -> case cliPreludeSelection options of
+      CliPreludeDisabled -> pure (Right PreludeAbsent)
+      CliExplicitPrelude cliPath -> loadRequiredPrelude cliPath
+      CliDefaultPrelude ->
+        case envPreludePath of
+          Just envPath -> loadRequiredPrelude envPath
+          Nothing -> pure (Right (PreludeBundled (bundledPreludeSourceFor implementations)))
   where
-    loadRequiredPrelude :: FilePath -> IO (Either Diagnostic ResolvedPrelude)
+    loadRequiredPrelude :: FilePath -> IO (Either Diagnostic PreludeSource)
     loadRequiredPrelude preludePath =
-      fmap PreludeExplicit <$> loadRequiredFile fileLookup E0003 CompilationOrigin "prelude" preludePath
+      fmap (PreludeExplicit (mkSourceFile preludePath))
+        <$> loadRequiredFile fileLookup E0003 CompilationOrigin "prelude" preludePath
 
 loadRequiredFile ::
-  (FilePath -> IO (Maybe Text)) ->
+  (FilePath -> IO SourceRead) ->
   ErrorCode ->
   DiagnosticOrigin ->
   Text ->
   FilePath ->
   IO (Either Diagnostic Text)
-loadRequiredFile fileLookup code origin description path = do
-  contents <- fileLookup path
-  pure $
-    maybe
-      (Left (mkErrorDiagnostic code origin (description <> " file could not be read at '" <> Text.pack path <> "'")))
-      Right
-      contents
+loadRequiredFile fileLookup code origin description path =
+  loadRequiredSource code origin description path (fileLookup path)
+
+loadRequiredSource :: ErrorCode -> DiagnosticOrigin -> Text -> FilePath -> IO SourceRead -> IO (Either Diagnostic Text)
+loadRequiredSource code origin description path readSource = do
+  result <- readSource
+  pure $ case result of
+    SourceLoaded contents -> Right contents
+    SourceMissing -> Left (fileReadDiagnostic code origin description path "file does not exist")
+    SourceReadFailed reason -> Left (fileReadDiagnostic code origin description path reason)
+
+fileReadDiagnostic :: ErrorCode -> DiagnosticOrigin -> Text -> FilePath -> Text -> Diagnostic
+fileReadDiagnostic code origin description path reason =
+  mkErrorDiagnostic
+    code
+    origin
+    (description <> " file could not be read at '" <> Text.pack path <> "': " <> reason)
 
 renderCompileResult :: CompileResult -> CliOutput
 renderCompileResult result =
@@ -594,19 +686,12 @@ renderRunResult profileWriter options result = do
           (Just statisticsFormat, Just report) ->
             renderRuntimeStatistics statisticsFormat report
           _ -> ""
-      stdoutOutput =
-        case runExitStatus result of
-          Just _ -> ""
-          Nothing ->
-            case runOutput result of
-              Just value -> value <> "\n"
-              Nothing -> ""
-      exitCode =
-        if null (runCompileErrors result)
-          && null (runRuntimeErrors result)
-          && isRight profileWriteResult
-          then maybe 0 fromInteger (runExitStatus result)
-          else 1
+      (executionCode, stdoutOutput) = case runExecution result of
+        RunNotExecuted -> (1, "")
+        RunRuntimeFailed -> (1, "")
+        RunExited status -> (fromInteger status, "")
+        RunCompleted value -> (0, maybe "" ((<> "\n") . renderRuntimeValue) value)
+      exitCode = if isRight profileWriteResult then executionCode else 1
   pure
     CliOutput
       { cliExitCode = exitCode,
@@ -624,7 +709,11 @@ writeRequestedRuntimeProfile profileWriter options result =
         Nothing ->
           pure
             ( Left
-                (mkErrorDiagnostic E5005 ToolingOrigin "runtime profile was requested but the runtime did not produce one")
+                ( mkErrorDiagnostic
+                    E5005
+                    ToolingOrigin
+                    "runtime profile was requested but the runtime did not produce one"
+                )
             )
     _ -> pure (Right ())
 
@@ -639,39 +728,26 @@ renderRuntimeStatistics statisticsFormat report =
 
 cliRuntimeObservationRequest :: CliOptions -> RuntimeObservationRequest
 cliRuntimeObservationRequest options =
-  case cliExecutionMode options of
-    CliCompile -> RuntimeObservationDisabled
-    CliRun -> RuntimeObservationDisabled
-    CliRunWithStatistics _ -> RuntimeObservationStatistics
-    CliRunWithProfile _ -> RuntimeObservationProfile
-    CliRunWithStatisticsAndProfile _ _ -> RuntimeObservationStatisticsAndProfile
+  case (isJust (cliRuntimeStatisticsFormat options), isJust (cliRuntimeProfilePath options)) of
+    (False, False) -> RuntimeObservationDisabled
+    (True, False) -> RuntimeObservationStatistics
+    (False, True) -> RuntimeObservationProfile
+    (True, True) -> RuntimeObservationStatisticsAndProfile
 
 cliExecutionRuns :: CliExecutionMode -> Bool
-cliExecutionRuns executionMode =
-  case executionMode of
-    CliCompile -> False
-    CliRun -> True
-    CliRunWithStatistics _ -> True
-    CliRunWithProfile _ -> True
-    CliRunWithStatisticsAndProfile _ _ -> True
+cliExecutionRuns executionMode = case executionMode of
+  CliCompile -> False
+  CliRun {} -> True
 
 cliRuntimeStatisticsFormat :: CliOptions -> Maybe RuntimeStatisticsFormat
-cliRuntimeStatisticsFormat options =
-  case cliExecutionMode options of
-    CliRunWithStatistics statisticsFormat -> Just statisticsFormat
-    CliRunWithStatisticsAndProfile statisticsFormat _ -> Just statisticsFormat
-    CliCompile -> Nothing
-    CliRun -> Nothing
-    CliRunWithProfile _ -> Nothing
+cliRuntimeStatisticsFormat options = case cliExecutionMode options of
+  CliCompile -> Nothing
+  CliRun statistics _ -> statistics
 
 cliRuntimeProfilePath :: CliOptions -> Maybe FilePath
-cliRuntimeProfilePath options =
-  case cliExecutionMode options of
-    CliRunWithProfile profilePath -> Just profilePath
-    CliRunWithStatisticsAndProfile _ profilePath -> Just profilePath
-    CliCompile -> Nothing
-    CliRun -> Nothing
-    CliRunWithStatistics _ -> Nothing
+cliRuntimeProfilePath options = case cliExecutionMode options of
+  CliCompile -> Nothing
+  CliRun _ path -> path
 
 writeRuntimeProfileAtomically :: RuntimeProfileWriter
 writeRuntimeProfileAtomically destinationPath profileBytes = do
@@ -694,23 +770,21 @@ writeRuntimeProfileAtomically destinationPath profileBytes = do
     writeProfile = do
       let destinationDirectory = takeDirectory destinationPath
           temporaryTemplate = takeFileName destinationPath <> ".tmp"
-      (temporaryPath, temporaryHandle) <-
-        openBinaryTempFile destinationDirectory temporaryTemplate
-      let cleanupTemporary = do
-            ignoreIOException (hClose temporaryHandle)
-            ignoreIOException (removeFile temporaryPath)
-      ( do
-          LazyByteString.hPut temporaryHandle profileBytes
-          hFlush temporaryHandle
-          hClose temporaryHandle
-          renameFile temporaryPath destinationPath
+      bracketOnError
+        (openBinaryTempFile destinationDirectory temporaryTemplate)
+        cleanupTemporary
+        ( \(temporaryPath, temporaryHandle) -> do
+            LazyByteString.hPut temporaryHandle profileBytes
+            hFlush temporaryHandle
+            hClose temporaryHandle
+            renameFile temporaryPath destinationPath
         )
-        `onException` cleanupTemporary
+    cleanupTemporary (temporaryPath, temporaryHandle) = do
+      ignoreIOException (hClose temporaryHandle)
+      ignoreIOException (removeFile temporaryPath)
 
 ignoreIOException :: IO () -> IO ()
-ignoreIOException action = do
-  _ <- try action :: IO (Either IOException ())
-  pure ()
+ignoreIOException action = void (try action :: IO (Either IOException ()))
 
 -- | Translate CLI module-root options into the resolver configuration used by
 -- compile/run module-graph entrypoints.
@@ -723,27 +797,6 @@ cliModuleConfig roots =
 
 renderLines :: [Text] -> Text
 renderLines = Text.unlines
-
--- | Read a warning config file as an optional blob. `resolveSettings` decides
--- whether a missing result is acceptable (the implicit default probe) or a
--- user-facing error (an explicit CLI/env config path).
-readConfigMaybe :: FilePath -> IO (Maybe Text)
-readConfigMaybe path =
-  -- Missing/unreadable config files are treated as absent so default warning
-  -- behavior remains usable without setup.
-  (eitherToMaybe <$> try readAndForce)
-  where
-    readAndForce :: IO Text
-    readAndForce = do
-      contents <- TextIO.readFile path
-      _ <- evaluate (Text.length contents)
-      pure contents
-
-    eitherToMaybe :: Either IOException Text -> Maybe Text
-    eitherToMaybe readResult =
-      case readResult of
-        Left _ -> Nothing
-        Right contents -> Just contents
 
 toExitCode :: Int -> ExitCode
 toExitCode code =

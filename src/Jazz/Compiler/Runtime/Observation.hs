@@ -1,18 +1,15 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE DerivingStrategies #-}
 
 module Jazz.Compiler.Runtime.Observation
   ( RuntimeApplicationKind (..),
-    RuntimeBuiltinKind (..),
     RuntimeCallableIdentity (..),
     RuntimeConstructionKind (..),
     RuntimeDeferredCacheKind (..),
-    RuntimeHostOperationKind (..),
     RuntimeObservationReport (..),
     RuntimeObservationRequest (..),
     RuntimeObservationResult (..),
     RuntimeOutcome (..),
     RuntimeProfileEvent (..),
-    RuntimeProfileFrame (..),
     RuntimeSemanticProfile (..),
     RuntimeObservationState,
     RuntimeStatistics (..),
@@ -32,7 +29,6 @@ module Jazz.Compiler.Runtime.Observation
     recordRuntimeProfileClose,
     recordRuntimeProfileOpen,
     recordRuntimeTransition,
-    restoreRuntimeContinuationDepth,
     runtimeObservationEnabled,
     runtimeObservationProfileEnabled,
     runtimeObservationStatisticsEnabled,
@@ -46,9 +42,8 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
-import Data.Text (Text)
-import qualified Data.Text as Text
 import Data.Word (Word64)
+import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (..), runtimeCallableDisplayName)
 import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
 
 data RuntimeObservationRequest
@@ -71,29 +66,9 @@ data RuntimeApplicationKind
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 data RuntimeConstructionKind
-  = ClosureConstruction
-  | ListCellConstruction
+  = ListCellConstruction
   | TupleConstruction
   | SaturatedAdtConstruction
-  deriving (Bounded, Enum, Eq, Ord, Show)
-
-data RuntimeBuiltinKind
-  = CollectionBuiltinCall
-  | NumericBuiltinCall
-  | CharacterBuiltinCall
-  | TextBuiltinCall
-  | HostBuiltinCall
-  | OtherBuiltinCall
-  deriving (Bounded, Enum, Eq, Ord, Show)
-
-data RuntimeHostOperationKind
-  = ReadTextHostOperation
-  | WriteTextHostOperation
-  | ReadStdinHostOperation
-  | WriteStdoutHostOperation
-  | WriteStderrHostOperation
-  | ArgumentsHostOperation
-  | ExitHostOperation
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 data RuntimeDeferredCacheKind
@@ -102,21 +77,6 @@ data RuntimeDeferredCacheKind
   | DeferredCacheRecursiveEvaluation
   deriving (Bounded, Enum, Eq, Ord, Show)
 
-data RuntimeCallableIdentity
-  = RootCallable
-  | ClosureCallable Text Int Text
-  | BuiltinCallable Text
-  | ConstructorCallable Text
-  | MethodCallable Text
-  | GeneratedCallable Text
-  | HostCallable Text
-  deriving (Eq, Ord, Show)
-
-newtype RuntimeProfileFrame = RuntimeProfileFrame
-  { runtimeProfileFrameIdentity :: RuntimeCallableIdentity
-  }
-  deriving (Eq, Ord, Show)
-
 data RuntimeProfileEvent
   = RuntimeProfileOpen Int Word64
   | RuntimeProfileClose Int Word64
@@ -124,20 +84,21 @@ data RuntimeProfileEvent
 
 data RuntimeSemanticProfile = RuntimeSemanticProfile
   { runtimeSemanticProfileTermination :: RuntimeTermination,
-    runtimeSemanticProfileIncomplete :: Bool,
     runtimeSemanticProfileEndValue :: Word64,
-    runtimeSemanticProfileFrames :: [RuntimeProfileFrame],
+    runtimeSemanticProfileFrames :: [RuntimeCallableIdentity],
     runtimeSemanticProfileEvents :: [RuntimeProfileEvent]
   }
   deriving (Eq, Show)
 
 -- | Deterministic counts of semantic Jazz work, not Haskell allocations.
 --
--- An evaluator transition is one execution of the machine's current control;
--- forcing and application totals count the corresponding machine controls.
+-- An evaluator transition is one logical control step, including fused value
+-- delivery; forcing and application totals count the corresponding controls.
 -- Application-kind totals include partial applications, while builtin calls
 -- increment only when a builtin reaches its declared arity. Closure capture
--- width is the size of the environment stored in a newly materialized closure.
+-- width counts the retained environment references in a materialized closure.
+-- Each reference counts once, including a dictionary or factory reference;
+-- counting never inspects method tables, cells or captured environments.
 --
 -- List cells and tuples increment when source syntax or an allocating builtin
 -- completes the corresponding Jazz value; operations that return an existing
@@ -150,8 +111,7 @@ data RuntimeSemanticProfile = RuntimeSemanticProfile
 -- count the names introduced by that pattern. Host operations increment only
 -- when a validated builtin dispatch invokes the host. Deferred-cache outcomes
 -- are recorded at the cache lookup that returns, begins, or rejects evaluation.
--- Continuation depth includes explicit machine frames plus the implicit frame
--- retained when one evaluator machine invokes another.
+-- Continuation depth counts pending frames in the shared execution machine.
 data RuntimeStatistics = RuntimeStatistics
   { runtimeEvaluatorTransitions :: !Word64,
     runtimeForcedValues :: !Word64,
@@ -200,7 +160,7 @@ data RuntimeObservationState = RuntimeObservationState
 
 data RuntimeProfileState = RuntimeProfileState
   { profileFrameIndices :: !(Map RuntimeCallableIdentity Int),
-    profileFrames :: !(Seq RuntimeProfileFrame),
+    profileFrames :: !(Seq RuntimeCallableIdentity),
     profileEventsReversed :: ![RuntimeProfileEvent],
     profileOpenFrames :: ![Int]
   }
@@ -266,21 +226,15 @@ recordRuntimeTransition continuationDepth observationState
     statistics = observationStatistics observationState
     depth = continuationDepth
 
-restoreRuntimeContinuationDepth :: Word64 -> RuntimeObservationState -> RuntimeObservationState
-restoreRuntimeContinuationDepth continuationDepth observationState =
-  observationState
-    { observationStatistics =
-        (observationStatistics observationState)
-          { runtimeCurrentContinuationDepth = continuationDepth
-          }
-    }
-
 recordRuntimeForcedValue :: RuntimeObservationState -> RuntimeObservationState
 recordRuntimeForcedValue =
   updateRuntimeStatistics $ \statistics ->
     statistics {runtimeForcedValues = runtimeForcedValues statistics + 1}
 
-recordRuntimeApplication :: RuntimeApplicationKind -> RuntimeObservationState -> RuntimeObservationState
+recordRuntimeApplication ::
+  RuntimeApplicationKind ->
+  RuntimeObservationState ->
+  RuntimeObservationState
 recordRuntimeApplication applicationKind =
   updateRuntimeStatistics $ \statistics ->
     incrementApplicationKind
@@ -298,7 +252,11 @@ recordRuntimeClosureCreation captureWidth =
   where
     width = fromIntegral (max 0 captureWidth)
 
-recordRuntimeConstruction :: RuntimeConstructionKind -> Word64 -> RuntimeObservationState -> RuntimeObservationState
+recordRuntimeConstruction ::
+  RuntimeConstructionKind ->
+  Word64 ->
+  RuntimeObservationState ->
+  RuntimeObservationState
 recordRuntimeConstruction constructionKind amount =
   updateRuntimeStatistics (incrementConstruction constructionKind amount)
 
@@ -315,65 +273,69 @@ recordRuntimePatternMatch bindingCount =
         runtimePatternBindings = runtimePatternBindings statistics + fromIntegral (max 0 bindingCount)
       }
 
-recordRuntimeBuiltinCall :: RuntimeBuiltinKind -> RuntimeObservationState -> RuntimeObservationState
-recordRuntimeBuiltinCall _ =
+recordRuntimeBuiltinCall :: RuntimeObservationState -> RuntimeObservationState
+recordRuntimeBuiltinCall =
   updateRuntimeStatistics $ \statistics ->
     statistics {runtimeBuiltinCalls = runtimeBuiltinCalls statistics + 1}
 
-recordRuntimeHostOperation :: RuntimeHostOperationKind -> RuntimeObservationState -> RuntimeObservationState
-recordRuntimeHostOperation _ =
+recordRuntimeHostOperation :: RuntimeObservationState -> RuntimeObservationState
+recordRuntimeHostOperation =
   updateRuntimeStatistics $ \statistics ->
     statistics {runtimeHostOperations = runtimeHostOperations statistics + 1}
 
-recordRuntimeDeferredCacheOutcome :: RuntimeDeferredCacheKind -> RuntimeObservationState -> RuntimeObservationState
+recordRuntimeDeferredCacheOutcome ::
+  RuntimeDeferredCacheKind ->
+  RuntimeObservationState ->
+  RuntimeObservationState
 recordRuntimeDeferredCacheOutcome cacheKind =
   updateRuntimeStatistics (incrementDeferredCacheKind cacheKind)
 
-updateRuntimeStatistics :: (RuntimeStatistics -> RuntimeStatistics) -> RuntimeObservationState -> RuntimeObservationState
-updateRuntimeStatistics update observationState
-  | not (runtimeObservationStatisticsEnabled observationState) = observationState
-  | otherwise =
-      observationState
-        { observationStatistics = update (observationStatistics observationState)
-        }
+updateRuntimeStatistics ::
+  (RuntimeStatistics -> RuntimeStatistics) ->
+  RuntimeObservationState ->
+  RuntimeObservationState
+updateRuntimeStatistics update observationState =
+  observationState {observationStatistics = update (observationStatistics observationState)}
 
-recordRuntimeProfileOpen :: RuntimeCallableIdentity -> RuntimeObservationState -> RuntimeObservationState
-recordRuntimeProfileOpen callableIdentity observationState =
-  case observationProfile observationState of
-    Nothing -> observationState
-    Just profileState ->
-      let (frameIndex, profileStateWithFrame) = internProfileFrame callableIdentity profileState
-          logicalTime = runtimeEvaluatorTransitions (observationStatistics observationState)
-       in observationState
-            { observationProfile =
-                Just
-                  profileStateWithFrame
-                    { profileEventsReversed =
-                        RuntimeProfileOpen frameIndex logicalTime
-                          : profileEventsReversed profileStateWithFrame,
-                      profileOpenFrames = frameIndex : profileOpenFrames profileStateWithFrame
-                    }
-            }
+recordRuntimeProfileOpen ::
+  RuntimeCallableIdentity ->
+  RuntimeObservationState ->
+  RuntimeObservationState
+recordRuntimeProfileOpen callableIdentity =
+  updateRuntimeProfile (openProfileFrame callableIdentity)
 
 recordRuntimeProfileClose :: RuntimeObservationState -> RuntimeObservationState
-recordRuntimeProfileClose observationState =
-  case observationProfile observationState of
-    Just profileState ->
-      case profileOpenFrames profileState of
-        frameIndex : remaining@(_ : _) ->
-          let logicalTime = runtimeEvaluatorTransitions (observationStatistics observationState)
-           in observationState
-                { observationProfile =
-                    Just
-                      profileState
-                        { profileEventsReversed =
-                            RuntimeProfileClose frameIndex logicalTime
-                              : profileEventsReversed profileState,
-                          profileOpenFrames = remaining
-                        }
-                }
-        _ -> observationState
-    Nothing -> observationState
+recordRuntimeProfileClose = updateRuntimeProfile closeProfileFrame
+
+updateRuntimeProfile ::
+  (Word64 -> RuntimeProfileState -> RuntimeProfileState) ->
+  RuntimeObservationState ->
+  RuntimeObservationState
+updateRuntimeProfile update observationState =
+  observationState
+    { observationProfile = update logicalTime <$> observationProfile observationState
+    }
+  where
+    logicalTime = runtimeEvaluatorTransitions (observationStatistics observationState)
+
+openProfileFrame :: RuntimeCallableIdentity -> Word64 -> RuntimeProfileState -> RuntimeProfileState
+openProfileFrame callableIdentity logicalTime profileState =
+  profileWithFrame
+    { profileEventsReversed = RuntimeProfileOpen frameIndex logicalTime : profileEventsReversed profileWithFrame,
+      profileOpenFrames = frameIndex : profileOpenFrames profileWithFrame
+    }
+  where
+    (frameIndex, profileWithFrame) = internProfileFrame callableIdentity profileState
+
+closeProfileFrame :: Word64 -> RuntimeProfileState -> RuntimeProfileState
+closeProfileFrame logicalTime profileState =
+  case profileOpenFrames profileState of
+    frameIndex : remaining@(_ : _) ->
+      profileState
+        { profileEventsReversed = RuntimeProfileClose frameIndex logicalTime : profileEventsReversed profileState,
+          profileOpenFrames = remaining
+        }
+    _ -> profileState
 
 finishRuntimeObservationResult ::
   RuntimeOutcome value ->
@@ -414,24 +376,6 @@ runtimeObservationStatisticsEnabled observationState =
     RuntimeObservationDisabled -> False
     RuntimeObservationProfile -> False
 
-runtimeCallableDisplayName :: RuntimeCallableIdentity -> Text
-runtimeCallableDisplayName callableIdentity =
-  case callableIdentity of
-    RootCallable -> "root Jazz runtime"
-    ClosureCallable baseName stage parameterName ->
-      "function "
-        <> baseName
-        <> " [stage "
-        <> Text.pack (show stage)
-        <> ", parameter "
-        <> parameterName
-        <> "]"
-    BuiltinCallable name -> "builtin " <> name
-    ConstructorCallable name -> "constructor " <> name
-    MethodCallable name -> "method " <> name
-    GeneratedCallable name -> "generated " <> name
-    HostCallable name -> "host " <> name
-
 requestProfiles :: RuntimeObservationRequest -> Bool
 requestProfiles request =
   case request of
@@ -444,7 +388,7 @@ initialRuntimeProfileState :: RuntimeProfileState
 initialRuntimeProfileState =
   RuntimeProfileState
     { profileFrameIndices = Map.singleton RootCallable 0,
-      profileFrames = Seq.singleton (RuntimeProfileFrame RootCallable),
+      profileFrames = Seq.singleton RootCallable,
       profileEventsReversed = [RuntimeProfileOpen 0 0],
       profileOpenFrames = [0]
     }
@@ -460,20 +404,25 @@ internProfileFrame callableIdentity profileState =
               { profileFrameIndices =
                   Map.insert callableIdentity frameIndex (profileFrameIndices profileState),
                 profileFrames =
-                  profileFrames profileState Seq.|> RuntimeProfileFrame callableIdentity
+                  profileFrames profileState Seq.|> callableIdentity
               }
           )
 
-finalizeRuntimeProfile :: RuntimeTermination -> RuntimeStatistics -> RuntimeProfileState -> RuntimeSemanticProfile
+finalizeRuntimeProfile ::
+  RuntimeTermination ->
+  RuntimeStatistics ->
+  RuntimeProfileState ->
+  RuntimeSemanticProfile
 finalizeRuntimeProfile termination statistics profileState =
   RuntimeSemanticProfile
     { runtimeSemanticProfileTermination = termination,
-      runtimeSemanticProfileIncomplete = termination == RuntimeFailed,
       runtimeSemanticProfileEndValue = logicalTime,
       runtimeSemanticProfileFrames = Foldable.toList (profileFrames profileState),
       runtimeSemanticProfileEvents =
-        reverse (profileEventsReversed profileState)
-          <> map (`RuntimeProfileClose` logicalTime) (profileOpenFrames profileState)
+        foldl
+          (flip (:))
+          (map (`RuntimeProfileClose` logicalTime) (profileOpenFrames profileState))
+          (profileEventsReversed profileState)
     }
   where
     logicalTime = runtimeEvaluatorTransitions statistics
@@ -493,8 +442,6 @@ incrementApplicationKind applicationKind statistics =
 incrementConstruction :: RuntimeConstructionKind -> Word64 -> RuntimeStatistics -> RuntimeStatistics
 incrementConstruction constructionKind amount statistics =
   case constructionKind of
-    ClosureConstruction ->
-      statistics {runtimeClosuresCreated = runtimeClosuresCreated statistics + amount}
     ListCellConstruction ->
       statistics {runtimeListCellsConstructed = runtimeListCellsConstructed statistics + amount}
     TupleConstruction ->

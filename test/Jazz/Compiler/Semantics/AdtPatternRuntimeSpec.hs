@@ -7,14 +7,14 @@ import Data.Text
   )
 import Jazz.Compiler.Driver
   ( RunResult,
+    defaultCompilerOptions,
     runCompileErrors,
     runOutput,
     runRuntimeErrors,
     runSource,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
@@ -63,43 +63,45 @@ tests =
 
 testRuntimeSelectsLiteralArm :: IO ()
 testRuntimeSelectsLiteralArm = do
-  result <- runSource defaultWarningSettings "case 1 { | 0 -> 10 | 1 -> 20 | _ -> 30 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 1 of { | 0 -> 10. | 1 -> 20. | _ -> 30. }."
   assertSuccessfulRuntime "literal arm" (Just "20") result
 
 testRuntimeBindsVariablePattern :: IO ()
 testRuntimeBindsVariablePattern = do
-  result <- runSource defaultWarningSettings "case 2 { | item -> item + 1 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 2 of { | item -> item + 1. }."
   assertSuccessfulRuntime "variable binder" (Just "3") result
 
 testRuntimeUsesWildcardFallback :: IO ()
 testRuntimeUsesWildcardFallback = do
-  result <- runSource defaultWarningSettings "case 2 { | 1 -> 10 | _ -> 20 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 2 of { | 1 -> 10. | _ -> 20. }."
   assertSuccessfulRuntime "wildcard fallback" (Just "20") result
 
 testRuntimeBindsNullaryDataConstructor :: IO ()
 testRuntimeBindsNullaryDataConstructor = do
-  result <- runSource defaultWarningSettings "data Maybe = Nothing. x = Nothing. x."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe = Nothing. x = Nothing. x."
   assertSuccessfulRuntime "nullary constructor binding" (Just "Nothing") result
 
 testRuntimeAppliesDataConstructor :: IO ()
 testRuntimeAppliesDataConstructor = do
-  result <- runSource defaultWarningSettings "data Maybe a = Just a. x = Just 1. x."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Just a. x = Just 1. x."
   assertSuccessfulRuntime "constructor application" (Just "Just(1)") result
 
 testRuntimePreservesRecursiveGenericConstructorFieldHints :: IO ()
 testRuntimePreservesRecursiveGenericConstructorFieldHints = do
   result <-
     runSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
       """
       data Tree a
         = Leaf a
         | Branch Tree(a) Tree(a).
-      leftmost :: Tree(Bool) -> Bool.
+      leftmost : Tree(Bool) -> Bool.
       leftmost = \\(tree) ->
-        case tree {
-          | Leaf item -> item
-          | Branch left _ -> leftmost left
+        case tree of {
+          | Leaf item -> item.
+          | Branch left _ -> leftmost left.
         }.
       answer = leftmost (Branch (Leaf True) (Leaf False)).
       answer.
@@ -108,107 +110,107 @@ testRuntimePreservesRecursiveGenericConstructorFieldHints = do
 
 testRuntimeMatchesConstructorPatterns :: IO ()
 testRuntimeMatchesConstructorPatterns = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a. subject = Just 41. case subject { | Just item -> item + 1 | Nothing -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a. subject = Just 41. case subject of { | Just item -> item + 1. | Nothing -> 0. }."
   assertSuccessfulRuntime "constructor pattern match" (Just "42") result
 
 testRuntimeMatchesNullaryConstructorPatterns :: IO ()
 testRuntimeMatchesNullaryConstructorPatterns = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a. subject = Nothing. case subject { | Just item -> item | Nothing -> 7 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a. subject = Nothing. case subject of { | Just item -> item. | Nothing -> 7. }."
   assertSuccessfulRuntime "nullary constructor pattern match" (Just "7") result
 
 testRuntimeMatchesListPatterns :: IO ()
 testRuntimeMatchesListPatterns = do
-  result <- runSource defaultWarningSettings "values = [1]. case values { | [head] -> head + 1 | [] -> 0 | _ -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1]. case values of { | [head] -> head + 1. | [] -> 0. | _ -> 0. }."
   assertSuccessfulRuntime "list pattern match" (Just "2") result
 
 testRuntimeRequiresExactListPatternLength :: IO ()
 testRuntimeRequiresExactListPatternLength = do
-  result <- runSource defaultWarningSettings "values = [1, 2]. case values { | [head] -> head | _ -> 9 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1, 2]. case values of { | [head] -> head. | _ -> 9. }."
   assertSuccessfulRuntime "list pattern length mismatch" (Just "9") result
 
 testRuntimeMatchesConsLikeListPatterns :: IO ()
 testRuntimeMatchesConsLikeListPatterns = do
-  result <- runSource defaultWarningSettings "values = [1, 2, 3]. case values { | [head | tail] -> head + hd tail | [] -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1, 2, 3]. case values of { | [head | tail] -> head + hd tail. | [] -> 0. }."
   assertSuccessfulRuntime "cons-like list pattern match" (Just "3") result
 
 testRuntimeFallsBackWhenConsLikeTailDoesNotMatch :: IO ()
 testRuntimeFallsBackWhenConsLikeTailDoesNotMatch = do
-  result <- runSource defaultWarningSettings "values = [1, 2, 3]. case values { | [head | [second]] -> head + second | _ -> 9 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1, 2, 3]. case values of { | [head | [second]] -> head + second. | _ -> 9. }."
   assertSuccessfulRuntime "cons-like tail pattern mismatch" (Just "9") result
 
 testRuntimeFallsBackWhenConsLikeListSeesEmptyList :: IO ()
 testRuntimeFallsBackWhenConsLikeListSeesEmptyList = do
-  result <- runSource defaultWarningSettings "values = []. case values { | [head | tail] -> head | [] -> 9 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = []. case values of { | [head | tail] -> head. | [] -> 9. }."
   assertSuccessfulRuntime "cons-like empty-list mismatch" (Just "9") result
 
 testRuntimeMatchesTuplePatterns :: IO ()
 testRuntimeMatchesTuplePatterns = do
-  result <- runSource defaultWarningSettings "pair = (41, True). case pair { | (item, True) -> item + 1 | _ -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "pair = (41, True). case pair of { | (item, True) -> item + 1. | _ -> 0. }."
   assertSuccessfulRuntime "tuple pattern match" (Just "42") result
 
 testRuntimeFallsBackWhenTupleElementPatternsDoNotMatch :: IO ()
 testRuntimeFallsBackWhenTupleElementPatternsDoNotMatch = do
-  result <- runSource defaultWarningSettings "pair = (1, 2). case pair { | (1, 3) -> 10 | _ -> 9 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "pair = (1, 2). case pair of { | (1, 3) -> 10. | _ -> 9. }."
   assertSuccessfulRuntime "tuple pattern element mismatch" (Just "9") result
 
 testRuntimeBindsAsPatternAfterInnerMatch :: IO ()
 testRuntimeBindsAsPatternAfterInnerMatch = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a. subject = Just 41. case subject { | whole @ Just item -> case whole { | Just nested -> item + nested | Nothing -> 0 } | Nothing -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a. subject = Just 41. case subject of { | whole @ Just item -> case whole of { | Just nested -> item + nested. | Nothing -> 0. }. | Nothing -> 0. }."
   assertSuccessfulRuntime "as-pattern whole binding" (Just "82") result
 
 testRuntimeFallsBackWhenAsPatternInnerDoesNotMatch :: IO ()
 testRuntimeFallsBackWhenAsPatternInnerDoesNotMatch = do
-  result <- runSource defaultWarningSettings "values = [1, 2]. case values { | whole @ [only] -> hd whole | _ -> 9 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1, 2]. case values of { | whole @ [only] -> hd whole. | _ -> 9. }."
   assertSuccessfulRuntime "as-pattern inner mismatch fallback" (Just "9") result
 
 testRuntimeSupportsAsPatternLambdaParameters :: IO ()
 testRuntimeSupportsAsPatternLambdaParameters = do
-  result <- runSource defaultWarningSettings "f = \\|(whole @ [head | tail]) -> head + hd tail |(_) -> 0. f [1, 2]."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "f = \\{ | (whole @ [head | tail]) -> head + hd tail. | (_) -> 0. }. f [1, 2]."
   assertSuccessfulRuntime "as-pattern lambda parameter" (Just "3") result
 
 testRuntimeComparesConstructorValuesInsidePatternArms :: IO ()
 testRuntimeComparesConstructorValuesInsidePatternArms = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a. impl Equatable(Maybe(Int)) { equals = __kernel_equals. }. subject = Just 41. case subject { | whole @ Just item -> whole == Just item | Nothing -> False }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a. impl Equatable(Maybe(Int)) { equals = \\(left, right) -> case (left, right) of { | (Nothing, Nothing) -> True. | (Just x, Just y) -> x == y. | _ -> False. }. }. subject = Just 41. case subject of { | whole @ Just item -> whole == Just item. | Nothing -> False. }."
   assertSuccessfulRuntime "constructor equality in pattern arm" (Just "True") result
 
 testRuntimeSelectsFirstMatchingOrPatternAlternative :: IO ()
 testRuntimeSelectsFirstMatchingOrPatternAlternative = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a | Also a. subject = Also 41. case subject { | Just item | Also item -> item + 1 | Nothing -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a | Also a. subject = Also 41. case subject of { | Just item | Also item -> item + 1. | Nothing -> 0. }."
   assertSuccessfulRuntime "or-pattern alternative match" (Just "42") result
 
 testRuntimeUsesFirstMatchingOrPatternAlternativeBindings :: IO ()
 testRuntimeUsesFirstMatchingOrPatternAlternativeBindings = do
-  result <- runSource defaultWarningSettings "pair = (1, 2). case pair { | (item, _) | (_, item) -> item }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "pair = (1, 2). case pair of { | (item, _) | (_, item) -> item. }."
   assertSuccessfulRuntime "or-pattern alternative binding order" (Just "1") result
 
 testRuntimeUsesFirstMatchingLambdaOrPatternAlternativeBindings :: IO ()
 testRuntimeUsesFirstMatchingLambdaOrPatternAlternativeBindings = do
-  result <- runSource defaultWarningSettings "pick = \\((item, _) | (_, item)) -> item. pick (1, 2)."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "pick = \\((item, _) | (_, item)) -> item. pick (1, 2)."
   assertSuccessfulRuntime "lambda or-pattern alternative binding order" (Just "1") result
 
 testRuntimeFallsBackWhenAllOrPatternAlternativesFail :: IO ()
 testRuntimeFallsBackWhenAllOrPatternAlternativesFail = do
-  result <- runSource defaultWarningSettings "case 3 { | 1 | 2 -> 10 | _ -> 20 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 3 of { | 1 | 2 -> 10. | _ -> 20. }."
   assertSuccessfulRuntime "or-pattern fallback" (Just "20") result
 
 testRuntimeSelectsMixedLiteralLedLaterOrPatternArmAfterGuardedFallback :: IO ()
 testRuntimeSelectsMixedLiteralLedLaterOrPatternArmAfterGuardedFallback = do
-  result <- runSource defaultWarningSettings "case 2 { | _ if False -> 0 | 2 | _ -> 10 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 2 of { | _ if False -> 0. | 2 | _ -> 10. }."
   assertSuccessfulRuntime "mixed literal-led later or-pattern guarded fallback" (Just "10") result
 
 testRuntimeSelectsVariableLedMixedLaterOrPatternArmAfterPriorBody :: IO ()
 testRuntimeSelectsVariableLedMixedLaterOrPatternArmAfterPriorBody = do
-  result <- runSource defaultWarningSettings "case 1 { | 0 -> 0 | item | item @ _ -> item }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 1 of { | 0 -> 0. | item | item @ _ -> item. }."
   assertSuccessfulRuntime "variable-led mixed later or-pattern" (Just "1") result
 
 testRuntimeFallsThroughWhenOrPatternGuardIsFalse :: IO ()
 testRuntimeFallsThroughWhenOrPatternGuardIsFalse = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a | Also a. subject = Also 2. case subject { | Just item | Also item if item > 3 -> 1 | _ -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a | Also a. subject = Also 2. case subject of { | Just item | Also item if item > 3 -> 1. | _ -> 0. }."
   assertSuccessfulRuntime "or-pattern false guard fallback" (Just "0") result
 
 testCompilerRejectsNonExhaustiveOrPattern :: IO ()
 testCompilerRejectsNonExhaustiveOrPattern = do
-  result <- runSource defaultWarningSettings "case 3 { | 1 | 2 -> 10 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 3 of { | 1 | 2 -> 10. }."
   assertSingleDiagnosticCode
     "or-pattern coverage code"
     "E2018"
@@ -222,17 +224,17 @@ testCompilerRejectsNonExhaustiveOrPattern = do
 
 testRuntimeFallsThroughWhenPatternGuardIsFalse :: IO ()
 testRuntimeFallsThroughWhenPatternGuardIsFalse = do
-  result <- runSource defaultWarningSettings "data Maybe a = Nothing | Just a. subject = Just 1. case subject { | Just item if item > 1 -> item | Just item -> item + 1 | Nothing -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe a = Nothing | Just a. subject = Just 1. case subject of { | Just item if item > 1 -> item. | Just item -> item + 1. | Nothing -> 0. }."
   assertSuccessfulRuntime "pattern guard false fallback" (Just "2") result
 
 testRuntimeSkipsPatternGuardWhenPatternFails :: IO ()
 testRuntimeSkipsPatternGuardWhenPatternFails = do
-  result <- runSource defaultWarningSettings "values = [1, 2]. case values { | [only] if only == hd [] -> only | [head | tail] -> head | [] -> 0 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "values = [1, 2]. case values of { | [only] if only == hd [] -> only. | [head | tail] -> head. | [] -> 0. }."
   assertSuccessfulRuntime "pattern guard skipped after pattern failure" (Just "1") result
 
 testCompilerRejectsGuardOnlyCoverage :: IO ()
 testCompilerRejectsGuardOnlyCoverage = do
-  result <- runSource defaultWarningSettings "case 1 { | item if item > 1 -> item }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 1 of { | item if item > 1 -> item. }."
   assertSingleDiagnosticCode
     "guard-only coverage code"
     "E2018"
@@ -246,7 +248,7 @@ testCompilerRejectsGuardOnlyCoverage = do
 
 testCompilerRejectsNonExhaustiveLiteralMatch :: IO ()
 testCompilerRejectsNonExhaustiveLiteralMatch = do
-  result <- runSource defaultWarningSettings "case 2 { | 1 -> 10 }."
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case 2 of { | 1 -> 10. }."
   assertSingleDiagnosticCode
     "literal coverage code"
     "E2018"

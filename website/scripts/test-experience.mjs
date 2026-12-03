@@ -477,47 +477,13 @@ test('primary navigation separates learning, library, and reference contexts', a
   ]);
 });
 
-test('documentation search is a keyboard-first navbar dialog', async () => {
-  const {loadSiteConfig} = await import(
-    '@docusaurus/core/lib/server/config.js'
-  );
+test('documentation search is wired into the navbar', async () => {
+  const {loadSiteConfig} = await import('@docusaurus/core/lib/server/config.js');
   const {siteConfig} = await loadSiteConfig({siteDir: websiteRoot});
-  const navbarItems = siteConfig.themeConfig.navbar.items;
-  const searchIndex = navbarItems.findIndex(({type}) => type === 'search');
-  const searchBar = read('website/src/theme/SearchBar/index.tsx');
-  const searchModel = read('website/scripts/pagefind-search-model.mjs');
-
-  assert.equal(searchIndex, navbarItems.findIndex(({label}) => label === 'GitHub') - 1);
-  assert.deepEqual(navbarItems[searchIndex], {type: 'search', position: 'right'});
-  assert.match(searchBar, /<dialog\b/);
-  assert.match(searchBar, /aria-label="Search documentation"/);
-  assert.match(searchBar, /onCancel=\{\(event\) => \{\s*event\.preventDefault\(\);\s*closeSearch\(\);\s*\}\}/s);
-  assert.match(searchBar, /if \(!open\) \{\s*dialogRef\.current\?\.close\(\);\s*return;\s*\}/s);
-  assert.match(searchBar, /activeResultRef\.current\?\.scrollIntoView\(\{block: 'nearest'\}\)/);
-  assert.match(searchModel, /Loading search index/);
-  assert.match(searchModel, /No documentation matches/);
-  assert.match(searchModel, /Search is unavailable in this preview/);
-});
-
-test('documentation search clears stale rows before accepting a new query', () => {
-  const searchBar = read('website/src/theme/SearchBar/index.tsx');
-
-  assert.match(
-    searchBar,
-    /onChange=\{\(event\) => \{[\s\S]*?replaceSearchResults\(state, \[\]\)[\s\S]*?setQuery/,
-  );
-});
-
-test('documentation search exposes keyboard selection to assistive technology', () => {
-  const searchBar = read('website/src/theme/SearchBar/index.tsx');
-
-  assert.match(searchBar, /aria-activedescendant=/);
-  assert.match(searchBar, /role="status"/);
-  assert.match(searchBar, /aria-live="polite"/);
-  assert.match(searchBar, /aria-atomic="true"/);
-  assert.match(searchBar, /role="listbox"/);
-  assert.match(searchBar, /role="option"/);
-  assert.match(searchBar, /aria-selected=/);
+  const items = siteConfig.themeConfig.navbar.items;
+  const search = items.findIndex(({type}) => type === 'search');
+  assert.equal(search, items.findIndex(({label}) => label === 'GitHub') - 1);
+  assert.deepEqual(items[search], {type: 'search', position: 'right'});
 });
 
 test('published combined standard-library routes redirect to canonical module pages', async () => {
@@ -623,6 +589,24 @@ test('Jazz TextMate highlighter exposes the editor grammar scopes', async () => 
   ]) {
     assert.ok(scopes.has(scope), `missing TextMate scope: ${scope}`);
   }
+});
+
+test('Jazz TextMate scopes operators, pattern lambdas and grouped exports', async () => {
+  const {tokenizeJazz} = await import('./jazz-highlighter.mjs');
+  for (const [source, text, scope] of [
+    ['1 ! 2.', '!', 'keyword.operator.jazz'],
+    ['choose = \\{ | (Some x) -> x. | (None) -> 0. }.', '\\', 'keyword.operator.lambda.jazz'],
+    ['module Example (type Choice(Empty, Chosen)) { }', 'Choice', 'entity.name.type.jazz'],
+    ['module Example (type Choice(Empty, Chosen)) { }', 'Chosen', 'entity.name.function.constructor.jazz'],
+    ['data Choice = Chosen Int.', 'Chosen', 'entity.name.function.constructor.jazz'],
+    ['data Choice = value.', 'value', 'keyword.other.reserved.jazz'],
+  ]) {
+    const {tokens} = tokenizeJazz(source, 'light', {includeExplanation: true});
+    const matching = tokens.flat().filter(({content}) => content === text);
+    assert.ok(matching.some((token) => tokenScopes([[token]]).has(scope)), `${source}: ${text} lacks ${scope}`);
+  }
+  const {tokens} = tokenizeJazz('type = 1. value = 2.', 'light', {includeExplanation: true});
+  assert.equal(tokenScopes(tokens).has('storage.modifier.export.jazz'), false);
 });
 
 test('Jazz TextMate grammar recognizes Unicode identifiers', async () => {

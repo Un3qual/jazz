@@ -1,0 +1,5 @@
+data Box a = Box a.
+keep : Box(a) -> Box(a).
+keep = \(candidate) -> candidate.
+intBox = keep (Box 1).
+boolBox = keep (Box True).

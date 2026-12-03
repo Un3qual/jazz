@@ -1,8 +1,8 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main (main) where
 
+import Control.DeepSeq (rnf)
 import Control.Exception (IOException, evaluate, throw, try)
 import Data.IORef
   ( IORef,
@@ -12,72 +12,71 @@ import Data.IORef
   )
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
+import qualified Data.Sequence as Seq
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.AST
-  ( CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (Resolved),
-    Expr (ELit),
-    Literal (LInt),
-  )
-import Jazz.Compiler.CoreIdentity (CapabilityId (..), CoreBinderId (..), ImplId (..), MethodId (..), ResolvedReference (LexicalReference), emptyResolvedNodeFacts)
-import Jazz.Compiler.DiagnosticCatalog (ErrorCode (E1001))
 import Jazz.Compiler.Diagnostics
-  ( DiagnosticOrigin (CompilationOrigin),
-    SourceSpan (SourceSpan, SourceSpanIn),
+  ( DiagnosticLabelRole (CustomLabel),
+    DiagnosticOrigin (CompilationOrigin),
     appendDiagnosticSecondaryLabel,
     mkErrorDiagnostic,
     setDiagnosticPrimaryLabel,
   )
+import Jazz.Compiler.Diagnostics.Catalog (ErrorCode (E1001))
 import Jazz.Compiler.Force
-  ( forceDiagnostic,
-    forceInferenceResult,
-    forceRuntimeProgramOutputResult,
+  ( forceRuntimeOutputResult,
   )
-import Jazz.Compiler.ModuleExports
-  ( ModuleExport (ModuleExport),
+import Jazz.Compiler.Identity
+  ( BinderId (..),
+    CapabilityId (..),
+    Declaration (..),
+    ImplId (..),
+    NodeId (..),
+    ResolvedReference (LexicalReference),
   )
-import Jazz.Compiler.ModuleIdentity (SourceUnitOwner (StandaloneSourceUnit), standaloneModulePath)
-import Jazz.Compiler.ModuleInterface
-  ( ModuleInterface (..),
-    ModuleValueBinding (..),
+import Jazz.Compiler.Modules.Exports (ModuleExport (..), exportTable)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (StandaloneSourceUnit), standaloneModulePath)
+import Jazz.Compiler.Modules.Interface
+  ( ModuleEntry (..),
     emptyModuleInterface,
-  )
-import Jazz.Compiler.ModuleRuntime
-  ( RuntimeExport (RuntimeBindingExport),
-    RuntimeModule (RuntimeModule),
-    RuntimeProgram (RuntimeProgram),
+    interfaceNames,
   )
 import Jazz.Compiler.Name
   ( NameNamespace (CapabilityNamespace, ConstructorNamespace, TypeNamespace, ValueNamespace),
     mkIdentifier,
     resolvedLocalName,
+    resolvedNameMemberText,
   )
+import Jazz.Compiler.NominalFixtures (nominalFixtures)
 import Jazz.Compiler.Profiling
   ( BenchmarkGroup (..),
     CompilerStage (..),
     CompilerStageBoundary (..),
     benchmarkGroupName,
-    benchmarkGroupStages,
     compilerStageMarkerName,
     compilerStageName,
     withCompilerStageMarkers,
   )
-import Jazz.Compiler.Runtime.Types (RuntimeValue (VConstructor))
-import Jazz.Compiler.TypeInference.Result (InferenceResult (..))
-import Jazz.Compiler.TypeInference.Types
-  ( ClassMethodType (ClassMethodScheme),
-    ConstructorArgumentType (ConstructorArgumentType),
-    DataTypeBinding (DataTypeBinding),
+import Jazz.Compiler.Runtime.Executable (RuntimeConstructorShape (..))
+import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
+import Jazz.Compiler.Runtime.Types (RuntimeValue (VConstructorApplication))
+import Jazz.Compiler.SemanticDeclarations
+  ( ClassDefinition (ClassDefinition),
+    ClassMethodType (ClassMethodScheme),
+    DeclarationEnvironment (..),
     ImplementationTemplate (..),
+    SchemeBinder (..),
     ScopeCapabilityFacts (..),
-    SemanticBinding (PlainTypeBinding),
-    SemanticScheme (..),
-    SemanticType (..),
-    quantifiedVariablesFromPreferred,
+    SemanticBinding (SchemeTypeBinding),
+    monomorphicScheme,
+    quantifiedScheme,
   )
+import Jazz.Compiler.SourceSpan (mkSourcePath, pointSpan, qualifySourceSpan)
+import Jazz.Compiler.TypeRepresentation
+  ( Kind (..),
+    SemanticType (..),
+  )
+import Jazz.TestCore (publishClosedFixture)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
@@ -90,11 +89,12 @@ main = runTestSuite "ProfilingSpec" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("benchmark group names and stage mappings are exact", testBenchmarkGroupMetadata),
+  [ ("benchmark group names are stable", testBenchmarkGroupMetadata),
     ("compiler stage names are stable, non-empty, and unique", testCompilerStageNames),
     ("compiler stage markers pair around successful actions", testSuccessfulStageMarkers),
     ("compiler stage markers pair around failed actions", testFailedStageMarkers),
-    ("inference forcing evaluates nested module interface payloads", testDeepModuleInterfaceForcing),
+    ("module interface forcing evaluates nested payloads", testDeepModuleInterfaceForcing),
+    ("module publication materializes owned capability products", testOwnedCapabilityPublication),
     ("diagnostic forcing evaluates nested spans and labels", testDeepDiagnosticForcing),
     ("runtime-result forcing follows rendered-output semantics", testRuntimeResultForcingFollowsRendering),
     ("GHC profiling presets are checked in separately", testProfilingPresetsExist)
@@ -105,39 +105,12 @@ testBenchmarkGroupMetadata = do
   let groups = [minBound .. maxBound] :: [BenchmarkGroup]
   assertEqual
     "benchmark group names"
-    [ "parse-lower",
-      "analysis",
-      "diagnostic-analysis",
-      "module-preparation",
+    [ "source-preparation",
+      "compilation",
       "runtime",
       "whole-program"
     ]
     (map benchmarkGroupName groups)
-  assertEqual
-    "benchmark group stage mappings"
-    [ (ParseLowerBenchmark, [LexingStage, ParsingStage, LoweringStage]),
-      (AnalysisBenchmark, [StaticAnalysisStage, TypeInferenceStage, ConstraintSolvingStage, CapabilitySolvingStage]),
-      (DiagnosticAnalysisBenchmark, [StaticAnalysisStage]),
-      (ModulePreparationBenchmark, [SourceLoadingStage, ModuleDiscoveryStage, ModuleResolutionStage, RuntimePreparationStage]),
-      (RuntimeBenchmark, [EvaluationStage, HostOperationStage]),
-      ( WholeProgramBenchmark,
-        [ SourceLoadingStage,
-          ModuleDiscoveryStage,
-          LexingStage,
-          ParsingStage,
-          LoweringStage,
-          ModuleResolutionStage,
-          StaticAnalysisStage,
-          TypeInferenceStage,
-          ConstraintSolvingStage,
-          CapabilitySolvingStage,
-          RuntimePreparationStage,
-          EvaluationStage,
-          HostOperationStage
-        ]
-      )
-    ]
-    [(group, benchmarkGroupStages group) | group <- groups]
 
 testCompilerStageNames :: IO ()
 testCompilerStageNames = do
@@ -189,80 +162,165 @@ testDeepModuleInterfaceForcing =
     assertInterfaceForced
     [ ( "value type",
         "nested expression type was forced",
-        emptyModuleInterface
-          { interfaceValueBindings =
-              Map.singleton
-                (ModuleExport ValueNamespace "value")
-                (ModuleValueBinding (LexicalReference (CoreBinderId (StandaloneSourceUnit standaloneModulePath, CoreNodeId 1))) (PlainTypeBinding (SemanticList deferredExpressionType)))
-          }
+        withEnvironment
+          mempty
+            { declarationValues =
+                Map.singleton
+                  (LexicalReference (BinderId (StandaloneSourceUnit standaloneModulePath, NodeId 1)))
+                  (SchemeTypeBinding (monomorphicScheme (SemanticList deferredExpressionType)))
+            }
       ),
       ( "data type",
         "nested expression type was forced",
-        emptyModuleInterface
-          { interfaceDataTypes =
-              Map.singleton
-                (resolvedLocalName TypeNamespace (mkIdentifier "Container"))
-                (DataTypeBinding [] [[ConstructorArgumentType (SemanticList (throw (userError "nested expression type was forced")))]])
-          }
+        withEnvironment
+          mempty
+            { declarationDataTypes =
+                nominalFixtures
+                  [ ( resolvedLocalName TypeNamespace (mkIdentifier "Container"),
+                      [],
+                      [ ( resolvedLocalName ConstructorNamespace (mkIdentifier "Container"),
+                          [SemanticList (throw (userError "nested expression type was forced"))]
+                        )
+                      ]
+                    )
+                  ]
+            }
       ),
       ( "class method",
         "nested signature type was forced",
-        emptyModuleInterface
-          { interfaceCapabilities =
-              mempty
-                { scopeClassMethodSignatures =
-                    Map.singleton
-                      (CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Capability")), mkIdentifier "method")
-                      (ClassMethodScheme "Capability" (SemanticScheme (quantifiedVariablesFromPreferred ["Capability"] (Set.singleton "Capability")) [] [] (SemanticList (throw (userError "nested signature type was forced")))))
-                }
-          }
+        withEnvironment
+          mempty
+            { declarationCapabilities =
+                mempty
+                  { scopeClassFacts =
+                      Map.singleton
+                        (CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Capability")))
+                        ( ClassDefinition
+                            TypeKind
+                            []
+                            ( Map.singleton
+                                (mkIdentifier "method")
+                                ( ClassMethodScheme
+                                    0
+                                    ( quantifiedScheme
+                                        [SchemeBinder 0 TypeKind Nothing]
+                                        []
+                                        (SemanticList (throw (userError "nested signature type was forced")))
+                                    )
+                                    False
+                                )
+                            )
+                        )
+                  }
+            }
       ),
       ( "impl method",
         "nested signature type was forced",
-        emptyModuleInterface
-          { interfaceCapabilities =
-              mempty
-                { scopeImplementations =
-                    let identity = ImplId (StandaloneSourceUnit standaloneModulePath, CoreNodeId 0)
-                        capability = CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Capability"))
-                     in Map.singleton
-                          identity
-                          ( ImplementationTemplate
-                              identity
-                              capability
-                              (SemanticScheme (quantifiedVariablesFromPreferred [] Set.empty) [] [] (SemanticList (throw (userError "nested signature type was forced"))))
-                              (Map.singleton (mkIdentifier "method") (MethodId (identity, mkIdentifier "method")))
-                          )
-                }
-          }
+        withEnvironment
+          mempty
+            { declarationCapabilities =
+                mempty
+                  { scopeImplementations =
+                      let identity = ImplId (StandaloneSourceUnit standaloneModulePath, NodeId 0)
+                          capability = CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Capability"))
+                       in Map.singleton
+                            identity
+                            ( ImplementationTemplate
+                                identity
+                                (pointSpan 1 1)
+                                capability
+                                ( quantifiedScheme
+                                    []
+                                    []
+                                    (SemanticList (throw (userError "nested signature type was forced")))
+                                )
+                                (Just [])
+                            )
+                  }
+            }
       )
     ]
   where
+    withEnvironment environment =
+      either (error . show) id $
+        publishClosedFixture
+          ( exportTable
+              ( Map.fromList
+                  ( [ (ModuleExport ValueNamespace "value", ModuleTerm (Declaration key (resolvedLocalName ValueNamespace (mkIdentifier "value"))) Nothing)
+                    | key <- Map.keys (declarationValues environment)
+                    ]
+                      <> [ (ModuleExport TypeNamespace (resolvedNameMemberText name), ModuleNominal name)
+                         | name <- Map.keys (declarationDataTypes environment)
+                         ]
+                  )
+              )
+          )
+          environment
+          mempty
     deferredExpressionType = throw (userError "nested expression type was forced")
-    assertInterfaceForced (label, marker, interface) = do
-      let inference =
-            InferenceResult
-              { inferenceResolvedExpr = resolvedZero,
-                inferredDiagnosticGroups = mempty,
-                inferredModuleInterface = interface
-              }
-      assertForcesMarker (label <> " payload") marker (evaluate (forceInferenceResult inference))
+    assertInterfaceForced (label, marker, interface) =
+      assertForcesMarker (label <> " payload") marker (evaluate (rnf interface))
+
+testOwnedCapabilityPublication :: IO ()
+testOwnedCapabilityPublication =
+  mapM_
+    check
+    [ ( "class payload",
+        mempty
+          { scopeClassFacts =
+              Map.singleton capability $
+                ClassDefinition TypeKind [] $
+                  Map.singleton (mkIdentifier "method") $
+                    ClassMethodScheme 0 (monomorphicScheme (SemanticTuple [])) (deferred "class payload")
+          }
+      ),
+      ( "superclass route",
+        mempty
+          { scopeSuperclassRoutes =
+              Map.singleton capability (Map.singleton capability [deferred "superclass route"])
+          }
+      ),
+      ( "implementation index",
+        mempty {scopeImplementationIndex = deferred "implementation index"}
+      )
+    ]
+  where
+    capability = CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Capability"))
+    deferred label = throw (userError label)
+    check (label, facts) =
+      assertForcesMarker "owned capability publication" label
+        $ evaluate
+        $ publishClosedFixture
+          (interfaceNames emptyModuleInterface)
+          (mempty {declarationCapabilities = facts})
+          mempty
+        `seq` ()
 
 testDeepDiagnosticForcing :: IO ()
 testDeepDiagnosticForcing =
   mapM_
-    (\(label, marker, diagnostic) -> assertForcesMarker label marker (evaluate (forceDiagnostic diagnostic)))
+    (\(label, marker, diagnostic) -> assertForcesMarker label marker (evaluate (rnf diagnostic)))
     [ ( "primary label span",
         "diagnostic primary label span was forced",
         setDiagnosticPrimaryLabel
-          (SourceSpanIn (throw (userError "diagnostic primary label span was forced")) 1 1)
-          "primary"
+          ((qualifySourceSpan (throw (userError "diagnostic primary label span was forced")) (pointSpan 1 1)))
+          (CustomLabel "primary")
+          baseDiagnostic
+      ),
+      ( "primary label source path tail",
+        "diagnostic source path tail was forced",
+        setDiagnosticPrimaryLabel
+          ( qualifySourceSpan
+              (mkSourcePath ('x' : throw (userError "diagnostic source path tail was forced")))
+              (pointSpan 1 1)
+          )
+          (CustomLabel "primary")
           baseDiagnostic
       ),
       ( "secondary label message",
         "diagnostic secondary label message was forced",
         appendDiagnosticSecondaryLabel
-          (SourceSpan 2 3)
+          (pointSpan 2 3)
           (throw (userError "diagnostic secondary label message was forced"))
           baseDiagnostic
       )
@@ -279,32 +337,16 @@ assertForcesMarker label marker action = do
       | otherwise -> throw exception
     Right () -> ioError (userError (Text.unpack (label <> " stayed lazy")))
 
-resolvedZero :: Expr 'Resolved
-resolvedZero = ELit (CoreNode (CoreNodeId 0) (SourceSpan 1 1) (emptyResolvedNodeFacts (StandaloneSourceUnit standaloneModulePath))) (LInt 0)
-
 testRuntimeResultForcingFollowsRendering :: IO ()
 testRuntimeResultForcingFollowsRendering = do
-  let unusedExport = throw (userError "unused runtime export was forced")
-      unrenderedPartialArgument = throw (userError "unrendered partial-constructor argument was forced")
-      runtimeProgram =
-        RuntimeProgram
-          [ RuntimeModule
-              ["Lib"]
-              ( Map.singleton
-                  (RuntimeBindingExport (ModuleExport ValueNamespace "unused"))
-                  unusedExport
-              )
-          ]
-          ( Just
-              ( VConstructor
-                  (resolvedLocalName TypeNamespace (mkIdentifier "Container"))
-                  []
-                  (resolvedLocalName ConstructorNamespace (mkIdentifier "Partial"))
-                  [SemanticInt, SemanticInt]
-                  [unrenderedPartialArgument]
-              )
-          )
-  result <- try (evaluate (forceRuntimeProgramOutputResult (Right runtimeProgram))) :: IO (Either IOException ())
+  let unrenderedArgument = throw (userError "unrendered partial-constructor argument was forced")
+      value =
+        VConstructorApplication
+          (RuntimeConstructorShape (resolvedLocalName ConstructorNamespace (mkIdentifier "Partial")) 2)
+          (Seq.singleton unrenderedArgument)
+  result <-
+    try (evaluate (forceRuntimeOutputResult (RuntimeOutcomeCompleted (Just value)))) ::
+      IO (Either IOException ())
   case result of
     Left exception -> throw exception
     Right () -> pure ()

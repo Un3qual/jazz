@@ -32,28 +32,28 @@ module Map (
     = MapEmpty
     | MapNode Int Int Map(k, v) k v Map(k, v).
 
-  empty :: Map(k, v).
+  empty : Map(k, v).
   empty = MapEmpty.
 
-  mapHeight :: Map(k, v) -> Int.
-  mapHeight = \(map) -> case map {
-    | MapEmpty -> 0
-    | MapNode height size left key item right -> height
+  mapHeight : Map(k, v) -> Int.
+  mapHeight = \(map) -> case map of {
+    | MapEmpty -> 0.
+    | MapNode height size left key item right -> height.
   }.
 
-  size :: Map(k, v) -> Int.
-  size = \(map) -> case map {
-    | MapEmpty -> 0
-    | MapNode height size left key item right -> size
+  size : Map(k, v) -> Int.
+  size = \(map) -> case map of {
+    | MapEmpty -> 0.
+    | MapNode height size left key item right -> size.
   }.
 
-  isEmpty :: Map(k, v) -> Bool.
+  isEmpty : Map(k, v) -> Bool.
   isEmpty = \(map) -> size map == 0.
 
-  mapMaximumInt :: Int -> Int -> Int.
+  mapMaximumInt : Int -> Int -> Int.
   mapMaximumInt = \(left, right) -> if left > right then left else right.
 
-  mapNode :: Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
+  mapNode : Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
   mapNode = \(left, key, item, right) ->
     MapNode
       (1 + mapMaximumInt (mapHeight left) (mapHeight right))
@@ -63,213 +63,213 @@ module Map (
       item
       right.
 
-  singleton :: k -> v -> Map(k, v).
+  singleton : k -> v -> Map(k, v).
   singleton = \(key, item) -> mapNode empty key item empty.
 
-  mapRotateLeft :: Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
-  mapRotateLeft = \(left, key, item, right) -> case right {
-    | MapEmpty -> mapNode left key item right
+  mapRotateLeft : Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
+  mapRotateLeft = \(left, key, item, right) -> case right of {
+    | MapEmpty -> mapNode left key item right.
     | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight ->
-      mapNode (mapNode left key item rightLeft) rightKey rightValue rightRight
+      mapNode (mapNode left key item rightLeft) rightKey rightValue rightRight.
   }.
 
-  mapRotateRight :: Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
-  mapRotateRight = \(left, key, item, right) -> case left {
-    | MapEmpty -> mapNode left key item right
+  mapRotateRight : Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
+  mapRotateRight = \(left, key, item, right) -> case left of {
+    | MapEmpty -> mapNode left key item right.
     | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight ->
-      mapNode leftLeft leftKey leftValue (mapNode leftRight key item right)
+      mapNode leftLeft leftKey leftValue (mapNode leftRight key item right).
   }.
 
-  mapBalance :: Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
+  mapBalance : Map(k, v) -> k -> v -> Map(k, v) -> Map(k, v).
   mapBalance = \(left, key, item, right) -> {
     balance = mapHeight left - mapHeight right.
-    if balance > 1 then case left {
-      | MapEmpty -> mapNode left key item right
+    if balance > 1 then case left of {
+      | MapEmpty -> mapNode left key item right.
       | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight ->
         if mapHeight leftLeft >= mapHeight leftRight
           then mapRotateRight left key item right
-          else mapRotateRight (mapRotateLeft leftLeft leftKey leftValue leftRight) key item right
-    } else if balance < (0 - 1) then case right {
-      | MapEmpty -> mapNode left key item right
+          else mapRotateRight (mapRotateLeft leftLeft leftKey leftValue leftRight) key item right.
+    } else if balance < (0 - 1) then case right of {
+      | MapEmpty -> mapNode left key item right.
       | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight ->
         if mapHeight rightRight >= mapHeight rightLeft
           then mapRotateLeft left key item right
-          else mapRotateLeft left key item (mapRotateRight rightLeft rightKey rightValue rightRight)
+          else mapRotateLeft left key item (mapRotateRight rightLeft rightKey rightValue rightRight).
     } else mapNode left key item right.
   }.
 
-  insert :: @{Comparable(k)}: Map(k, v) -> k -> v -> Map(k, v).
-  insert = \(map, key, item) -> case map {
-    | MapEmpty -> singleton key item
-    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey {
-      | LT -> mapBalance (insert left key item) currentKey currentValue right
-      | EQ -> mapNode left currentKey item right
-      | GT -> mapBalance left currentKey currentValue (insert right key item)
-    }
+  insert : @{Comparable(k)}: Map(k, v) -> k -> v -> Map(k, v).
+  insert = \(map, key, item) -> case map of {
+    | MapEmpty -> singleton key item.
+    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey of {
+      | LT -> mapBalance (insert left key item) currentKey currentValue right.
+      | EQ -> mapNode left currentKey item right.
+      | GT -> mapBalance left currentKey currentValue (insert right key item).
+    }.
   }.
 
-  fromList :: @{Comparable(k)}: [(k, v)] -> Map(k, v).
-  fromList = \(entries) -> List::foldLeft (\(map, entry) -> case entry {
-    | (key, item) -> insert map key item
+  fromList : @{Comparable(k)}: [(k, v)] -> Map(k, v).
+  fromList = \(entries) -> List::foldLeft (\(map, entry) -> case entry of {
+    | (key, item) -> insert map key item.
   }) empty entries.
 
-  mapToListFrom :: Map(k, v) -> [(k, v)] -> [(k, v)].
-  mapToListFrom = \(map, suffix) -> case map {
-    | MapEmpty -> suffix
+  mapToListFrom : Map(k, v) -> [(k, v)] -> [(k, v)].
+  mapToListFrom = \(map, suffix) -> case map of {
+    | MapEmpty -> suffix.
     | MapNode height size left key item right ->
-      mapToListFrom left (List::prepend (key, item) (mapToListFrom right suffix))
+      mapToListFrom left (List::prepend (key, item) (mapToListFrom right suffix)).
   }.
 
-  toList :: Map(k, v) -> [(k, v)].
+  toList : Map(k, v) -> [(k, v)].
   toList = \(map) -> mapToListFrom map [].
 
-  lookup :: @{Comparable(k)}: Map(k, v) -> k -> Maybe::Maybe(v).
-  lookup = \(map, key) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left currentKey item right -> case Comparable::compare key currentKey {
-      | LT -> lookup left key
-      | EQ -> Just item
-      | GT -> lookup right key
-    }
+  lookup : @{Comparable(k)}: Map(k, v) -> k -> Maybe::Maybe(v).
+  lookup = \(map, key) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left currentKey item right -> case Comparable::compare key currentKey of {
+      | LT -> lookup left key.
+      | EQ -> Just item.
+      | GT -> lookup right key.
+    }.
   }.
 
-  getOr :: @{Comparable(k)}: Map(k, v) -> k -> v -> v.
-  getOr = \(map, key, fallback) -> case lookup map key {
-    | Nothing -> fallback
-    | Just item -> item
+  getOr : @{Comparable(k)}: Map(k, v) -> k -> v -> v.
+  getOr = \(map, key, fallback) -> case lookup map key of {
+    | Nothing -> fallback.
+    | Just item -> item.
   }.
 
-  containsKey :: @{Comparable(k)}: Map(k, v) -> k -> Bool.
+  containsKey : @{Comparable(k)}: Map(k, v) -> k -> Bool.
   containsKey = \(map, key) -> Maybe::isJust (lookup map key).
 
-  replace :: @{Comparable(k)}: Map(k, v) -> k -> v -> Maybe::Maybe(Map(k, v)).
-  replace = \(map, key, item) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey {
-      | LT -> case replace left key item {
-        | Nothing -> Nothing
-        | Just updatedLeft -> Just (mapBalance updatedLeft currentKey currentValue right)
-      }
-      | EQ -> Just (mapNode left currentKey item right)
-      | GT -> case replace right key item {
-        | Nothing -> Nothing
-        | Just updatedRight -> Just (mapBalance left currentKey currentValue updatedRight)
-      }
-    }
+  replace : @{Comparable(k)}: Map(k, v) -> k -> v -> Maybe::Maybe(Map(k, v)).
+  replace = \(map, key, item) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey of {
+      | LT -> case replace left key item of {
+        | Nothing -> Nothing.
+        | Just updatedLeft -> Just (mapBalance updatedLeft currentKey currentValue right).
+      }.
+      | EQ -> Just (mapNode left currentKey item right).
+      | GT -> case replace right key item of {
+        | Nothing -> Nothing.
+        | Just updatedRight -> Just (mapBalance left currentKey currentValue updatedRight).
+      }.
+    }.
   }.
 
-  minimum :: Map(k, v) -> Maybe::Maybe((k, v)).
-  minimum = \(map) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left key item right -> case left {
-      | MapEmpty -> Just (key, item)
-      | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> minimum left
-    }
+  minimum : Map(k, v) -> Maybe::Maybe((k, v)).
+  minimum = \(map) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left key item right -> case left of {
+      | MapEmpty -> Just (key, item).
+      | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> minimum left.
+    }.
   }.
 
-  maximum :: Map(k, v) -> Maybe::Maybe((k, v)).
-  maximum = \(map) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left key item right -> case right {
-      | MapEmpty -> Just (key, item)
-      | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> maximum right
-    }
+  maximum : Map(k, v) -> Maybe::Maybe((k, v)).
+  maximum = \(map) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left key item right -> case right of {
+      | MapEmpty -> Just (key, item).
+      | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> maximum right.
+    }.
   }.
 
-  popMinimum :: Map(k, v) -> Maybe::Maybe(((k, v), Map(k, v))).
-  popMinimum = \(map) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left key item right -> case left {
-      | MapEmpty -> Just ((key, item), right)
-      | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> case popMinimum left {
-        | Nothing -> Nothing
-        | Just (entry, updatedLeft) -> Just (entry, mapBalance updatedLeft key item right)
-      }
-    }
+  popMinimum : Map(k, v) -> Maybe::Maybe(((k, v), Map(k, v))).
+  popMinimum = \(map) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left key item right -> case left of {
+      | MapEmpty -> Just ((key, item), right).
+      | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> case popMinimum left of {
+        | Nothing -> Nothing.
+        | Just (entry, updatedLeft) -> Just (entry, mapBalance updatedLeft key item right).
+      }.
+    }.
   }.
 
-  popMaximum :: Map(k, v) -> Maybe::Maybe(((k, v), Map(k, v))).
-  popMaximum = \(map) -> case map {
-    | MapEmpty -> Nothing
-    | MapNode height size left key item right -> case right {
-      | MapEmpty -> Just ((key, item), left)
-      | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> case popMaximum right {
-        | Nothing -> Nothing
-        | Just (entry, updatedRight) -> Just (entry, mapBalance left key item updatedRight)
-      }
-    }
+  popMaximum : Map(k, v) -> Maybe::Maybe(((k, v), Map(k, v))).
+  popMaximum = \(map) -> case map of {
+    | MapEmpty -> Nothing.
+    | MapNode height size left key item right -> case right of {
+      | MapEmpty -> Just ((key, item), left).
+      | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> case popMaximum right of {
+        | Nothing -> Nothing.
+        | Just (entry, updatedRight) -> Just (entry, mapBalance left key item updatedRight).
+      }.
+    }.
   }.
 
-  remove :: @{Comparable(k)}: Map(k, v) -> k -> Map(k, v).
-  remove = \(map, key) -> case map {
-    | MapEmpty -> map
-    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey {
-      | LT -> mapBalance (remove left key) currentKey currentValue right
-      | EQ -> case left {
-        | MapEmpty -> right
-        | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> case right {
-          | MapEmpty -> left
-          | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> case popMinimum right {
-            | Nothing -> left
+  remove : @{Comparable(k)}: Map(k, v) -> k -> Map(k, v).
+  remove = \(map, key) -> case map of {
+    | MapEmpty -> map.
+    | MapNode height size left currentKey currentValue right -> case Comparable::compare key currentKey of {
+      | LT -> mapBalance (remove left key) currentKey currentValue right.
+      | EQ -> case left of {
+        | MapEmpty -> right.
+        | MapNode leftHeight leftSize leftLeft leftKey leftValue leftRight -> case right of {
+          | MapEmpty -> left.
+          | MapNode rightHeight rightSize rightLeft rightKey rightValue rightRight -> case popMinimum right of {
+            | Nothing -> left.
             | Just ((replacementKey, replacementValue), updatedRight) ->
-              mapBalance left replacementKey replacementValue updatedRight
-          }
-        }
-      }
-      | GT -> mapBalance left currentKey currentValue (remove right key)
-    }
+              mapBalance left replacementKey replacementValue updatedRight.
+          }.
+        }.
+      }.
+      | GT -> mapBalance left currentKey currentValue (remove right key).
+    }.
   }.
 
-  update :: @{Comparable(k)}: Map(k, v) -> k -> (Maybe::Maybe(v) -> Maybe::Maybe(v)) -> Map(k, v).
-  update = \(map, key, update) -> case lookup map key {
-    | Nothing -> case update Nothing {
-      | Nothing -> map
-      | Just item -> insert map key item
-    }
-    | Just current -> case update (Just current) {
-      | Nothing -> remove map key
-      | Just item -> insert map key item
-    }
+  update : @{Comparable(k)}: Map(k, v) -> k -> (Maybe::Maybe(v) -> Maybe::Maybe(v)) -> Map(k, v).
+  update = \(map, key, update) -> case lookup map key of {
+    | Nothing -> case update Nothing of {
+      | Nothing -> map.
+      | Just item -> insert map key item.
+    }.
+    | Just current -> case update (Just current) of {
+      | Nothing -> remove map key.
+      | Just item -> insert map key item.
+    }.
   }.
 
-  keys :: Map(k, v) -> [k].
-  keys = \(map) -> List::map (\(entry) -> case entry {
-    | (key, item) -> key
+  keys : Map(k, v) -> [k].
+  keys = \(map) -> List::map (\(entry) -> case entry of {
+    | (key, item) -> key.
   }) (toList map).
 
-  values :: Map(k, v) -> [v].
-  values = \(map) -> List::map (\(entry) -> case entry {
-    | (key, item) -> item
+  values : Map(k, v) -> [v].
+  values = \(map) -> List::map (\(entry) -> case entry of {
+    | (key, item) -> item.
   }) (toList map).
 
-  mapValues :: Map(k, v) -> (v -> w) -> Map(k, w).
-  mapValues = \(map, transform) -> case map {
-    | MapEmpty -> MapEmpty
+  mapValues : Map(k, v) -> (v -> w) -> Map(k, w).
+  mapValues = \(map, transform) -> case map of {
+    | MapEmpty -> MapEmpty.
     | MapNode height size left key item right ->
-      MapNode height size (mapValues left transform) key (transform item) (mapValues right transform)
+      MapNode height size (mapValues left transform) key (transform item) (mapValues right transform).
   }.
 
-  foldLeft :: Map(k, v) -> a -> (a -> k -> v -> a) -> a.
-  foldLeft = \(map, initial, combine) -> case map {
-    | MapEmpty -> initial
+  foldLeft : Map(k, v) -> a -> (a -> k -> v -> a) -> a.
+  foldLeft = \(map, initial, combine) -> case map of {
+    | MapEmpty -> initial.
     | MapNode height size left key item right -> {
       afterLeft = foldLeft left initial combine.
       afterValue = combine afterLeft key item.
       foldLeft right afterValue combine.
-    }
+    }.
   }.
 
-  foldRight :: Map(k, v) -> a -> (k -> v -> a -> a) -> a.
-  foldRight = \(map, initial, combine) -> case map {
-    | MapEmpty -> initial
+  foldRight : Map(k, v) -> a -> (k -> v -> a -> a) -> a.
+  foldRight = \(map, initial, combine) -> case map of {
+    | MapEmpty -> initial.
     | MapNode height size left key item right -> {
       afterRight = foldRight right initial combine.
       afterValue = combine key item afterRight.
       foldRight left afterValue combine.
-    }
+    }.
   }.
 
-  filter :: @{Comparable(k)}: Map(k, v) -> (k -> v -> Bool) -> Map(k, v).
+  filter : @{Comparable(k)}: Map(k, v) -> (k -> v -> Bool) -> Map(k, v).
   filter = \(map, predicate) -> foldLeft map empty (\(result, key, item) ->
     if predicate key item then insert result key item else result
   ).

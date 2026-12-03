@@ -6,10 +6,6 @@ module Jazz.Benchmark.Metadata
     BenchmarkEnvironment (..),
     BenchmarkEnvironmentCapture (..),
     BenchmarkTimeMode (..),
-    CompatibilityDecision (..),
-    CompatibilityField (..),
-    CompatibilityMismatch (..),
-    CompatibilityPolicy (..),
     EnvironmentFact (..),
     benchmarkArtifactPaths,
     benchmarkBuildModeForProfiling,
@@ -18,7 +14,6 @@ module Jazz.Benchmark.Metadata
     benchmarkTimeModeFromArguments,
     captureBenchmarkEnvironment,
     classifyProcessFact,
-    checkBenchmarkCompatibility,
     createBenchmarkArtifactDirectory,
     validateEnvironmentLabel,
     writeBenchmarkEnvironment,
@@ -27,13 +22,8 @@ where
 
 import Control.Exception (IOException, try)
 import Data.Aeson
-  ( FromJSON (parseJSON),
-    ToJSON (toEncoding, toJSON),
+  ( ToJSON (toEncoding, toJSON),
     object,
-    pairs,
-    withObject,
-    withText,
-    (.:),
     (.=),
   )
 import Data.Aeson.Encoding (encodingToLazyByteString)
@@ -117,60 +107,13 @@ data BenchmarkArtifactPaths = BenchmarkArtifactPaths
   }
   deriving (Eq, Show)
 
-data CompatibilityField
-  = MetadataSchemaField
-  | EnvironmentLabelField
-  | CorpusSchemaField
-  | SelectedCasesField
-  | GhcVersionField
-  | CabalVersionField
-  | PackageVersionField
-  | OperatingSystemField
-  | ArchitectureField
-  | CpuIdentityField
-  | BuildModeField
-  | RtsCapabilitiesField
-  | RtsArgumentsField
-  | BenchmarkArgumentsField
-  | TimeModeField
-  deriving (Bounded, Enum, Eq, Ord, Show)
-
-data CompatibilityMismatch = CompatibilityMismatch
-  { compatibilityMismatchField :: CompatibilityField,
-    compatibilityBaselineValue :: Text,
-    compatibilityCandidateValue :: Text
-  }
-  deriving (Eq, Show)
-
-data CompatibilityPolicy
-  = RequireCompatible
-  | AllowIncompatible
-  deriving (Eq, Show)
-
-data CompatibilityDecision
-  = CompatibleBenchmarks
-  | IncompatibleBenchmarksAllowed [CompatibilityMismatch]
-  deriving (Eq, Show)
-
 instance ToJSON BenchmarkBuildMode where
   toJSON = toJSON . benchmarkBuildModeName
   toEncoding = toEncoding . benchmarkBuildModeName
 
-instance FromJSON BenchmarkBuildMode where
-  parseJSON = withText "BenchmarkBuildMode" $ \name ->
-    case benchmarkBuildModeFromName name of
-      Just buildMode -> pure buildMode
-      Nothing -> fail ("unknown benchmark build mode: " <> Text.unpack name)
-
 instance ToJSON BenchmarkTimeMode where
   toJSON = toJSON . benchmarkTimeModeName
   toEncoding = toEncoding . benchmarkTimeModeName
-
-instance FromJSON BenchmarkTimeMode where
-  parseJSON = withText "BenchmarkTimeMode" $ \name ->
-    case benchmarkTimeModeFromName name of
-      Just timeMode -> pure timeMode
-      Nothing -> fail ("unknown benchmark time mode: " <> Text.unpack name)
 
 instance (ToJSON value) => ToJSON (EnvironmentFact value) where
   toJSON environmentFact =
@@ -179,20 +122,6 @@ instance (ToJSON value) => ToJSON (EnvironmentFact value) where
         object ["status" .= ("available" :: Text), "value" .= value]
       UnavailableEnvironmentFact reason ->
         object ["status" .= ("unavailable" :: Text), "reason" .= reason]
-  toEncoding environmentFact =
-    case environmentFact of
-      AvailableEnvironmentFact value ->
-        pairs ("status" .= ("available" :: Text) <> "value" .= value)
-      UnavailableEnvironmentFact reason ->
-        pairs ("status" .= ("unavailable" :: Text) <> "reason" .= reason)
-
-instance (FromJSON value) => FromJSON (EnvironmentFact value) where
-  parseJSON = withObject "EnvironmentFact" $ \environmentFact -> do
-    status <- environmentFact .: "status"
-    case (status :: Text) of
-      "available" -> AvailableEnvironmentFact <$> environmentFact .: "value"
-      "unavailable" -> UnavailableEnvironmentFact <$> environmentFact .: "reason"
-      _ -> fail ("unknown environment fact status: " <> Text.unpack status)
 
 instance ToJSON BenchmarkEnvironment where
   toJSON environment =
@@ -217,51 +146,6 @@ instance ToJSON BenchmarkEnvironment where
         "time_mode" .= environmentTimeMode environment,
         "run_timestamp" .= environmentRunTimestamp environment
       ]
-  toEncoding environment =
-    pairs
-      ( "schema_version" .= environmentSchemaVersion environment
-          <> "run_id" .= environmentRunIdentifier environment
-          <> "environment_label" .= environmentLabel environment
-          <> "git_revision" .= environmentGitRevision environment
-          <> "git_dirty" .= environmentGitDirty environment
-          <> "corpus_schema_version" .= environmentCorpusSchemaVersion environment
-          <> "selected_cases" .= environmentSelectedCases environment
-          <> "ghc_version" .= environmentGhcVersion environment
-          <> "cabal_version" .= environmentCabalVersion environment
-          <> "package_version" .= environmentPackageVersion environment
-          <> "operating_system" .= environmentOperatingSystem environment
-          <> "architecture" .= environmentArchitecture environment
-          <> "cpu_identity" .= environmentCpuIdentity environment
-          <> "build_mode" .= environmentBuildMode environment
-          <> "rts_capabilities" .= environmentRtsCapabilities environment
-          <> "rts_arguments" .= environmentRtsArguments environment
-          <> "benchmark_arguments" .= environmentBenchmarkArguments environment
-          <> "time_mode" .= environmentTimeMode environment
-          <> "run_timestamp" .= environmentRunTimestamp environment
-      )
-
-instance FromJSON BenchmarkEnvironment where
-  parseJSON = withObject "BenchmarkEnvironment" $ \environment ->
-    BenchmarkEnvironment
-      <$> environment .: "schema_version"
-      <*> environment .: "run_id"
-      <*> environment .: "environment_label"
-      <*> environment .: "git_revision"
-      <*> environment .: "git_dirty"
-      <*> environment .: "corpus_schema_version"
-      <*> environment .: "selected_cases"
-      <*> environment .: "ghc_version"
-      <*> environment .: "cabal_version"
-      <*> environment .: "package_version"
-      <*> environment .: "operating_system"
-      <*> environment .: "architecture"
-      <*> environment .: "cpu_identity"
-      <*> environment .: "build_mode"
-      <*> environment .: "rts_capabilities"
-      <*> environment .: "rts_arguments"
-      <*> environment .: "benchmark_arguments"
-      <*> environment .: "time_mode"
-      <*> environment .: "run_timestamp"
 
 benchmarkEnvironmentJson :: BenchmarkEnvironment -> LazyByteString.ByteString
 benchmarkEnvironmentJson = encodingToLazyByteString . toEncoding
@@ -354,62 +238,11 @@ benchmarkTimeModeFromArguments = go CpuBenchmarkTime
         Just timeMode -> Right timeMode
         Nothing -> Left ("unknown benchmark time mode: " <> Text.pack value)
 
-checkBenchmarkCompatibility ::
-  CompatibilityPolicy ->
-  BenchmarkEnvironment ->
-  BenchmarkEnvironment ->
-  Either [CompatibilityMismatch] CompatibilityDecision
-checkBenchmarkCompatibility policy baseline candidate =
-  case benchmarkCompatibilityMismatches baseline candidate of
-    [] -> Right CompatibleBenchmarks
-    mismatches ->
-      case policy of
-        RequireCompatible -> Left mismatches
-        AllowIncompatible -> Right (IncompatibleBenchmarksAllowed mismatches)
-
-benchmarkCompatibilityMismatches :: BenchmarkEnvironment -> BenchmarkEnvironment -> [CompatibilityMismatch]
-benchmarkCompatibilityMismatches baseline candidate =
-  concat
-    [ mismatch MetadataSchemaField environmentSchemaVersion,
-      mismatch EnvironmentLabelField environmentLabel,
-      mismatch CorpusSchemaField environmentCorpusSchemaVersion,
-      mismatch SelectedCasesField environmentSelectedCases,
-      mismatch GhcVersionField environmentGhcVersion,
-      mismatch CabalVersionField environmentCabalVersion,
-      mismatch PackageVersionField environmentPackageVersion,
-      mismatch OperatingSystemField environmentOperatingSystem,
-      mismatch ArchitectureField environmentArchitecture,
-      mismatch CpuIdentityField environmentCpuIdentity,
-      mismatch BuildModeField environmentBuildMode,
-      mismatch RtsCapabilitiesField environmentRtsCapabilities,
-      mismatch RtsArgumentsField environmentRtsArguments,
-      mismatch BenchmarkArgumentsField environmentBenchmarkArguments,
-      mismatch TimeModeField environmentTimeMode
-    ]
-  where
-    mismatch :: (Eq value, Show value) => CompatibilityField -> (BenchmarkEnvironment -> value) -> [CompatibilityMismatch]
-    mismatch field project
-      | project baseline == project candidate = []
-      | otherwise =
-          [ CompatibilityMismatch
-              { compatibilityMismatchField = field,
-                compatibilityBaselineValue = Text.pack (show (project baseline)),
-                compatibilityCandidateValue = Text.pack (show (project candidate))
-              }
-          ]
-
 benchmarkBuildModeName :: BenchmarkBuildMode -> Text
 benchmarkBuildModeName buildMode =
   case buildMode of
     OptimizedBenchmarkBuild -> "optimized"
     ProfilingBenchmarkBuild -> "profiling"
-
-benchmarkBuildModeFromName :: Text -> Maybe BenchmarkBuildMode
-benchmarkBuildModeFromName name =
-  case name of
-    "optimized" -> Just OptimizedBenchmarkBuild
-    "profiling" -> Just ProfilingBenchmarkBuild
-    _ -> Nothing
 
 benchmarkBuildModeForProfiling :: Bool -> BenchmarkBuildMode
 benchmarkBuildModeForProfiling profilingEnabled =

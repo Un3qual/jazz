@@ -1,0 +1,2 @@
+sumValues : Int8 -> UInt8 -> Int8.
+sumValues = (+).

@@ -4,7 +4,7 @@ module Main {
   import Syntax.
   import Token.
 
-  sourceTokens :: [Text].
+  sourceTokens : [Text].
   sourceTokens = ["let", "answer", "=", "40", "+", "2"].
 
   (classifyTokens sourceTokens, analyze sampleExpression, evaluate [] sampleExpression).

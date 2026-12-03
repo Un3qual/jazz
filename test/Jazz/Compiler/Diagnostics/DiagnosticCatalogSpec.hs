@@ -5,17 +5,15 @@ module Main (main) where
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.DiagnosticCatalog
+import Jazz.Compiler.Diagnostics.Catalog
   ( DiagnosticCode,
-    DiagnosticMetadata (..),
-    DiagnosticSeverity (..),
     WarningCategory (..),
-    allDiagnosticMetadata,
     allWarningCategories,
     diagnosticCodeText,
+    diagnosticCodeWarningCategory,
+    errorCode,
     lookupWarningCategory,
     warningCode,
-    warningHasAnalyzerEmitter,
     warningToken,
   )
 import Jazz.TestHarness
@@ -31,9 +29,7 @@ tests :: [NamedTest]
 tests =
   [ ("catalog publishes the exact existing inventory", testExactPublishedInventory),
     ("catalog codes are unique and well formed", testUniqueWellFormedCodes),
-    ("catalog default severities match code families", testDefaultSeverities),
-    ("warning metadata round trips through stable tokens", testWarningMetadataRoundTrips),
-    ("warning analyzer-emitter metadata remains stable", testWarningEmitterMetadata)
+    ("warning codes round trip through stable tokens", testWarningMetadataRoundTrips)
   ]
 
 testExactPublishedInventory :: IO ()
@@ -41,31 +37,19 @@ testExactPublishedInventory =
   assertEqual
     "published diagnostic code inventory"
     expectedPublishedCodes
-    (map (diagnosticCodeText . metadataCode) allDiagnosticMetadata)
+    (map diagnosticCodeText publishedCodes)
 
 testUniqueWellFormedCodes :: IO ()
 testUniqueWellFormedCodes = do
-  let codes = map (diagnosticCodeText . metadataCode) allDiagnosticMetadata
+  let codes = map diagnosticCodeText publishedCodes
   assertEqual "unique code count" (length codes) (length (nub codes))
   assertEqual "all codes have E#### or W#### shape" True (all isPublishedCode codes)
-
-testDefaultSeverities :: IO ()
-testDefaultSeverities = do
-  let severities = [(diagnosticCodeText (metadataCode metadata), metadataDefaultSeverity metadata) | metadata <- allDiagnosticMetadata]
-  assertEqual
-    "error code default severities"
-    True
-    (all ((== SeverityError) . snd) (filter ((== "E") . Text.take 1 . fst) severities))
-  assertEqual
-    "warning code default severities"
-    True
-    (all ((== SeverityWarning) . snd) (filter ((== "W") . Text.take 1 . fst) severities))
 
 testWarningMetadataRoundTrips :: IO ()
 testWarningMetadataRoundTrips = do
   assertEqual
     "warning categories follow catalog order"
-    [SameScopeRebinding, ShadowingOuterScope, UnusedBinding, DeprecatedSyntax]
+    [ShadowingOuterScope, UnusedBinding]
     allWarningCategories
   mapM_
     ( \category -> do
@@ -76,38 +60,36 @@ testWarningMetadataRoundTrips = do
         assertEqual
           ("warning code metadata for " <> warningToken category)
           (Just category)
-          (metadataWarningCategory =<< metadataForCode (warningCode category))
+          (diagnosticCodeWarningCategory (warningCode category))
     )
     allWarningCategories
 
-testWarningEmitterMetadata :: IO ()
-testWarningEmitterMetadata = do
-  assertEqual "same-scope rebinding emitter" True (warningHasAnalyzerEmitter SameScopeRebinding)
-  assertEqual "outer-scope shadowing emitter" True (warningHasAnalyzerEmitter ShadowingOuterScope)
-  assertEqual "unused binding emitter" True (warningHasAnalyzerEmitter UnusedBinding)
-  assertEqual "deprecated syntax remains reserved" False (warningHasAnalyzerEmitter DeprecatedSyntax)
-
-metadataForCode :: DiagnosticCode -> Maybe DiagnosticMetadata
-metadataForCode code =
-  case filter ((== code) . metadataCode) allDiagnosticMetadata of
-    [metadata] -> Just metadata
-    _ -> Nothing
+publishedCodes :: [DiagnosticCode]
+publishedCodes = map errorCode [minBound .. maxBound] <> map warningCode allWarningCategories
 
 expectedPublishedCodes :: [Text]
 expectedPublishedCodes =
   map (formatCode "E") expectedErrorNumbers
-    <> map (formatCode "W") [1 .. 4]
+    <> map (formatCode "W") [2, 3]
 
 expectedErrorNumbers :: [Int]
 expectedErrorNumbers =
-  [1 .. 5]
-    <> [1001 .. 1007]
-    <> [1010]
-    <> [2001 .. 2019]
-    <> [3001 .. 3003]
-    <> [3006 .. 3040]
-    <> [4001 .. 4016]
-    <> [5001 .. 5005]
+  [1 .. 3]
+    <> [1001, 1002, 1004]
+    <> [1007]
+    <> [1010, 1011]
+    <> [2001 .. 2003]
+    <> [2005 .. 2007]
+    <> [2009]
+    <> [2011 .. 2021]
+    <> [3001]
+    <> [3009, 3010]
+    <> [3020 .. 3022]
+    <> [3024, 3025]
+    <> [3030 .. 3031]
+    <> [4001 .. 4009]
+    <> [4011 .. 4016]
+    <> [5001 .. 5006]
 
 formatCode :: Text -> Int -> Text
 formatCode prefix number =

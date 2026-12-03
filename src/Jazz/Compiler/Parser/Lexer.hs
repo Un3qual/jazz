@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
@@ -10,8 +11,8 @@ module Jazz.Compiler.Parser.Lexer
     LexicalFailureReason (..),
     LexicalLiteralKind (..),
     Token (..),
+    LexedSource (..),
     TokenKind (..),
-    isImmediatelyAfter,
     tokenize,
     tokenizeDetailed,
   )
@@ -19,34 +20,35 @@ where
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
-import Control.Monad (void)
-import Data.Char (chr, isDigit, isHexDigit, ord)
+import Control.Monad (void, when)
+import Data.Bifunctor (first)
+import Data.Char (chr, isAscii, isDigit, isHexDigit, ord)
 import Data.Foldable (asum)
 import qualified Data.List.NonEmpty as NonEmpty
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing, listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Read as TextRead
 import GHC.Generics (Generic)
-import Jazz.Compiler.DiagnosticCatalog
-  ( ErrorCode (..),
-  )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
-    DiagnosticOrigin (..),
-    SourceSpan (..),
-    mkErrorDiagnostic,
+    SourceSpan,
+    mkSyntaxError,
     setDiagnosticPrimarySpan,
   )
+import Jazz.Compiler.Diagnostics.Syntax (LexicalFailureReason (..), LexicalLiteralKind (..), SyntaxErrorCause (LexicalError))
+import Jazz.Compiler.FractionalLiteral (FractionalLiteralSource, mkFractionalLiteralSource)
+import Jazz.Compiler.Keywords (Keyword, lookupKeyword)
 import Jazz.Compiler.Name
   ( isIdentifierContinuationCharacter,
     isIdentifierStartCharacter,
   )
-import Jazz.Compiler.Parser.Operator
-  ( isStage2OperatorSymbolChar,
+import Jazz.Compiler.OperatorSpelling
+  ( isOperatorChar,
   )
-import Jazz.Compiler.SourceSpan (sourceSpanEnd)
+import Jazz.Compiler.SourceSpan (pointSpan, rangeSpan)
+import Jazz.Compiler.TypeRepresentation (NumericType (..))
 import Text.Megaparsec
   ( Parsec,
   )
@@ -59,7 +61,6 @@ import qualified Text.Megaparsec.Char.Lexer as L
 import Text.Megaparsec.Error
   ( ErrorFancy (..),
     ParseError (..),
-    ShowErrorComponent (..),
   )
 import Text.Megaparsec.Pos
   ( unPos,
@@ -68,19 +69,12 @@ import Text.Megaparsec.Pos
 -- | Token vocabulary understood by the current parser foundation.
 data TokenKind
   = TIdentifier Text
-  | TModule
-  | TImport
-  | TAs
-  | TData
-  | TValue
-  | TIf
-  | TThen
-  | TElse
-  | TCase
+  | TKeyword Keyword
   | TLambda
   | TArrow
   | TAt
   | TInt Integer
+  | TFloat FractionalLiteralSource NumericType
   | TChar Char
   | TText Text
   | TEquals
@@ -108,60 +102,37 @@ data Token = Token
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
-data LexicalLiteralKind
-  = CharacterLiteral
-  | TextLiteral
-  deriving (Eq, Ord, Show)
-
-data LexicalFailureReason
-  = UnexpectedCharacter Char
-  | UnexpectedEndOfInput
-  | InvalidCharacterLength Int
-  | UnterminatedLiteral LexicalLiteralKind
-  | RawNewline LexicalLiteralKind
-  | InvalidEscape Char
-  | UnterminatedUnicodeEscape
-  | MalformedUnicodeEscape Text
-  | NonScalarUnicodeEscape Text
-  | InvalidLiteralCharacter LexicalLiteralKind Char
-  | InvalidIntegerLiteral Text
-  deriving (Eq, Ord, Show)
-
 data LexicalFailure = LexicalFailure
   { lexicalFailureReason :: LexicalFailureReason,
     lexicalFailureSpan :: SourceSpan
   }
   deriving (Eq, Ord, Show)
 
-isImmediatelyAfter :: Token -> Token -> Bool
-isImmediatelyAfter leftToken rightToken =
-  let leftSpan = tokenSpan leftToken
-      rightSpan = tokenSpan rightToken
-      end = fromMaybe (spanLine leftSpan, spanColumn leftSpan + Text.length (tokenLexeme leftToken)) (sourceSpanEnd leftSpan)
-   in end == (spanLine rightSpan, spanColumn rightSpan)
-
-newtype LexerError = LexerError LexicalFailure
-  deriving (Eq, Ord, Show)
-
-instance ShowErrorComponent LexerError where
-  showErrorComponent (LexerError failure) = Text.unpack (renderLexicalFailure failure)
-
-type LexerParser = Parsec LexerError Text
+type LexerParser = Parsec LexicalFailure Text
 
 -- Tokenizes the current parser foundation grammar while preserving 1-based
 -- line/column spans for diagnostics.
-tokenize :: Text -> Either Diagnostic [Token]
-tokenize source =
-  case tokenizeDetailed source of
-    Right tokens -> Right tokens
-    Left failure -> Left (lexicalFailureDiagnostic failure)
+data LexedSource = LexedSource
+  { lexedTokens :: [Token],
+    lexedEnd :: SourceSpan
+  }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
-tokenizeDetailed :: Text -> Either LexicalFailure [Token]
+tokenize :: Text -> Either Diagnostic LexedSource
+tokenize source =
+  first lexicalFailureDiagnostic (tokenizeDetailed source)
+
+tokenizeDetailed :: Text -> Either LexicalFailure LexedSource
 tokenizeDetailed source =
   {-# SCC "jazz-stage:lexing" #-}
-  case MP.runParser (skipIgnored *> lexerTokens <* MP.eof) "jazz source" source of
-    Right tokens -> Right tokens
-    Left bundle -> Left (lexerFailureFromBundle source bundle)
+  first
+    (lexerFailureFromBundle source)
+    ( MP.runParser
+        (skipIgnored *> (LexedSource <$> lexerTokens <*> (sourcePosSpan <$> MP.getSourcePos)) <* MP.eof)
+        "jazz source"
+        source
+    )
 
 lexerTokens :: LexerParser [Token]
 lexerTokens =
@@ -174,57 +145,84 @@ skipIgnored =
 tokenParser :: LexerParser Token
 tokenParser = do
   start <- MP.getSourcePos
-  let spanValue = sourcePosSpan start
-  (raw, kind) <- MP.match $ do
-    nextChar <- MP.lookAhead MP.anySingle
-    case nextChar of
-      '\'' -> do
-        values <- quotedScalars '\'' CharacterLiteral spanValue
-        case values of
-          [value] -> pure (TChar value)
-          _ -> literalFailure spanValue (InvalidCharacterLength (length values))
-      '"' -> TText . Text.pack <$> quotedScalars '"' TextLiteral spanValue
+  startOffset <- MP.getOffset
+  let !startLine = unPos (MP.sourceLine start)
+      !startColumn = unPos (MP.sourceColumn start)
+      spanValue = pointSpan startLine startColumn
+  (raw, kind) <- do
+    next <- MP.lookAhead MP.anySingle
+    case next of
+      '\'' -> matchLiteral $ do
+        value <- quotedText '\'' CharacterLiteral spanValue
+        case Text.uncons value of
+          Just (scalar, rest) | Text.null rest -> pure (TChar scalar)
+          _ ->
+            let !count = Text.length value
+             in literalFailure spanValue (InvalidCharacterLength count)
+      '"' -> matchLiteral (TText <$> quotedText '"' TextLiteral spanValue)
       _
-        | isDigit nextChar -> TInt <$> L.decimal
-        | isIdentifierStartCharacter nextChar -> identifierKind <$> identifier
-        | otherwise -> symbolToken spanValue nextChar
-  end <- MP.getSourcePos
+        | isDigit next -> matchLiteral numericToken
+        | isIdentifierStartCharacter next -> do
+            ident <- MP.takeWhile1P (Just "identifier character") isIdentifierContinuationCharacter
+            pure (ident, identifierKind ident)
+        | isOperatorChar next -> do
+            symbol <- MP.takeWhile1P (Just "operator") isOperatorChar
+            pure
+              ( symbol,
+                case symbol of
+                  "=" -> TEquals
+                  "->" -> TArrow
+                  _ -> TOperator symbol
+              )
+        | otherwise -> symbolToken spanValue
+  -- ASCII tokens occupy one line; other spellings need Unicode widths and tab stops.
+  !endColumn <- case kind of
+    TChar _ -> unPos . MP.sourceColumn <$> MP.getSourcePos
+    TText _ -> unPos . MP.sourceColumn <$> MP.getSourcePos
+    TIdentifier ident | not (Text.all isAscii ident) -> unPos . MP.sourceColumn <$> MP.getSourcePos
+    _ -> (\offset -> startColumn + offset - startOffset) <$> MP.getOffset
   pure
     Token
       { tokenKind = kind,
         tokenLexeme = raw,
-        tokenSpan = SourceRange (unPos (MP.sourceLine start)) (unPos (MP.sourceColumn start)) (unPos (MP.sourceLine end)) (unPos (MP.sourceColumn end))
+        tokenSpan = rangeSpan startLine startColumn startLine endColumn
       }
-  where
-    identifier =
-      Text.cons
-        <$> MP.satisfy isIdentifierStartCharacter
-        <*> MP.takeWhileP (Just "identifier character") isIdentifierContinuationCharacter
 
-quotedScalars :: Char -> LexicalLiteralKind -> SourceSpan -> LexerParser [Char]
-quotedScalars delimiter literalKind spanValue =
-  char delimiter *> MP.manyTill scalar (char delimiter)
-  where
-    scalar =
-      (MP.eof *> literalFailure spanValue (UnterminatedLiteral literalKind))
-        <|> quotedScalar delimiter literalKind spanValue
+-- Force the slice while matching so the raw spelling keeps no lexer state.
+{-# INLINE matchLiteral #-}
+matchLiteral :: LexerParser TokenKind -> LexerParser (Text, TokenKind)
+matchLiteral parser = do
+  (!raw, kind) <- MP.match parser
+  pure (raw, kind)
 
-quotedScalar :: Char -> LexicalLiteralKind -> SourceSpan -> LexerParser Char
-quotedScalar delimiter literalKind spanValue =
-  escapedScalar literalKind spanValue
-    <|> MP.satisfy
-      ( \value ->
-          value /= delimiter
-            && value /= '\\'
-            && value /= '\n'
-            && value /= '\r'
-            && unicodeScalar value
-      )
-    <|> do
-      value <- MP.lookAhead MP.anySingle
-      if value == '\n' || value == '\r'
-        then literalFailure spanValue (RawNewline literalKind)
-        else literalFailure spanValue (InvalidLiteralCharacter literalKind value)
+quotedText :: Char -> LexicalLiteralKind -> SourceSpan -> LexerParser Text
+quotedText delimiter literalKind spanValue = do
+  chunks <- char delimiter *> MP.manyTill chunk (char delimiter)
+  pure $! assemble chunks
+  where
+    -- concat shares a single chunk; decoded Text must not retain the source buffer.
+    assemble [value]
+      | TextLiteral <- literalKind = Text.copy value
+      | otherwise = value
+    assemble values = Text.concat values
+    ordinary value =
+      value /= delimiter
+        && value /= '\\'
+        && value /= '\n'
+        && value /= '\r'
+        && unicodeScalar value
+    chunk = do
+      next <- MP.optional (MP.lookAhead MP.anySingle)
+      case next of
+        Nothing -> literalFailure spanValue (UnterminatedLiteral literalKind)
+        Just '\\' -> Text.pack <$> MP.some (escapedScalar literalKind spanValue)
+        Just value
+          | ordinary value -> MP.takeWhile1P (Just "literal characters") ordinary
+          | otherwise -> do
+              void MP.anySingle
+              if value == '\n' || value == '\r'
+                then literalFailure spanValue (RawNewline literalKind)
+                else literalFailure spanValue (InvalidLiteralCharacter literalKind value)
 
 escapedScalar :: LexicalLiteralKind -> SourceSpan -> LexerParser Char
 escapedScalar literalKind spanValue = do
@@ -247,23 +245,24 @@ escapedScalar literalKind spanValue = do
 unicodeScalarEscape :: SourceSpan -> LexerParser Char
 unicodeScalarEscape spanValue = do
   maybeOpen <- MP.optional (char '{')
-  case maybeOpen of
-    Nothing -> literalFailure spanValue UnterminatedUnicodeEscape
-    Just _ -> do
-      digits <- MP.takeWhileP (Just "Unicode scalar body") (/= '}')
-      maybeClose <- MP.optional (char '}')
-      if maybeClose == Nothing
-        then literalFailure spanValue UnterminatedUnicodeEscape
-        else
-          if Text.length digits < 1 || Text.length digits > 6 || not (Text.all isHexDigit digits)
-            then literalFailure spanValue (MalformedUnicodeEscape digits)
-            else case TextRead.hexadecimal digits :: Either String (Integer, Text) of
-              Right (value, trailing)
-                | Text.null trailing,
-                  value <= 0x10FFFF,
-                  not (value >= 0xD800 && value <= 0xDFFF) ->
-                    pure (chr (fromInteger value))
-              _ -> literalFailure spanValue (NonScalarUnicodeEscape digits)
+  when (isNothing maybeOpen) (literalFailure spanValue UnterminatedUnicodeEscape)
+  digits <- MP.takeWhileP (Just "Unicode scalar body") (/= '}')
+  maybeClose <- MP.optional (char '}')
+  when (isNothing maybeClose) (literalFailure spanValue UnterminatedUnicodeEscape)
+  when (Text.null digits || Text.compareLength digits 6 == GT || not (Text.all isHexDigit digits)) $
+    unicodeFailure MalformedUnicodeEscape digits
+  case TextRead.hexadecimal digits :: Either String (Integer, Text) of
+    Right (value, trailing)
+      | Text.null trailing,
+        value <= 0x10FFFF,
+        not (value >= 0xD800 && value <= 0xDFFF) ->
+          pure (chr (fromInteger value))
+    _ -> unicodeFailure NonScalarUnicodeEscape digits
+  where
+    unicodeFailure reason digits =
+      -- Rendering can ignore the payload, so establish ownership before failing.
+      let owned = Text.copy digits
+       in owned `seq` literalFailure spanValue (reason owned)
 
 unicodeScalar :: Char -> Bool
 unicodeScalar value =
@@ -272,95 +271,73 @@ unicodeScalar value =
 
 literalFailure :: SourceSpan -> LexicalFailureReason -> LexerParser a
 literalFailure spanValue reason =
-  MP.customFailure (LexerError (LexicalFailure reason spanValue))
+  MP.customFailure (LexicalFailure reason spanValue)
 
-symbolToken :: SourceSpan -> Char -> LexerParser TokenKind
-symbolToken spanValue nextChar =
+-- Known spellings avoid retaining generic match snapshots.
+symbolToken :: SourceSpan -> LexerParser (Text, TokenKind)
+symbolToken spanValue = do
+  nextChar <- MP.anySingle
   case nextChar of
-    ':' ->
-      fixedToken TColonColon "::" <|> fixedToken TColon ":"
-    '@' -> fixedToken TAt "@"
-    '=' ->
-      operatorToken "=="
-        <|> operatorToken "=>"
-        <|> fixedToken TEquals "="
-    '!' ->
-      operatorToken "!=" <|> operatorRunKind
-    '<' ->
-      operatorToken "<=" <|> operatorRunKind
-    '>' ->
-      operatorToken ">=" <|> operatorRunKind
-    '$' -> operatorToken "$"
-    '\\' -> fixedToken TLambda "\\"
-    '.' -> fixedToken TDot "."
-    '{' -> fixedToken TLBrace "{"
-    '}' -> fixedToken TRBrace "}"
-    '(' -> fixedToken TLParen "("
-    ')' -> fixedToken TRParen ")"
-    '[' -> fixedToken TLBracket "["
-    ']' -> fixedToken TRBracket "]"
-    ',' -> fixedToken TComma ","
-    _
-      | isStage2OperatorSymbolChar nextChar -> operatorRunKind
-      | otherwise -> MP.anySingle *> unexpectedCharacter spanValue nextChar
+    ':' -> (("::", TColonColon) <$ char ':') <|> pure (":", TColon)
+    '@' -> pure ("@", TAt)
+    '\\' -> pure ("\\", TLambda)
+    '.' -> pure (".", TDot)
+    '{' -> pure ("{", TLBrace)
+    '}' -> pure ("}", TRBrace)
+    '(' -> pure ("(", TLParen)
+    ')' -> pure (")", TRParen)
+    '[' -> pure ("[", TLBracket)
+    ']' -> pure ("]", TRBracket)
+    ',' -> pure (",", TComma)
+    _ -> literalFailure spanValue (UnexpectedCharacter nextChar)
 
-fixedToken :: TokenKind -> Text -> LexerParser TokenKind
-fixedToken kind lexeme = kind <$ MP.chunk lexeme
-
-operatorToken :: Text -> LexerParser TokenKind
-operatorToken symbol = fixedToken (TOperator symbol) symbol
-
-operatorRunKind :: LexerParser TokenKind
-operatorRunKind = do
-  symbol <- MP.takeWhile1P (Just "operator") isStage2OperatorSymbolChar
-  pure $ case symbol of
-    "->" -> TArrow
-    _ -> TOperator symbol
-
-unexpectedCharacter :: SourceSpan -> Char -> LexerParser a
-unexpectedCharacter spanValue charValue =
-  literalFailure spanValue (UnexpectedCharacter charValue)
+numericToken :: LexerParser TokenKind
+numericToken = do
+  whole <- L.decimal
+  fractional <- MP.optional (MP.try (char '.' <* MP.lookAhead (MP.satisfy isDigit)))
+  case fractional of
+    Nothing -> pure (TInt whole)
+    Just _ -> do
+      digits <- MP.takeWhile1P (Just "fractional digits") isDigit
+      target <- MP.optional . MP.try $ do
+        width <-
+          MP.choice
+            [ NumericFloat16 <$ MP.chunk "f16",
+              NumericFloat32 <$ MP.chunk "f32",
+              NumericFloat64 <$ MP.chunk "f64"
+            ]
+        MP.notFollowedBy (MP.satisfy isIdentifierContinuationCharacter)
+        pure width
+      let fraction = Text.foldl' (\value digit -> value * 10 + fromIntegral (ord digit - ord '0')) 0 digits
+      pure (TFloat (mkFractionalLiteralSource whole fraction (Text.length digits)) (fromMaybe NumericFloat64 target))
 
 identifierKind :: Text -> TokenKind
-identifierKind ident =
-  case ident of
-    "module" -> TModule
-    "import" -> TImport
-    "as" -> TAs
-    "data" -> TData
-    "value" -> TValue
-    "if" -> TIf
-    "then" -> TThen
-    "else" -> TElse
-    "case" -> TCase
-    _ -> TIdentifier ident
+identifierKind ident = maybe (TIdentifier ident) TKeyword (lookupKeyword ident)
 
 sourcePosSpan :: MP.SourcePos -> SourceSpan
-sourcePosSpan sourcePosition =
-  SourceSpan
-    (unPos (MP.sourceLine sourcePosition))
-    (unPos (MP.sourceColumn sourcePosition))
+sourcePosSpan (MP.SourcePos _ line column) =
+  pointSpan (unPos line) (unPos column)
 
-lexerFailureFromBundle :: Text -> MP.ParseErrorBundle Text LexerError -> LexicalFailure
+lexerFailureFromBundle :: Text -> MP.ParseErrorBundle Text LexicalFailure -> LexicalFailure
 lexerFailureFromBundle source bundle =
   case firstCustomLexerFailure bundle of
     Just failure -> failure
     Nothing -> fallbackLexerFailure source bundle
 
-firstCustomLexerFailure :: MP.ParseErrorBundle Text LexerError -> Maybe LexicalFailure
+firstCustomLexerFailure :: MP.ParseErrorBundle Text LexicalFailure -> Maybe LexicalFailure
 firstCustomLexerFailure bundle =
   asum (map customErrorMessage (NonEmpty.toList (MP.bundleErrors bundle)))
   where
     customErrorMessage parseError =
       case parseError of
         FancyError _ fancyErrors ->
-          asum
-            [ Just failure
-            | ErrorCustom (LexerError failure) <- Set.toList fancyErrors
+          listToMaybe
+            [ failure
+            | ErrorCustom failure <- Set.toList fancyErrors
             ]
         TrivialError {} -> Nothing
 
-fallbackLexerFailure :: Text -> MP.ParseErrorBundle Text LexerError -> LexicalFailure
+fallbackLexerFailure :: Text -> MP.ParseErrorBundle Text LexicalFailure -> LexicalFailure
 fallbackLexerFailure source bundle =
   let offset = MP.errorOffset (NonEmpty.head (MP.bundleErrors bundle))
       spanValue = sourcePosSpan (MP.pstateSourcePos (MP.reachOffsetNoLine offset (MP.bundlePosState bundle)))
@@ -372,29 +349,4 @@ lexicalFailureDiagnostic :: LexicalFailure -> Diagnostic
 lexicalFailureDiagnostic failure =
   setDiagnosticPrimarySpan
     (lexicalFailureSpan failure)
-    (mkErrorDiagnostic E0001 CompilationOrigin (renderLexicalFailure failure))
-
-renderLexicalFailure :: LexicalFailure -> Text
-renderLexicalFailure failure =
-  renderLexicalFailureReason (lexicalFailureReason failure)
-
-renderLexicalFailureReason :: LexicalFailureReason -> Text
-renderLexicalFailureReason reason =
-  case reason of
-    UnexpectedCharacter value -> "unexpected character '" <> Text.singleton value <> "'"
-    UnexpectedEndOfInput -> "unexpected end of input"
-    InvalidCharacterLength _ -> "character literal must contain exactly one Unicode scalar"
-    UnterminatedLiteral literalKind -> "unterminated " <> literalKindLabel literalKind <> " literal"
-    RawNewline literalKind -> "raw newline is not allowed in a " <> literalKindLabel literalKind <> " literal"
-    InvalidEscape value -> "invalid escape '\\" <> Text.singleton value <> "'"
-    UnterminatedUnicodeEscape -> "unterminated Unicode escape"
-    MalformedUnicodeEscape _ -> "Unicode escape must contain 1-6 hexadecimal digits"
-    NonScalarUnicodeEscape _ -> "Unicode escape is not a scalar value"
-    InvalidLiteralCharacter literalKind _ -> "invalid " <> literalKindLabel literalKind <> " literal character"
-    InvalidIntegerLiteral digits -> "invalid integer literal '" <> digits <> "'"
-
-literalKindLabel :: LexicalLiteralKind -> Text
-literalKindLabel literalKind =
-  case literalKind of
-    CharacterLiteral -> "character"
-    TextLiteral -> "text"
+    (mkSyntaxError (LexicalError (lexicalFailureReason failure)))

@@ -7,9 +7,9 @@ module Stdlib::LinearCollections::Dictionary {
   replaced = Dictionary::insert start "second" 20.
   removed = Dictionary::remove replaced "first".
   reinserted = Dictionary::insert removed "first" 30.
-  updated = Dictionary::update reinserted "second" (\(current) -> case current {
-    | Nothing -> Nothing
-    | Just item -> Just (item + 1)
+  updated = Dictionary::update reinserted "second" (\(current) -> case current of {
+    | Nothing -> Nothing.
+    | Just item -> Just (item + 1).
   }).
   insertedByUpdate = Dictionary::update updated "third" (\(current) -> Just 40).
   unchanged = Dictionary::update insertedByUpdate "missing" (\(current) -> Nothing).

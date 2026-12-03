@@ -1,0 +1,7 @@
+class RuntimeFlag(a) {
+enabled : Bool.
+}.
+impl RuntimeFlag(Int) {
+enabled = True.
+}.
+(RuntimeFlag::enabled @Int).

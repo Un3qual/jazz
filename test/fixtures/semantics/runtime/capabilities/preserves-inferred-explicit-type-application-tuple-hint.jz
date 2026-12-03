@@ -1,0 +1,12 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+}.
+impl RuntimeEq((Int, Bool)) {
+equals = \(left, right) -> True.
+}.
+impl RuntimeEq((UInt8, Bool)) {
+equals = \(left, right) -> False.
+}.
+pair = \(itemValue) -> (itemValue, True).
+result = RuntimeEq::equals (pair @UInt8 1) (pair @UInt8 2).
+result.

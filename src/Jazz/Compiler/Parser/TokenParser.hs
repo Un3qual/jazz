@@ -1,56 +1,37 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | Megaparsec adapter for parsing the lexer token stream.
 module Jazz.Compiler.Parser.TokenParser
   ( Parser,
     withConsumedSpan,
-    failParserFailure,
-    failTokenParser,
-    failTokenParserAt,
-    foundToken,
-    parseAnyToken,
-    parseIdentifier,
+    withParsedSpan,
     parseToken,
-    parseTokenKind,
-    parseTokenWhere,
-    peekToken,
-    runTokenParser,
+    parseTokenWith,
+    parseTokenValue,
     runTokenParserDetailed,
-    runTokenParserPrefix,
-    runTokenParserPrefixDetailed,
     runTokenStreamParserDetailed,
-    runTokenStreamParserPrefix,
-    runTokenStreamParserPrefixDetailed,
   )
 where
 
-import Control.Applicative
-  ( optional,
-  )
 import Data.Bifunctor (first)
-import Data.Foldable (asum)
-import Data.List.NonEmpty
-  ( NonEmpty,
-  )
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Set as Set
 import Data.Text
   ( Text,
   )
 import qualified Data.Text as Text
+import Data.Void (Void)
 import Jazz.Compiler.Diagnostics
-  ( Diagnostic,
-    SourceSpan,
-    diagnosticSummary,
+  ( SourceSpan,
   )
+import Jazz.Compiler.Keywords (keywordSpelling)
 import Jazz.Compiler.Parser.Failure
   ( ParserEncountered (..),
     ParserFailure (..),
     ParserFailureReason (..),
-    ParserInternalInvariant (..),
     parserFailure,
     parserFailureAt,
-    parserFailureDiagnostic,
   )
 import Jazz.Compiler.Parser.Lexer
   ( Token (..),
@@ -60,42 +41,39 @@ import Jazz.Compiler.Parser.TokenStream
   ( TokenStream,
     tokenStreamAt,
     tokenStreamFromList,
-    tokenStreamLength,
-    tokenStreamToList,
   )
 import Jazz.Compiler.SourceSpan (spanThrough)
 import Text.Megaparsec
   ( Parsec,
   )
 import qualified Text.Megaparsec as MP
-import Text.Megaparsec.Error
-  ( ErrorFancy (..),
-    ParseError (..),
-    ShowErrorComponent (..),
-  )
+import Text.Megaparsec.Error (ErrorItem (..), ParseError (..))
 
-newtype ParserError
-  = ParserError ParserFailure
-  deriving (Eq, Ord, Show)
+type Parser = Parsec Void TokenStream
 
-instance ShowErrorComponent ParserError where
-  showErrorComponent (ParserError failure) =
-    Text.unpack (diagnosticSummary (parserFailureDiagnostic failure))
-
-type Parser = Parsec ParserError TokenStream
-
--- | Measure a parser's consumed tokens with constant-time slice indexing.
+-- | Measure a parser's consumed tokens with constant-time endpoint indexing.
 -- This excludes trailing whitespace and includes consumed closing delimiters.
 withConsumedSpan :: (SourceSpan -> a -> a) -> Parser a -> Parser a
-withConsumedSpan locate parser = do
-  (consumed, value) <- MP.match parser
-  pure $ case (tokenStreamAt 0 consumed, tokenStreamAt (tokenStreamLength consumed - 1) consumed) of
-    (Just firstToken, Just lastToken) -> locate (spanThrough (tokenSpan firstToken) (tokenSpan lastToken)) value
-    _ -> value
+withConsumedSpan = withTokenRange id
 
-runTokenParser :: Text -> Parser a -> [Token] -> Either Diagnostic a
-runTokenParser label parser tokens =
-  first parserFailureDiagnostic (runTokenParserDetailed label parser tokens)
+-- | Return the consumed range, or a fallback when no token was consumed.
+withParsedSpan :: SourceSpan -> Parser a -> Parser (SourceSpan, a)
+withParsedSpan fallback = withTokenRange (fallback,) (,)
+
+-- Extract span owners at success without demanding their fields or the value.
+{-# INLINE withTokenRange #-}
+withTokenRange :: (a -> b) -> (SourceSpan -> a -> b) -> Parser a -> Parser b
+withTokenRange empty locate parser = do
+  input <- MP.getInput
+  startOffset <- MP.getOffset
+  value <- parser
+  endOffset <- MP.getOffset
+  if endOffset <= startOffset
+    then pure (empty value)
+    else case (tokenStreamAt 0 input, tokenStreamAt (endOffset - startOffset - 1) input) of
+      (Just Token {tokenSpan = start}, Just Token {tokenSpan = end}) ->
+        start `seq` end `seq` pure (locate (spanThrough start end) value)
+      _ -> pure (empty value)
 
 runTokenParserDetailed :: Text -> Parser a -> [Token] -> Either ParserFailure a
 runTokenParserDetailed label parser tokens =
@@ -103,126 +81,58 @@ runTokenParserDetailed label parser tokens =
 
 runTokenStreamParserDetailed :: Text -> Parser a -> TokenStream -> Either ParserFailure a
 runTokenStreamParserDetailed label parser tokens =
-  case MP.runParser (parser <* requireEndOfInput) (Text.unpack label) tokens of
-    Right value -> Right value
-    Left bundle -> Left (tokenParserFailure bundle)
-
-runTokenParserPrefix :: Text -> Parser a -> [Token] -> Either Diagnostic (a, [Token])
-runTokenParserPrefix label parser tokens =
-  first parserFailureDiagnostic (runTokenParserPrefixDetailed label parser tokens)
-
-runTokenParserPrefixDetailed :: Text -> Parser a -> [Token] -> Either ParserFailure (a, [Token])
-runTokenParserPrefixDetailed label parser tokens =
-  fmap (fmap tokenStreamToList) (runTokenStreamParserPrefixDetailed label parser (tokenStreamFromList tokens))
-
-runTokenStreamParserPrefix :: Text -> Parser a -> TokenStream -> Either Diagnostic (a, TokenStream)
-runTokenStreamParserPrefix label parser tokens =
-  first parserFailureDiagnostic (runTokenStreamParserPrefixDetailed label parser tokens)
-
-runTokenStreamParserPrefixDetailed :: Text -> Parser a -> TokenStream -> Either ParserFailure (a, TokenStream)
-runTokenStreamParserPrefixDetailed label parser tokens =
-  case MP.runParser ((,) <$> parser <*> MP.getInput) (Text.unpack label) tokens of
-    Right value -> Right value
-    Left bundle -> Left (tokenParserFailure bundle)
-
-parseAnyToken :: Parser Token
-parseAnyToken =
-  MP.anySingle
-
-peekToken :: Parser (Maybe Token)
-peekToken =
-  optional (MP.lookAhead parseAnyToken)
+  first tokenParserFailure (MP.runParser (parser <* requireEndOfInput) (Text.unpack label) tokens)
 
 requireEndOfInput :: Parser ()
 requireEndOfInput = expectedSyntax "end of input" MP.eof
 
 parseToken :: TokenKind -> Parser Token
 parseToken expectedKind =
-  parseTokenWhere
-    (\token -> tokenKind token == expectedKind)
-    (renderExpectedTokenKind expectedKind)
+  expectedSyntax (renderExpectedTokenKind expectedKind) $
+    MP.satisfy ((== expectedKind) . tokenKind)
 
-parseTokenKind :: TokenKind -> Parser TokenKind
-parseTokenKind expectedKind =
-  tokenKind <$> parseToken expectedKind
+parseTokenWith :: (Token -> Maybe a) -> Text -> Parser a
+parseTokenWith project description =
+  expectedSyntax description (MP.token project mempty)
 
-parseIdentifier :: Parser Text
-parseIdentifier =
-  tokenLexeme
-    <$> parseTokenWhere
-      ( \token ->
-          case tokenKind token of
-            TIdentifier {} -> True
-            _ -> False
-      )
-      "identifier"
+parseTokenValue :: (TokenKind -> Maybe a) -> Text -> Parser a
+parseTokenValue project = parseTokenWith (project . tokenKind)
 
-parseTokenWhere :: (Token -> Bool) -> Text -> Parser Token
-parseTokenWhere matches expectedDescription =
-  expectedSyntax expectedDescription (MP.satisfy matches)
-
--- Convert primitive failures before alternatives merge them, preserving Jazz's
--- structured expected/found reasons and the offending token's full range.
+-- Labels participate in native expectation merging; adapt the selected failure
+-- only after parsing has established its location and commitment.
 expectedSyntax :: Text -> Parser a -> Parser a
-expectedSyntax description = MP.region convert
-  where
-    convert (TrivialError offset encountered _) =
-      FancyError offset (Set.singleton (ErrorCustom (ParserError failure)))
-      where
-        failure = case encountered of
-          Just (MP.Tokens (token NonEmpty.:| _)) ->
-            parserFailureAt (tokenSpan token) (ExpectedSyntax description (foundToken token))
-          _ -> parserFailure (ExpectedSyntax description ParserEndOfInput)
-    convert err = err
+expectedSyntax = MP.label . Text.unpack
 
 foundToken :: Token -> ParserEncountered
-foundToken token = ParserFoundToken (tokenKind token) (tokenLexeme token)
+foundToken token = ParserFoundToken (Text.copy (tokenLexeme token))
 
-failTokenParser :: ParserFailureReason -> Parser a
-failTokenParser = failParserFailure . parserFailure
-
-failTokenParserAt :: SourceSpan -> ParserFailureReason -> Parser a
-failTokenParserAt spanValue = failParserFailure . parserFailureAt spanValue
-
-failParserFailure :: ParserFailure -> Parser a
-failParserFailure = MP.customFailure . ParserError
-
-tokenParserFailure :: MP.ParseErrorBundle TokenStream ParserError -> ParserFailure
+tokenParserFailure :: MP.ParseErrorBundle TokenStream Void -> ParserFailure
 tokenParserFailure bundle =
-  case firstCustomParserError (MP.bundleErrors bundle) of
-    Just (ParserError failure) -> failure
-    Nothing -> parserFailure (InternalParserFailure TokenStreamParseFailure)
-
-firstCustomParserError :: NonEmpty (ParseError TokenStream ParserError) -> Maybe ParserError
-firstCustomParserError errors =
-  asum (map customErrorMessage (NonEmpty.toList errors))
+  case NonEmpty.head (MP.bundleErrors bundle) of
+    TrivialError _ encountered expected
+      | not (Set.null expected) ->
+          let descriptions = Set.toAscList (Set.map expectation expected)
+           in case encountered of
+                Just (Tokens (token NonEmpty.:| _)) ->
+                  parserFailureAt (tokenSpan token) (ExpectedSyntax descriptions (foundToken token))
+                _ -> parserFailure (ExpectedSyntax descriptions ParserEndOfInput)
+    _ -> parserFailure TokenStreamParseFailure
   where
-    customErrorMessage parseError =
-      case parseError of
-        FancyError _ fancyErrors ->
-          asum
-            [ Just parserError
-            | ErrorCustom parserError <- Set.toList fancyErrors
-            ]
-        TrivialError {} -> Nothing
+    expectation item = case item of
+      Label label -> Text.pack (NonEmpty.toList label)
+      Tokens tokens -> "'" <> Text.concat (map tokenLexeme (NonEmpty.toList tokens)) <> "'"
+      EndOfInput -> "end of input"
 
 renderExpectedTokenKind :: TokenKind -> Text
 renderExpectedTokenKind expectedKind =
   case expectedKind of
     TIdentifier name -> "'" <> name <> "'"
-    TModule -> "'module'"
-    TImport -> "'import'"
-    TAs -> "'as'"
-    TData -> "'data'"
-    TValue -> "'value'"
-    TIf -> "'if'"
-    TThen -> "'then'"
-    TElse -> "'else'"
-    TCase -> "'case'"
+    TKeyword keyword -> "'" <> keywordSpelling keyword <> "'"
     TLambda -> "'\\'"
     TArrow -> "'->'"
     TAt -> "'@'"
     TInt value -> Text.pack (show value)
+    TFloat {} -> "fractional literal"
     TChar value -> Text.pack (show value)
     TText value -> Text.pack (show value)
     TEquals -> "'='"

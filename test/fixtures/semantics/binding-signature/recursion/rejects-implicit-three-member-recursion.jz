@@ -1,0 +1,6 @@
+left = if True then \(x) -> x else right.
+early = left True.
+middle = if True then \(x) -> x else left.
+right = if False then middle else left.
+late = left 1.
+late.

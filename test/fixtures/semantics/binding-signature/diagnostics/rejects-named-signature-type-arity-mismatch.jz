@@ -1,0 +1,3 @@
+data Box a = Box a.
+candidate : Box(Int, Bool).
+candidate = Box 1.

@@ -12,19 +12,19 @@ module GenericLaws {
   composed = \(item) -> second (first item).
   identityLaw = \(items) -> equals (map identity items) items.
   compositionLaw = \(items) -> equals (map composed items) (map second (map first items)).
-  success :: Result::Result(Text, Int).
+  success : Result::Result(Text, Int).
   success = Result::Ok 1.
-  failure :: Result::Result(Text, Int).
+  failure : Result::Result(Text, Int).
   failure = Result::Err "bad".
   ordered = Map::fromList [(2, 4), (1, 5)].
   inserted = Dictionary::fromList [(2, 4), (1, 5)].
   digits = \(items) -> (foldLeft (\(acc, item) -> acc * 10 + item) 0 items,
     foldRight (\(item, acc) -> acc * 10 + item) 0 items).
-  emptyMaybe :: Maybe::Maybe(Int).
+  emptyMaybe : Maybe::Maybe(Int).
   emptyMaybe = Maybe::Nothing.
-  emptyMap :: Map::Map(Int, Int).
+  emptyMap : Map::Map(Int, Int).
   emptyMap = Map::empty.
-  emptyDictionary :: Dictionary::Dictionary(Int, Int).
+  emptyDictionary : Dictionary::Dictionary(Int, Int).
   emptyDictionary = Dictionary::empty.
   checks = [
     ("List identity law", identityLaw [1, 2]),
@@ -63,6 +63,6 @@ module GenericLaws {
     ("Default differs method", differs [1] [2]),
     ("Maybe equality distinguishes constructors", equals emptyMaybe (Maybe::Just 1) == False),
     ("Result equality distinguishes constructors", equals success failure == False),
-    ("Explicit empty List mapping", map @List (\(item) -> item == 1) [] == [])].
+    ("Explicit empty List mapping", map @(Int) (\(item) -> item == 1) [] == [])].
   filter (\((_, passed)) -> if passed then False else True) checks.
 }
