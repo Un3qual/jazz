@@ -164,6 +164,14 @@ solveRequirements binding recursive assumptions outer requirements = do
           Just proof | not (null target) -> Right (proof, current)
           -- Earlier requests may have changed the representatives in the givens.
           _ -> resolveEvidenceForTarget owner facts given capability target variables current
+      satisfy at capability target variables current =
+        case select capability target variables current of
+          Left diagnostic -> report at capability diagnostic
+          Right (selected, next) -> put next >> pure selected
+      satisfyRecursive at (TypeSchemeConstraint capability argument) = do
+        current <- get
+        let target = resolveType current argument
+        satisfy at capability target (freeTypeVariables target) current
       publish hole selected =
         rnf selected `seq`
           modifyEvidence (\output -> output {evidenceTerms = IntMap.insert hole selected (evidenceTerms output)})
@@ -174,20 +182,14 @@ solveRequirements binding recursive assumptions outer requirements = do
               variables = freeTypeVariables target
           if mustDefer capability target variables
             then emit (Seq.singleton requirement)
-            else case select capability target variables current of
-              Left diagnostic -> report at capability diagnostic
-              Right (selected, next) -> put next >> publish hole [selected]
-        RecursiveRequirement (EvidenceHoleId hole) _ binder -> case Map.lookup binder recursive of
+            else do
+              selected <- satisfy at capability target variables current
+              publish hole [selected]
+        RecursiveRequirement (EvidenceHoleId hole) at binder -> case Map.lookup binder recursive of
           Nothing -> emit (Seq.singleton requirement)
-          Just constraints -> do
-            current <- get
-            let selected =
-                  [ requireInvariant "missing recursive dictionary parameter" $
-                      Map.lookup (capability, resolveType current target) supplied
-                  | constraint <- constraints,
-                    let (capability, target) = schemeConstraintIdentity constraint
-                  ]
-            publish hole selected
+          -- These parameters quantify only variables local to this component.
+          -- Requirements on an outer type remain ordinary deferred requests.
+          Just constraints -> traverse (satisfyRecursive at) constraints >>= publish hole
   -- A wholly deferred batch has no effects; preserve its existing sequence.
   if all deferred requirements
     then pure requirements

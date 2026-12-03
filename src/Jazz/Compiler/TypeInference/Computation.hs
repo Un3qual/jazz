@@ -56,6 +56,7 @@ import Control.Monad.Trans.Reader (ReaderT, asks, local, runReaderT)
 import qualified Control.Monad.Trans.State.Strict as State
 import Control.Monad.Trans.Writer.Strict (WriterT (..), mapWriterT, tell)
 import Data.Bifunctor (first)
+import qualified Data.Map.Strict as Map
 import Data.Sequence (Seq)
 import Data.Text (Text)
 import Jazz.Compiler.AST
@@ -106,9 +107,9 @@ data Requirement
 
 type Requirements = Seq Requirement
 
-requirementConstraints :: Requirement -> [TypeSchemeConstraint]
-requirementConstraints (DictionaryRequirement _ _ capability target) = [TypeSchemeConstraint capability target]
-requirementConstraints RecursiveRequirement {} = []
+requirementConstraints :: Map.Map BinderId [TypeSchemeConstraint] -> Requirement -> [TypeSchemeConstraint]
+requirementConstraints _ (DictionaryRequirement _ _ capability target) = [TypeSchemeConstraint capability target]
+requirementConstraints recursive (RecursiveRequirement _ _ binder) = Map.findWithDefault [] binder recursive
 
 type Check = ExceptT Diagnostic (WriterT Requirements (ReaderT CheckContext (State.State CheckState)))
 

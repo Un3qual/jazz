@@ -37,7 +37,7 @@ import Jazz.Compiler.Runtime.Executable
 import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.SourceSpan (pointSpan)
 import Jazz.TestCore (SourceEntry (..), resolveFixture, sourceEntries)
-import Jazz.TestHarness (NamedTest, assertContains, assertEqual, noPreludeOptions, runTestSuite)
+import Jazz.TestHarness (NamedTest, assertContains, assertEqual, assertSingleDiagnosticCode, assertSingleDiagnosticContains, noPreludeOptions, runTestSuite)
 
 main :: IO ()
 main = runTestSuite "RecursiveBindings" tests
@@ -58,6 +58,7 @@ tests =
     ("recursive groups preserve declaration order", testRecursiveGroupsPreserveDeclarationOrder),
     ("nested aliases capture the enclosing recursive declaration", testNestedRecursiveCaptures),
     ("nested recursive uses keep enclosing and independent dictionaries", testNestedRecursiveEvidence),
+    ("mutual recursion diagnoses missing dictionaries through recursive calls", testRecursiveDictionaryRequirements),
     ("rebinding resolves the earlier declaration", testRebindingReference)
   ]
 
@@ -233,6 +234,32 @@ testNestedRecursiveEvidence = forM_ cases $ \(label, body) -> do
         ( "inner recursive component",
           "outer = \\(x, again) -> { first = \\(y) -> if again then outer x False else second y. "
             <> "second = \\(y) -> if True then C::m x else first y. first True. }."
+        )
+      ]
+
+testRecursiveDictionaryRequirements :: IO ()
+testRecursiveDictionaryRequirements = do
+  forM_ failures $ \(body, message) -> do
+    result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions (classSource <> body)
+    assertSingleDiagnosticCode "missing recursive evidence" "E2009" (compileErrors result)
+    assertSingleDiagnosticContains "missing recursive evidence" message (compileErrors result)
+  supplied <-
+    runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+      classSource
+        <> "impl Check(Bool) { check = \\(b) -> b. }.\n"
+        <> "f : @{Check(a)}: a -> Bool.\n"
+        <> peers
+        <> "f True.\n"
+  assertEqual "supplied recursive evidence compiles" [] (runCompileErrors supplied)
+  assertEqual "supplied recursive evidence executes" [] (runRuntimeErrors supplied)
+  assertEqual "supplied recursive evidence result" (Just "True") (runOutput supplied)
+  where
+    classSource = "class Check(a) { check : a -> Bool. }.\n"
+    peers = "f = \\(x) -> g x.\ng = \\(x) -> if True then check x else f x.\n"
+    failures =
+      [ ("f : a -> Bool.\n" <> peers, "does not declare required constraint"),
+        ( "f = \\(x) -> { unused = g. x. }.\ng = \\(y) -> (check y, f True).\nf True.",
+          "ambiguous"
         )
       ]
 

@@ -23,11 +23,12 @@ module Jazz.Compiler.TypeInference.Solver
     resolvedVariableFreeVariables,
     unifyTypes,
     variableIsOuter,
+    variableKind,
   )
 where
 
 import Control.DeepSeq (deepseq)
-import Control.Monad (foldM, replicateM)
+import Control.Monad (foldM, replicateM, when)
 import qualified Control.Monad.Trans.State.Strict as State
 import qualified Data.Foldable as Foldable
 import qualified Data.IntMap.Strict as IntMap
@@ -42,6 +43,7 @@ import Jazz.Compiler.Literal (Literal (..))
 import Jazz.Compiler.SemanticDeclarations
   ( IntegerLiteralRange (..),
     SchemeBinder (..),
+    nominalKind,
   )
 import Jazz.Compiler.TypeInference.State (SolverState (..))
 import Jazz.Compiler.TypeInference.TypeOps (applyHeadSubstitution, applySubstitution)
@@ -91,9 +93,27 @@ freshTypeVariableOfKind kind state =
         SemanticVariable nextVar,
         state
           { solverNextTypeVar = nextVar + 1,
-            solverVariableKinds = IntMap.insert (fromEnum nextVar) kind (solverVariableKinds state)
+            solverVariableKinds = case kind of
+              TypeKind -> solverVariableKinds state
+              _ -> IntMap.insert (fromEnum nextVar) kind (solverVariableKinds state)
           }
       )
+
+-- Value types dominate inference, so only higher kinds need entries.
+variableKind :: SolverState -> InferenceVariable -> Kind Void
+variableKind state variable = IntMap.findWithDefault TypeKind (fromEnum variable) (solverVariableKinds state)
+
+-- Declaration elaboration checks application arguments. Substitutions must
+-- preserve their kinds, so only the residual kind of the head is needed here.
+resolvedTypeKind :: SolverState -> ExpressionType -> Maybe (Kind Void)
+resolvedTypeKind state expression = case expression of
+  SemanticVariable variable -> Just (variableKind state variable)
+  SemanticNamedConstructor nominal -> Just (nominalKind nominal)
+  SemanticListConstructor -> Just (FunctionKind TypeKind TypeKind)
+  SemanticApplication constructor _ -> case resolvedTypeKind state constructor of
+    Just (FunctionKind _ result) -> Just result
+    _ -> Nothing
+  _ -> Just TypeKind
 
 freshIntegerLiteralType :: SourceSpan -> IntegerLiteralRange -> SolverState -> (ExpressionType, SolverState)
 freshIntegerLiteralType at literalRange state =
@@ -236,6 +256,8 @@ bindFlexibleTypeVar variable replacement state = do
       _ ->
         let (lower, upper) = integerLiteralRangeBounds literalRange
          in Left (LiteralTypeViolation lower upper resolved)
+  when (resolvedTypeKind state resolved /= Just (variableKind state variable)) $
+    Left (IncompatibleTypeKinds (SemanticVariable variable) resolved)
   pure
     constrained
       { solverSubstitution = IntMap.insert (fromEnum variable) resolved (solverSubstitution constrained),

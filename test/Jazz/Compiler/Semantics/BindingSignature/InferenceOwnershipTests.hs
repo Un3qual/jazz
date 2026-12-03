@@ -114,6 +114,7 @@ inferenceOwnershipTests =
     ("type substitution inserts replacements without rewriting them", testSubstitutionPreservesReplacement),
     ("unification path-compresses traversed substitution chains", testUnificationPathCompressesSubstitutionChains),
     ("solver preserves occurs, rigid, and numeric constraints", testSolverPreservesBindingConstraints),
+    ("implicit and explicit instantiation reject incompatible kinds", testInstantiationRejectsKindMismatch),
     ("type operations collect recursive free variables", testTypeOpsCollectRecursiveFreeVariables),
     ("levels lower reachable variables and reject escaping quantifiers", testInferenceLevels),
     ("numeric completion respects levels, terminal results and rigidity", testNumericCompletionOwnership),
@@ -122,6 +123,14 @@ inferenceOwnershipTests =
     ("checked signature instantiation allocates ordered variables", testSignatureInstantiationAllocatesOrderedVariables),
     ("rejected signature checking preserves solver state", testRejectedSignaturePreservesSolverState)
   ]
+
+testInstantiationRejectsKindMismatch :: IO ()
+testInstantiationRejectsKindMismatch =
+  mapM_
+    (\call -> assertSourceSingleErrorContainsWithoutPrelude (definition <> call) "kind mismatch")
+    ["left (Box [True]).", "(left @Box) (Box [True])."]
+  where
+    definition = "data Box f = Box f(Bool).\nleft : f(a) -> Bool.\nleft = \\(_) -> True.\n"
 
 -- A representative's allocation ID can be new even when its owner is outer.
 testNumericCompletionOwnership :: IO ()

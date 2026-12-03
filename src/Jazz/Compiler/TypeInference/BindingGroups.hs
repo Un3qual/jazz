@@ -49,9 +49,6 @@ import Jazz.Compiler.Identity
     binderIdentity,
     renderCapabilityIdIn,
   )
-import Jazz.Compiler.Invariant
-  ( requireInvariant,
-  )
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
 import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSpan))
 import Jazz.Compiler.Name (ResolvedName, resolvedNameMemberText)
@@ -93,10 +90,11 @@ import Jazz.Compiler.TypeInference.Solver
   ( freshTypeVar,
     resolveType,
     variableIsOuter,
+    variableKind,
   )
 import Jazz.Compiler.TypeInference.State
   ( CheckContext (..),
-    SolverState (solverNextTypeVar, solverVariableKinds),
+    SolverState (solverNextTypeVar),
   )
 import Jazz.Compiler.TypeInference.TypeElaboration
   ( CheckedSignature (..),
@@ -283,6 +281,7 @@ solveComponentBinding recursive outside member binding =
                 (contextOwner inputs)
                 (declarationCapabilities (contextDeclarations inputs))
                 (resolvedNameMemberText (plannedName plan))
+                recursive
                 owned
                 signature
                 initial
@@ -324,10 +323,7 @@ generalizedOrdinaryBinding environmentVariables requirements state expressionTyp
         ( abstractScheme
             [ SchemeBinder
                 variable
-                ( requireInvariant
-                    ("missing generalized variable kind " <> show variable)
-                    (IntMap.lookup (fromEnum variable) (solverVariableKinds state))
-                )
+                (variableKind state variable)
                 Nothing
             | variable <- variables
             ]
@@ -349,11 +345,12 @@ undeclaredSignatureConstraintErrors ::
   SourceUnitOwner ->
   ScopeCapabilityFacts ->
   Text ->
+  Map.Map BinderId [TypeSchemeConstraint] ->
   Requirements ->
   CheckedSignature ->
   SolverState ->
   [Diagnostic]
-undeclaredSignatureConstraintErrors owner facts name requirements signature state = map report missing
+undeclaredSignatureConstraintErrors owner facts name recursive requirements signature state = map report missing
   where
     variables = IntSet.fromList (map fromEnum (signatureVariableOrder signature))
     declared = assumptionEvidence facts state (map (,()) (signatureConstraints signature))
@@ -361,7 +358,7 @@ undeclaredSignatureConstraintErrors owner facts name requirements signature stat
       nubOrd
         [ requirement
         | owned <- Foldable.toList requirements,
-          original <- requirementConstraints owned,
+          original <- requirementConstraints recursive owned,
           let requirement = resolveTypeSchemeConstraint state original,
           let (capability, target) = schemeConstraintIdentity requirement,
           not (Foldable.null target),
@@ -397,7 +394,7 @@ indexComponentRequirements facts state requirements =
         (scopeSuperclassRoutes facts)
         [ TypeSchemeConstraint capability (resolveType state target)
         | owned <- Foldable.toList requirements,
-          constraint <- requirementConstraints owned,
+          constraint <- requirementConstraints Map.empty owned,
           let (capability, target) = schemeConstraintIdentity constraint
         ]
 

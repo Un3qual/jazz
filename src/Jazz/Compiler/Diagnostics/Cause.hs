@@ -51,6 +51,7 @@ type DiagnosticType = SemanticType Text InferenceVariable
 -- Failed attempts retain only immutable types, never solver snapshots.
 data UnificationFailure typeValue
   = IncompatibleTypes typeValue typeValue
+  | IncompatibleTypeKinds typeValue typeValue
   | InfiniteType typeValue typeValue
   | UniversalTypeSpecialization typeValue typeValue
   | LiteralTypeViolation Integer Integer typeValue
@@ -127,6 +128,8 @@ renderTypeErrorCauseUsing render original = case original of
           IncompatibleTypes left right
             | Just _ <- context -> ""
             | otherwise -> "cannot unify " <> render left <> " with " <> render right
+          IncompatibleTypeKinds left right ->
+            "kind mismatch between " <> render left <> " and " <> render right
           InfiniteType variable replacement ->
             "would require infinite type " <> render variable <> " = " <> render replacement
           UniversalTypeSpecialization variable replacement ->

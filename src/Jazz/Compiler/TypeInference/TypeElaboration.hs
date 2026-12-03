@@ -54,8 +54,8 @@ import Jazz.Compiler.TypeInference.Computation
     mkInvalidSignatureTypeError,
   )
 import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..), instantiateScheme)
-import Jazz.Compiler.TypeInference.Solver (resolveType, variableIsOuter)
-import Jazz.Compiler.TypeInference.State (SolverState (solverVariableKinds), checkedClass)
+import Jazz.Compiler.TypeInference.Solver (resolveType, variableIsOuter, variableKind)
+import Jazz.Compiler.TypeInference.State (SolverState, checkedClass)
 import Jazz.Compiler.TypeInference.Types (ExpressionType, TypeSchemeConstraint)
 import Jazz.Compiler.TypeRepresentation
   ( Constraint (..),
@@ -242,8 +242,7 @@ universalVariablesValid variables outside state =
     representative original = case resolveType state (SemanticVariable (toEnum original)) of
       SemanticVariable target
         | not (variableIsOuter outside state target),
-          IntMap.lookup original (solverVariableKinds state)
-            == IntMap.lookup (fromEnum target) (solverVariableKinds state) ->
+          variableKind state (toEnum original) == variableKind state target ->
             Just (fromEnum target)
       _ -> Nothing
 
