@@ -141,14 +141,14 @@ checkExpression env expected source = case source of
     state <- get
     case resolveTypeHead state (expectedTarget expected) of
       SemanticList element -> do
-        trees <- traverse (checkExpression env (expected {expectedTarget = element})) elements
+        trees <- traverse (checkExpression env (projectExpected expected element)) elements
         foldr seq () trees `seq` pure (checked source (CheckedList trees))
       _ -> inferred
   ETuple _ elements -> do
     state <- get
     case resolveTypeHead state (expectedTarget expected) of
       SemanticTuple targets | length targets == length elements -> do
-        trees <- zipWithM (\target -> checkExpression env (expected {expectedTarget = target})) targets elements
+        trees <- zipWithM (checkExpression env . projectExpected expected) targets elements
         foldr seq () trees `seq` pure (checked source (CheckedTuple trees))
       _ -> inferred
   EApply node function argument -> do
@@ -166,7 +166,7 @@ checkExpression env expected source = case source of
     pure (checked source (CheckedApply functionTree argumentTree))
   EFunction node slots _ _ -> do
     (arguments, result) <- functionShape node expected (length slots)
-    checkFunction env source arguments (expected {expectedTarget = result})
+    checkFunction env source arguments (projectExpected expected result)
   ECase {} -> checkCase env expected source
   EBlock node (ResolvedBlock scope) -> do
     (_, tree) <- checkNestedScope env node (CheckResultAs expected) scope
@@ -177,6 +177,14 @@ checkExpression env expected source = case source of
       (actual, tree) <- inferExpression env source
       requireType expected (expressionNode source) actual
       pure tree
+
+projectExpected :: ExpectedType -> ExpressionType -> ExpectedType
+projectExpected expected target = ExpectedType target $ \wanted actual ->
+  case expectedMismatch expected wanted actual of
+    cause@SignatureTypeMismatch {} -> ProjectedTypeMismatch cause
+    cause@MethodTypeMismatch {} -> ProjectedTypeMismatch cause
+    cause@RecursiveBindingTypeMismatch {} -> ProjectedTypeMismatch cause
+    cause -> cause
 
 requireType :: ExpectedType -> SourceSpan -> ExpressionType -> Check ()
 requireType expected at actual =
@@ -220,7 +228,7 @@ freshFunctionShape arity = do
 
 -- Existing arrows are borrowed; only an unknown suffix needs fresh slots.
 functionShape :: SourceSpan -> ExpectedType -> Int -> Check ([ExpressionType], ExpressionType)
-functionShape node expected = shape (expectedTarget expected)
+functionShape node expected arity = shape (expectedTarget expected) arity
   where
     shape target 0 = pure ([], target)
     shape target count = do
@@ -231,7 +239,10 @@ functionShape node expected = shape (expectedTarget expected)
           pure (argument : rest, final)
         _ -> do
           (arguments, result) <- freshFunctionShape count
-          requireType (expected {expectedTarget = target}) node (foldr SemanticFunction result arguments)
+          let suffix
+                | count == arity = expected
+                | otherwise = projectExpected expected target
+          requireType suffix node (foldr SemanticFunction result arguments)
           pure (arguments, result)
 
 checkFunction :: TypeEnv -> Expr 'Resolved -> [ExpressionType] -> ExpectedType -> Check CheckedExpr

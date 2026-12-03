@@ -51,6 +51,7 @@ diagnosticTests =
     ("source pipeline rejects separated signature", withSourceFixture "diagnostics/rejects-separated-signature.jz" assertSourceOk),
     ("source pipeline rejects signature name mismatch", withSourceFixture "diagnostics/rejects-signature-name-mismatch.jz" (`assertSourceErrorContains` "E1002")),
     ("source pipeline rejects signature type mismatch", testSourceRejectsSignatureTypeMismatch),
+    ("projected signature mismatches report the local expected type", testProjectedSignatureMismatch),
     ("source pipeline rejects out-of-range width-specific integer literals", testSourceRejectsOutOfRangeWidthSpecificIntegerLiterals),
     ("source pipeline rejects out-of-range width-specific branch literals", testSourceRejectsOutOfRangeWidthSpecificBranchLiterals),
     ("source pipeline rejects out-of-range width-specific literal arithmetic", withSourceFixture "diagnostics/rejects-out-of-range-width-specific-literal-arithmetic.jz" (`assertSourceSingleErrorContains` "E2006")),
@@ -167,6 +168,17 @@ testSignatureTypeMismatch = do
     "signature type mismatch subject"
     "x"
     (compileErrors result)
+
+testProjectedSignatureMismatch :: IO ()
+testProjectedSignatureMismatch = do
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "f : Int -> Bool. f = \\(x) -> 1."
+  let diagnostics = compileErrors result
+  assertSingleDiagnosticCode "signature mismatch code" "E2005" diagnostics
+  assertSingleDiagnosticContains "projected expectation" "binding 'f': expected Bool" diagnostics
+  assertSingleDiagnosticRelatedStart
+    "declared signature"
+    (qualifySourceSpan "<standalone>" (pointSpan 1 1))
+    diagnostics
 
 testSignatureSeparatedFromBinding :: IO ()
 testSignatureSeparatedFromBinding = do

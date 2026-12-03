@@ -232,7 +232,8 @@ data SchemeVariable free
   deriving stock (Eq, Functor, Generic, Ord, Show)
   deriving anyclass (NFData)
 
-data IntegerLiteralRange = IntegerLiteralRange Integer Integer
+-- Each extreme keeps its literal's location when variable ranges merge.
+data IntegerLiteralRange = IntegerLiteralRange !Integer !SourceSpan !Integer !SourceSpan
   deriving stock (Eq, Ord, Show)
 
 data SemanticBinding free

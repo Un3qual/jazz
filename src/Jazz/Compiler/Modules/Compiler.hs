@@ -21,7 +21,7 @@ import Control.DeepSeq (NFData (..))
 import Control.Exception (evaluate)
 import Control.Monad (foldM, void)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Control.Monad.Trans.State.Strict (State, runState)
 import Data.Bifunctor (first)
 import qualified Data.IntSet as IntSet
@@ -210,6 +210,12 @@ runBuild emission rejected completed action =
 exceptOne :: Either Diagnostic value -> Build value
 exceptOne = except . first (: [])
 
+buildReports :: BuildState -> [Diagnostic]
+buildReports = concat . reverse . builtDiagnosticsRev
+
+preserveBuildReports :: BuildState -> Build value -> Build value
+preserveBuildReports state = withExceptT (buildReports state <>)
+
 resolve :: Either Diagnostic ResolvedModule -> Build ResolvedModule
 resolve action =
   ExceptT $
@@ -222,7 +228,7 @@ compilePrelude prepare inputs prepared state = case prepared of
   ResolvedPrelude bundled resolved -> do
     (result, checked) <- compileModule prepare inputs bundled mempty resolved state
     case result of
-      Nothing -> throwE (concat (reverse (builtDiagnosticsRev checked)))
+      Nothing -> throwE (buildReports checked)
       Just artifact ->
         pure
           ( Ambient (resolvedModuleNames resolved) (interfaceEnvironment (artifactInterface artifact)),
@@ -278,13 +284,15 @@ visitModule ::
   Build BuildState
 visitModule settings config ambient@(Ambient facts imported) load at active stack path state
   | Map.member path (builtModules state) = pure state
-  | Set.member path active = exceptOne (Left (Resolver.mkCycleError path stack at))
+  | Set.member path active =
+      preserveBuildReports state (exceptOne (Left (Resolver.mkCycleError path stack at)))
   | otherwise = do
-      (sourcePath, text) <-
-        ExceptT $
-          first (\diagnostic -> [maybe id setDiagnosticPrimarySpan at diagnostic])
-            <$> Resolver.loadModuleSource config profiledLoad (map fst stack) path
-      unit <- exceptOne (prepareSource (ModuleInput (moduleIdentity path (mkSourceFile sourcePath))) text)
+      unit <- preserveBuildReports state $ do
+        (sourcePath, text) <-
+          ExceptT $
+            first (\diagnostic -> [maybe id setDiagnosticPrimarySpan at diagnostic])
+              <$> Resolver.loadModuleSource config profiledLoad (map fst stack) path
+        exceptOne (prepareSource (ModuleInput (moduleIdentity path (mkSourceFile sourcePath))) text)
       let (spans, dependenciesRev) = foldl' rememberDependency (Map.empty, []) (sourceUnitImports unit)
       checked <- foldM visitDependency state (Map.toAscList spans)
       let lookupDependency dependency =
@@ -296,13 +304,14 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
         Nothing -> pure (checked {builtModules = Map.insert path Nothing (builtModules checked)})
         Just available -> do
           resolved <-
-            resolve $
-              Resolver.resolveModule
-                facts
-                ( Map.fromList
-                    [(dependency, interfaceNames (artifactInterface value)) | (dependency, value) <- available]
-                )
-                unit
+            preserveBuildReports checked $
+              resolve $
+                Resolver.resolveModule
+                  facts
+                  ( Map.fromList
+                      [(dependency, interfaceNames (artifactInterface value)) | (dependency, value) <- available]
+                  )
+                  unit
           let scope = resolvedModuleImportScope resolved
               selected =
                 imported
@@ -364,7 +373,7 @@ finishProgram rejected completed owner state
       _ -> invariantFailure "successful compilation has no checked entry"
   where
     entry = sourceUnitOwnerPath owner
-    diagnostics = concat (reverse (builtDiagnosticsRev state))
+    diagnostics = buildReports state
 
 completeExecutable :: SourceUnitOwner -> BuildState -> ModuleArtifact -> [Diagnostic] -> BuildResult
 completeExecutable owner state entryArtifact diagnostics =

@@ -16,6 +16,8 @@ main =
         "case x of { | [1,2,3] -> 1. }.",
         "case x of { | (a,b) -> a. | () -> 0. }.",
         "case x of { | whole@(Some y) if valid y -> whole. }.",
+        "case x of { | _ if valid @Int -> True. }.",
+        "case x of { | _ if if x then valid @(Bool -> Bool) else valid @Int -> True. }.",
         "case x of { | A | B -> 1. | C -> 2. }.",
         "case x of { | \"text\" -> 1. | 'x' -> 2. | True -> 3. | _ -> 0. }.",
         "case case x of { | y -> y. } of { | z -> z. }.",

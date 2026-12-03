@@ -57,11 +57,22 @@ numericTests =
     ("Float16 and Float32 comparison and equality evaluate at runtime", testFloat16Float32ComparisonEqualityRuntimeSuccess),
     ("targeted Float16 and Float32 fractional literals evaluate through comparison and equality", testTargetedFloat16Float32FractionalLiteralComparisonEqualityRuntimeSuccess),
     ("Float16 conversion rounds to target precision", testFloat16ConversionRoundsRuntimeValue),
+    ("Float16 underflow and arithmetic preserve negative zero", testFloat16SignedZero),
     ("dynamic integer conversion range failure reports deterministic diagnostic", testDynamicIntegerConversionRangeRuntimeError),
     ("runtime fallback rejects non-numeric conversion values", testRuntimeFallbackRejectsNonNumericConversionValue),
     ("typed numeric sections preserve captured operand flexibility", testTypedNumericSectionPreservesCapturedOperandFlexibility),
     ("defaulted integer literals reject values outside Int64 range", testDefaultedIntegerLiteralRejectsOutsideInt64Range)
   ]
+
+testFloat16SignedZero :: IO ()
+testFloat16SignedZero = do
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
+      "negativeZero = toFloat16 (0.0 - 0.00000001). (negativeZero, negativeZero - 0.0f16)."
+  assertEqual "Float16 signed zero" (Just "(-0.0, -0.0)") (runOutput result)
 
 testDivisionByZeroRuntimeError :: IO ()
 testDivisionByZeroRuntimeError = do

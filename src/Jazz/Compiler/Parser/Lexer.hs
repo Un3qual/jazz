@@ -215,7 +215,7 @@ quotedText delimiter literalKind spanValue = do
       next <- MP.optional (MP.lookAhead MP.anySingle)
       case next of
         Nothing -> literalFailure spanValue (UnterminatedLiteral literalKind)
-        Just '\\' -> Text.pack <$> MP.some (escapedScalar literalKind spanValue)
+        Just '\\' -> Text.pack <$> MP.some (escapedScalar delimiter literalKind spanValue)
         Just value
           | ordinary value -> MP.takeWhile1P (Just "literal characters") ordinary
           | otherwise -> do
@@ -224,8 +224,8 @@ quotedText delimiter literalKind spanValue = do
                 then literalFailure spanValue (RawNewline literalKind)
                 else literalFailure spanValue (InvalidLiteralCharacter literalKind value)
 
-escapedScalar :: LexicalLiteralKind -> SourceSpan -> LexerParser Char
-escapedScalar literalKind spanValue = do
+escapedScalar :: Char -> LexicalLiteralKind -> SourceSpan -> LexerParser Char
+escapedScalar delimiter literalKind spanValue = do
   void (char '\\')
   maybeEscape <- MP.optional MP.anySingle
   case maybeEscape of
@@ -239,14 +239,14 @@ escapedScalar literalKind spanValue = do
         'r' -> pure '\r'
         't' -> pure '\t'
         '0' -> pure '\0'
-        'u' -> unicodeScalarEscape spanValue
+        'u' -> unicodeScalarEscape delimiter spanValue
         _ -> literalFailure spanValue (InvalidEscape escape)
 
-unicodeScalarEscape :: SourceSpan -> LexerParser Char
-unicodeScalarEscape spanValue = do
+unicodeScalarEscape :: Char -> SourceSpan -> LexerParser Char
+unicodeScalarEscape delimiter spanValue = do
   maybeOpen <- MP.optional (char '{')
   when (isNothing maybeOpen) (literalFailure spanValue UnterminatedUnicodeEscape)
-  digits <- MP.takeWhileP (Just "Unicode scalar body") (/= '}')
+  digits <- MP.takeWhileP (Just "Unicode scalar body") insideEscape
   maybeClose <- MP.optional (char '}')
   when (isNothing maybeClose) (literalFailure spanValue UnterminatedUnicodeEscape)
   when (Text.null digits || Text.compareLength digits 6 == GT || not (Text.all isHexDigit digits)) $
@@ -259,6 +259,7 @@ unicodeScalarEscape spanValue = do
           pure (chr (fromInteger value))
     _ -> unicodeFailure NonScalarUnicodeEscape digits
   where
+    insideEscape value = value /= '}' && value /= delimiter && value /= '\n' && value /= '\r'
     unicodeFailure reason digits =
       -- Rendering can ignore the payload, so establish ownership before failing.
       let owned = Text.copy digits

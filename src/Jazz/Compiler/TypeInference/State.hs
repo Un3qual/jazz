@@ -21,7 +21,6 @@ import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import qualified Data.Map.Strict as Map
 import Data.Void (Void)
-import Jazz.Compiler.Diagnostics (SourceSpan)
 import Jazz.Compiler.Identity (CapabilityId, CapabilityMethodKey)
 import Jazz.Compiler.Invariant (invariantFailure)
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
@@ -43,7 +42,7 @@ import Jazz.Compiler.Validation.Purity (UnmarkedDeclaration)
 data SolverState = SolverState
   { solverNextTypeVar :: InferenceVariable,
     solverSubstitution :: IntMap ExpressionType,
-    solverLiteralRanges :: IntMap (SourceSpan, IntegerLiteralRange),
+    solverLiteralRanges :: IntMap IntegerLiteralRange,
     solverVariableKinds :: IntMap (Kind Void),
     solverRigidTypeVars :: IntSet.IntSet,
     solverVariableLevels :: IntMap Int

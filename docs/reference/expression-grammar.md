@@ -74,7 +74,8 @@ Alternatives are recognized only by the outer `case-arm-pattern` or
 `lambda-parameter` production. Grouping an alternative or nesting it inside a
 constructor, tuple, list, cons-list, or as-pattern is unsupported. Lambda
 parameters do not accept guards. The optional `if` guard belongs only to a
-complete case-arm pattern.
+complete case-arm pattern. In a guard, group a function type argument as
+`@(A -> B)` so the ungrouped arrow can delimit the arm.
 
 Function types associate to the right. Constraints apply to the complete type
 that follows them. Class bodies contain method signatures and optional default

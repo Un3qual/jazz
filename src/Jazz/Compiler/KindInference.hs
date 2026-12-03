@@ -29,7 +29,6 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Void (Void, absurd)
 import GHC.Generics (Generic)
-import Jazz.Compiler.Invariant (invariantFailure)
 import Jazz.Compiler.Name (ResolvedName)
 import Jazz.Compiler.TypeRepresentation (Kind (..), SemanticType (..))
 
@@ -162,14 +161,9 @@ inferDataKinds inherited declarations = foldM inferGroup Map.empty groups
       map flattenSCC $
         stronglyConnComp
           [declarationGraphNode declaration | declaration <- declarations]
-    inferGroup known group =
-      case inferDataGroup lookupKind group of
-        Left failure -> Left (firstName group, failure)
-        Right kinds -> Right (kinds <> known)
+    inferGroup known group = (<> known) <$> inferDataGroup lookupKind group
       where
         lookupKind name = (foldr FunctionKind TypeKind <$> Map.lookup name known) <|> inherited name
-    firstName ((name, _, _) : _) = name
-    firstName [] = invariantFailure "empty datatype SCC"
 
 declarationGraphNode :: DataKindDeclaration variable -> (DataKindDeclaration variable, ResolvedName, [ResolvedName])
 declarationGraphNode declaration@(name, _, fields) =
@@ -181,17 +175,20 @@ inferDataGroup ::
   (Ord variable) =>
   (ResolvedName -> Maybe (Kind Void)) ->
   [DataKindDeclaration variable] ->
-  Either KindFailure (Map ResolvedName [Kind Void])
+  Either (ResolvedName, KindFailure) (Map ResolvedName [Kind Void])
 inferDataGroup existing declarations = flip evalStateT (0, IntMap.empty) $ do
-  skeletons <- traverse (\(name, parameters, _) -> (,) name <$> replicateM (length parameters) freshKind) declarations
+  skeletons <- traverse allocateParameters declarations
   let parametersByName = Map.fromList skeletons
       recursive = fmap (foldr FunctionKind TypeKind) parametersByName
       constructors name = Map.lookup name recursive <|> fmap (fmap absurd) (existing name)
   zipWithM_ (checkDeclaration constructors) (map snd skeletons) declarations
-  traverse (traverse fixedKind) parametersByName
+  Map.traverseWithKey (\name -> withOrigin name . traverse fixedKind) parametersByName
   where
-    checkDeclaration constructors kinds (_, parameters, fields) = do
+    withOrigin name = mapStateT (first (name,))
+    allocateParameters (name, parameters, _) =
+      (,) name <$> withOrigin name (replicateM (length parameters) freshKind)
+    checkDeclaration constructors kinds (name, parameters, fields) = withOrigin name $ do
       let variables = Map.fromList (zip parameters kinds)
-          constructorKind name = maybe (Left (UnknownKindConstructor name)) Right (constructors name)
+          constructorKind target = maybe (Left (UnknownKindConstructor target)) Right (constructors target)
       fieldKinds <- traverse (typeKind constructorKind variables) fields
       mapM_ (`unifyKinds` TypeKind) fieldKinds

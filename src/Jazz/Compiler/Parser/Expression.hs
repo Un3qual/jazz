@@ -16,7 +16,7 @@ import Jazz.Compiler.Keywords (Keyword (..))
 import Jazz.Compiler.Parser.Lexer (Token (..), TokenKind (..))
 import Jazz.Compiler.Parser.Literal (booleanLiteral, literal)
 import Jazz.Compiler.Parser.Pattern (parsePattern)
-import Jazz.Compiler.Parser.Signature (parseSignatureTypeParser)
+import Jazz.Compiler.Parser.Signature (parseSignatureTypeAtom, parseSignatureTypeParser)
 import Jazz.Compiler.Parser.Syntax
 import Jazz.Compiler.Parser.TokenParser (Parser, parseToken, withConsumedSpan, withParsedSpan)
 import Jazz.Compiler.SourceSpan (SourceSpan, pointSpan, spanThrough)
@@ -25,20 +25,24 @@ import qualified Text.Megaparsec as MP
 parseExpressionParser :: Parser [Statement] -> Parser (Expr 'Parsed)
 parseExpressionParser block = expression
   where
-    expression = do
-      first <- application
-      rest <- MP.many ((,) <$> operator <*> application)
+    expression = infixExpression application
+    application = parseApplication parseSignatureTypeParser (primary expression)
+    -- A top-level arrow after a guard belongs to the case arm.
+    guardExpression = infixExpression (parseApplication parseSignatureTypeAtom (primary guardExpression))
+    infixExpression next = do
+      first <- next
+      rest <- MP.many ((,) <$> operator <*> next)
       pure (chain first rest)
-    application = parseApplication primary
-    primary = parsePrimary block expression (parseParenthesized expression application)
+    primary tailExpression =
+      parsePrimary block expression guardExpression tailExpression (parseParenthesized expression application)
 
-parseApplication :: Parser (Expr 'Parsed) -> Parser (Expr 'Parsed)
-parseApplication primary = primary >>= applicationTail
+parseApplication :: Parser SourceType -> Parser (Expr 'Parsed) -> Parser (Expr 'Parsed)
+parseApplication typeArgument primary = primary >>= applicationTail
   where
     applicationTail function =
       ( do
           Token _ _ at <- parseToken TAt
-          (argumentSpan, argument) <- withParsedSpan at parseSignatureTypeParser
+          (argumentSpan, argument) <- withParsedSpan at typeArgument
           applicationTail
             ( ETypeApplication
                 (spanThrough (expressionNode function) argumentSpan)
@@ -57,9 +61,11 @@ parseApplication primary = primary >>= applicationTail
 parsePrimary ::
   Parser [Statement] ->
   Parser (Expr 'Parsed) ->
+  Parser (Expr 'Parsed) ->
+  Parser (Expr 'Parsed) ->
   Parser (SourceSpan -> Expr 'Parsed) ->
   Parser (Expr 'Parsed)
-parsePrimary block expression parenthesized =
+parsePrimary block expression guardExpression tailExpression parenthesized =
   ranged $
     (flip ELit <$> literal)
       <|> identifierExpression
@@ -69,7 +75,7 @@ parsePrimary block expression parenthesized =
                      <* parseToken (TKeyword KeywordThen)
                      <*> expression
                      <* parseToken (TKeyword KeywordElse)
-                     <*> expression
+                     <*> tailExpression
                  )
           )
       <|> ( parseToken (TKeyword KeywordCase)
@@ -87,14 +93,14 @@ parsePrimary block expression parenthesized =
     caseArm = withConsumedSpan (\at row -> row {rowNode = at}) $ do
       _ <- parseToken (TOperator "|")
       patternValue <- parsePattern
-      guard <- optional (parseToken (TKeyword KeywordIf) *> expression)
+      guard <- optional (parseToken (TKeyword KeywordIf) *> guardExpression)
       body <- parseToken TArrow *> expression <* dot
       pure (MatchRow (patternNode patternValue) (patternValue :| []) guard body)
     lambda =
       ((\rows at -> EFunction at () () rows) <$> braces (NE.some clause))
         <|> ( do
                 patterns <- parameters
-                body <- parseToken TArrow *> expression
+                body <- parseToken TArrow *> tailExpression
                 let row = MatchRow (spanThrough (patternNode (NonEmpty.head patterns)) (expressionNode body)) patterns Nothing body
                 pure (\at -> EFunction at () () (row :| []))
             )

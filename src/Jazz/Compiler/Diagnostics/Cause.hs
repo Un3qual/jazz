@@ -63,6 +63,7 @@ data TypeErrorCause typeValue
   | SignatureTypeMismatch Text typeValue typeValue
   | RecursiveBindingTypeMismatch Text typeValue typeValue
   | MethodTypeMismatch Text typeValue typeValue
+  | ProjectedTypeMismatch (TypeErrorCause typeValue)
   | ApplicationTypeMismatch typeValue typeValue
   | ListElementTypeMismatch typeValue typeValue
   | IfBranchTypeMismatch typeValue typeValue
@@ -163,6 +164,11 @@ renderTypeErrorCauseUsing render original = case original of
       <> render expected
       <> " but inferred as "
       <> render actual
+  ProjectedTypeMismatch cause -> case cause of
+    SignatureTypeMismatch binding expected actual -> projected "binding" binding expected actual
+    RecursiveBindingTypeMismatch binding expected actual -> projected "binding" binding expected actual
+    MethodTypeMismatch method expected actual -> projected "method" method expected actual
+    _ -> renderTypeErrorCauseUsing render cause
   ApplicationTypeMismatch function argument ->
     "cannot apply function of type "
       <> render function
@@ -277,6 +283,8 @@ renderTypeErrorCauseUsing render original = case original of
   UnknownImplementationMethod name -> "unknown implementation method '" <> name <> "'"
   OverlappingImplementations name -> "overlapping impl declarations for '" <> name <> "'"
   where
+    projected role name expected actual =
+      role <> " '" <> name <> "': expected " <> render expected <> " but inferred " <> render actual
     range lower upper
       | lower == upper = Text.pack (show lower)
       | otherwise = Text.pack (show lower) <> ".." <> Text.pack (show upper)
@@ -344,6 +352,7 @@ tshow = Text.pack . show
 typeErrorCode :: TypeErrorCause a -> ErrorCode
 typeErrorCode cause = case cause of
   UnificationError context _ -> maybe E2006 typeErrorCode context
+  ProjectedTypeMismatch context -> typeErrorCode context
   SignatureTypeMismatch {} -> E2005
   InvalidUniversalSignature {} -> E2005
   RecursiveBindingTypeMismatch {} -> E2006
@@ -385,6 +394,7 @@ typeErrorHelp _ = Nothing
 typeErrorSubject :: TypeErrorCause a -> Maybe Text
 typeErrorSubject cause = case cause of
   UnificationError reason _ -> reason >>= typeErrorSubject
+  ProjectedTypeMismatch context -> typeErrorSubject context
   SignatureTypeMismatch name _ _ -> Just name
   RecursiveBindingTypeMismatch name _ _ -> Just name
   MethodTypeMismatch name _ _ -> Just name

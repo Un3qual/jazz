@@ -53,11 +53,11 @@ import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..))
 import Jazz.Compiler.TypeInference.Instantiation (instantiateEnvBinding)
 import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..), instantiateScheme)
 import Jazz.Compiler.TypeInference.Solver
-  ( addLiteralRange,
-    applySubstitution,
+  ( applySubstitution,
     freshTypeVar,
     freshTypeVariableOfKind,
     freshTypeVars,
+    recordIntegerLiteral,
     resolveType,
     resolveTypeHead,
     unifyTypes,
@@ -139,7 +139,7 @@ testNumericCompletionOwnership = do
       allocated = snd (freshTypeVars 7 initialSolverState)
       constrained =
         foldr
-          (\index -> addLiteralRange at index (IntegerLiteralRange 1 1))
+          (\index -> recordIntegerLiteral at index 1)
           allocated
           [0, 3, 4, 5, 6]
       guarded =
@@ -165,7 +165,7 @@ testNumericCompletionOwnership = do
         [0, 3, 5, 6]
         (IntMap.keys (solverLiteralRanges (checkSolver next)))
   let migrated =
-        addLiteralRange at 2 (IntegerLiteralRange 1 1) $
+        recordIntegerLiteral at 2 1 $
           (snd (freshTypeVars 9 initialSolverState)) {solverVariableLevels = IntMap.singleton 8 0}
   case unifyTypes (SemanticVariable 2) (SemanticVariable 8) migrated of
     Left failure -> failTest (Text.pack (show failure))
@@ -184,15 +184,15 @@ testNumericCompletionProvenance = do
       incoming = pointSpan 7 2
       huge = 2 ^ (80 :: Int)
       constrained =
-        addLiteralRange incoming 4 (IntegerLiteralRange huge huge) $
-          addLiteralRange origin 1 (IntegerLiteralRange 1 1) $
+        recordIntegerLiteral incoming 4 huge $
+          recordIntegerLiteral origin 1 1 $
             snd (freshTypeVars 5 initialSolverState)
       unused = error "numeric range failure demanded declaration inputs"
       inputs = CheckContext (StandaloneSourceUnit standaloneModulePath) unused unused unused Nothing
   case unifyTypes (SemanticVariable 4) (SemanticVariable 1) constrained of
     Left failure -> failTest (Text.pack (show failure))
     Right linked -> do
-      let expected = IntMap.singleton 1 (origin, IntegerLiteralRange 1 huge)
+      let expected = IntMap.singleton 1 (IntegerLiteralRange 1 origin huge incoming)
       assertEqual "merging removes the obsolete representative" expected (solverLiteralRanges linked)
       let completion =
             Check.runCheck
@@ -202,7 +202,7 @@ testNumericCompletionProvenance = do
       case completion of
         Right _ -> failTest "out-of-range default accepted"
         Left failure -> do
-          assertEqual "failure retains the receiving literal origin" (Just origin) (diagnosticPrimarySpan failure)
+          assertEqual "failure pinpoints the overflowing literal" (Just incoming) (diagnosticPrimarySpan failure)
           case diagnosticTypeError failure of
             Just (UnificationError Nothing (LiteralTypeViolation lower upper _)) ->
               assertEqual "failure retains the combined bounds" (1, huge) (lower, upper)
@@ -325,14 +325,14 @@ testTypeOpsCollectRecursiveFreeVariables =
 
 testFreshTypeVarsPreservesSolverState :: IO ()
 testFreshTypeVarsPreservesSolverState = do
-  let initialState = addLiteralRange (pointSpan 1 1) 0 (IntegerLiteralRange 1 1) initialSolverState
+  let initialState = recordIntegerLiteral (pointSpan 1 1) 0 1 initialSolverState
       (_, seededState) = freshTypeVar initialState
       (variables, allocatedState) = freshTypeVars 3 seededState
   assertEqual "allocated identities" (map SemanticVariable [1, 2, 3]) variables
   assertEqual "next unused identity" 4 (solverNextTypeVar allocatedState)
   assertEqual
     "retained literal range"
-    (IntMap.singleton 0 (pointSpan 1 1, IntegerLiteralRange 1 1))
+    (IntMap.singleton 0 (IntegerLiteralRange 1 (pointSpan 1 1) 1 (pointSpan 1 1)))
     (solverLiteralRanges allocatedState)
   mapM_
     ( \count -> do
@@ -341,7 +341,7 @@ testFreshTypeVarsPreservesSolverState = do
         assertEqual "nonpositive allocation retains next identity" 4 (solverNextTypeVar unchangedState)
         assertEqual
           "nonpositive allocation retains constraints"
-          (IntMap.singleton 0 (pointSpan 1 1, IntegerLiteralRange 1 1))
+          (IntMap.singleton 0 (IntegerLiteralRange 1 (pointSpan 1 1) 1 (pointSpan 1 1)))
           (solverLiteralRanges unchangedState)
     )
     [0, -1]
@@ -504,7 +504,7 @@ testSolverPreservesBindingConstraints = do
         { solverRigidTypeVars = IntSet.singleton 0
         }
     numericState =
-      addLiteralRange (pointSpan 1 1) 0 (IntegerLiteralRange 1 1) initialSolverState
+      recordIntegerLiteral (pointSpan 1 1) 0 1 initialSolverState
 
 testSignatureInstantiationAllocatesOrderedVariables :: IO ()
 testSignatureInstantiationAllocatesOrderedVariables =

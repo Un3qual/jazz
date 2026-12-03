@@ -334,12 +334,24 @@ testScopeDeclarations = forM_ cases $ \(source, expected) -> do
 
 testInitializationCycles :: IO ()
 testInitializationCycles = do
-  forM_ ["x = x. x.", "x = y. y = x. x.", "x = __kernel_addInt64 x 1. x."] $ \source -> do
-    result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
-    assertContains
-      "static initialization cycle"
-      "initialization cycle"
-      (Text.unlines (map diagnosticSummary (compileErrors result)))
+  forM_
+    [ "x = x. x.",
+      "x = y. y = x. x.",
+      "x = __kernel_addInt64 x 1. x.",
+      sectionCycle "(%% 1)",
+      sectionCycle "(1 %%)"
+    ]
+    $ \source -> do
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+      assertContains
+        "static initialization cycle"
+        "initialization cycle"
+        (Text.unlines (map diagnosticSummary (compileErrors result)))
   result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost "a = (\\(unit) -> b) (). b = a. a."
   assertEqual "dynamic cycle compiles" [] (runCompileErrors result)
   assertContains "dynamic cycle guard" "recursive binding" (Text.unlines (map diagnosticSummary (runRuntimeErrors result)))
+  where
+    sectionCycle section =
+      "operator %% tier 2. (%%) = { partial = "
+        <> section
+        <> ". \\(a, b) -> if True then a else partial b. }. 1 %% 2."

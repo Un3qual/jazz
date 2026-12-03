@@ -81,8 +81,8 @@ roundFloatTarget targetType value
 
 roundFloat16 :: Double -> Double
 roundFloat16 value
-  | value == 0 = 0
-  | magnitude < (halfMinSubnormal / 2.0) = 0
+  | value == 0 = value
+  | magnitude < (halfMinSubnormal / 2.0) = withSign 0
   | magnitude < halfMinNormal =
       withSign (fromInteger (round (magnitude / halfMinSubnormal) :: Integer) * halfMinSubnormal)
   | otherwise =

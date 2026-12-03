@@ -1,6 +1,7 @@
 -- | Signature syntax retains names for semantic type and class resolution.
 module Jazz.Compiler.Parser.Signature
   ( parameterConstraintPrefixParser,
+    parseSignatureTypeAtom,
     parseSignatureTypeParser,
     signaturePayloadParser,
   )
@@ -44,11 +45,14 @@ constraintPrefixParser argument =
 
 parseSignatureTypeParser :: Parser SourceType
 parseSignatureTypeParser = do
-  argument <- atom
+  argument <- parseSignatureTypeAtom
   result <- optional (parseToken TArrow *> parseSignatureTypeParser)
   pure (maybe argument (Type.SemanticFunction argument) result)
+
+parseSignatureTypeAtom :: Parser SourceType
+parseSignatureTypeAtom =
+  namedType <|> (Type.SemanticList <$> brackets parseSignatureTypeParser) <|> groupedType
   where
-    atom = namedType <|> (Type.SemanticList <$> brackets parseSignatureTypeParser) <|> groupedType
     groupedType = do
       elements <- parens (parseSignatureTypeParser `MP.sepBy` comma)
       pure $ case elements of

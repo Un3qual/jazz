@@ -48,6 +48,7 @@ visibilityTests =
     ("accepted partial views combine original constructor groups", testCombinedFacadeGroups),
     ("case arms retain independent attachment facts", testCaseArmInstantiation),
     ("failed dependencies retain their original diagnostics", testFailedDependencyInstantiation),
+    ("an aborted module load preserves earlier type errors", testAbortedDependencyLoad),
     ("standalone Prelude constructors match authored patterns", testStandalonePreludePattern),
     ("future constructors reject duplicate value declarations", testFutureConstructorBinding),
     ("ordinary Prelude implementations retain separate evidence ownership", testOrdinaryPreludeImplementationIdentity),
@@ -1513,6 +1514,20 @@ testFailedDependencyInstantiation = do
   case compileErrors result of
     [diagnostic] -> assertContains "original dependency diagnostic" "missing" (renderDiagnostic diagnostic)
     diagnostics -> failTest ("expected the dependency diagnostic, got " <> Text.pack (show diagnostics))
+
+testAbortedDependencyLoad :: IO ()
+testAbortedDependencyLoad = do
+  let sources =
+        Map.fromList
+          [ ("src/App/Main.jz", "module App::Main { import Lib::Bad. import Lib::Missing. }"),
+            ("src/Lib/Bad.jz", "module Lib::Bad { x : Bool. x = 1. }")
+          ]
+  result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sources)
+  case compileErrors result of
+    [typeFailure, loadFailure] -> do
+      assertContains "earlier type error" "E2005" (renderDiagnostic typeFailure)
+      assertContains "later load error" "E4001" (renderDiagnostic loadFailure)
+    diagnostics -> failTest ("expected both dependency diagnostics, got " <> Text.pack (show diagnostics))
 
 testStandalonePreludePattern :: IO ()
 testStandalonePreludePattern =

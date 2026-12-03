@@ -3,21 +3,17 @@
 
 -- | First-order type unification and solver-state constraints.
 module Jazz.Compiler.TypeInference.Solver
-  ( addLiteralRange,
-    applySubstitution,
+  ( applySubstitution,
     diagnosticType,
-    combineIntegerLiteralRanges,
     freshTypeVar,
     freshTypeVars,
     freshTypeVariable,
     freshTypeVariableOfKind,
     freshSchemeVariable,
-    freshIntegerLiteralType,
     literalExpressionType,
     integerLiteralRangeFor,
     defaultableIntegerLiterals,
-    integerLiteralRangeBounds,
-    integerLiteralRangeFitsNumericType,
+    recordIntegerLiteral,
     resolveType,
     resolveTypeHead,
     resolvedVariableFreeVariables,
@@ -31,6 +27,7 @@ import Control.DeepSeq (deepseq)
 import Control.Monad (foldM, replicateM, when)
 import qualified Control.Monad.Trans.State.Strict as State
 import qualified Data.Foldable as Foldable
+import Data.Int (Int64)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.Void (Void)
@@ -115,33 +112,39 @@ resolvedTypeKind state expression = case expression of
     _ -> Nothing
   _ -> Just TypeKind
 
-freshIntegerLiteralType :: SourceSpan -> IntegerLiteralRange -> SolverState -> (ExpressionType, SolverState)
-freshIntegerLiteralType at literalRange state =
+freshIntegerLiteralType :: SourceSpan -> Integer -> SolverState -> (ExpressionType, SolverState)
+freshIntegerLiteralType at value state =
   let (variable, literalType, allocated) = freshTypeVariable state
-   in (literalType, addLiteralRange at variable literalRange allocated)
+   in (literalType, recordIntegerLiteral at variable value allocated)
 
 literalExpressionType :: SourceSpan -> Literal -> SolverState -> (ExpressionType, SolverState)
 literalExpressionType at literal state =
   case literal of
-    LInt value -> freshIntegerLiteralType at (IntegerLiteralRange value value) state
+    LInt value -> freshIntegerLiteralType at value state
     LFloat _ _ targetType -> (SemanticNumeric targetType, state)
     LBool _ -> (SemanticBool, state)
     LChar _ -> (SemanticChar, state)
     LText _ -> (SemanticText, state)
 
 integerLiteralRangeFor :: SolverState -> InferenceVariable -> Maybe IntegerLiteralRange
-integerLiteralRangeFor state variable = snd <$> IntMap.lookup (fromEnum variable) (solverLiteralRanges state)
+integerLiteralRangeFor state variable = IntMap.lookup (fromEnum variable) (solverLiteralRanges state)
 
 -- Only unsolved numeric representatives survive in this table. Allocation IDs
 -- narrow the candidates; levels and the caller's protected result choose ownership.
 defaultableIntegerLiterals :: Int -> (InferenceVariable -> Bool) -> SolverState -> [(InferenceVariable, SourceSpan)]
 defaultableIntegerLiterals boundary protected state =
-  [ (variable, at)
-  | (index, (at, _)) <- IntMap.toAscList (snd (IntMap.split (boundary - 1) (solverLiteralRanges state))),
+  [ (variable, defaultLiteralSpan literalRange)
+  | (index, literalRange) <- IntMap.toAscList (snd (IntMap.split (boundary - 1) (solverLiteralRanges state))),
     let variable = toEnum index,
     not (variableIsOuter boundary state variable || protected variable),
     IntSet.notMember index (solverRigidTypeVars state)
   ]
+
+defaultLiteralSpan :: IntegerLiteralRange -> SourceSpan
+defaultLiteralSpan (IntegerLiteralRange lower lowerAt upper upperAt)
+  | lower < toInteger (minBound :: Int64) = lowerAt
+  | upper > toInteger (maxBound :: Int64) = upperAt
+  | otherwise = lowerAt
 
 resolveType :: SolverState -> ExpressionType -> ExpressionType
 resolveType state = applySubstitution (solverSubstitution state)
@@ -247,10 +250,10 @@ bindFlexibleTypeVar variable replacement state = do
   lowered <- Foldable.foldlM checkVariable state resolved
   constrained <- case IntMap.lookup (fromEnum variable) (solverLiteralRanges lowered) of
     Nothing -> Right lowered
-    Just (at, literalRange) -> case resolved of
+    Just literalRange -> case resolved of
       SemanticVariable target
         | IntSet.notMember (fromEnum target) (solverRigidTypeVars lowered) ->
-            Right (addLiteralRange at target literalRange lowered)
+            Right (addLiteralRange target literalRange lowered)
       SemanticNumeric target
         | integerLiteralRangeFitsNumericType literalRange target -> Right lowered
       _ ->
@@ -275,16 +278,16 @@ bindFlexibleTypeVar variable replacement state = do
               { solverVariableLevels = IntMap.insert (fromEnum target) level (solverVariableLevels current)
               }
 
-addLiteralRange :: SourceSpan -> InferenceVariable -> IntegerLiteralRange -> SolverState -> SolverState
-addLiteralRange at variable literalRange solver =
-  at `deepseq`
-    solver
-      { solverLiteralRanges =
-          IntMap.insertWith combine (fromEnum variable) (at, literalRange) (solverLiteralRanges solver)
-      }
-  where
-    combine (_, incoming) (original, existing) =
-      (original, combineIntegerLiteralRanges incoming existing)
+recordIntegerLiteral :: SourceSpan -> InferenceVariable -> Integer -> SolverState -> SolverState
+recordIntegerLiteral at variable value =
+  at `deepseq` addLiteralRange variable (IntegerLiteralRange value at value at)
+
+addLiteralRange :: InferenceVariable -> IntegerLiteralRange -> SolverState -> SolverState
+addLiteralRange variable literalRange solver =
+  solver
+    { solverLiteralRanges =
+        IntMap.insertWith combineIntegerLiteralRanges (fromEnum variable) literalRange (solverLiteralRanges solver)
+    }
 
 integerLiteralRangeFitsNumericType :: IntegerLiteralRange -> NumericType -> Bool
 integerLiteralRangeFitsNumericType literalRange numericType =
@@ -295,11 +298,15 @@ integerLiteralRangeFitsNumericType literalRange numericType =
     Nothing -> False
 
 combineIntegerLiteralRanges :: IntegerLiteralRange -> IntegerLiteralRange -> IntegerLiteralRange
-combineIntegerLiteralRanges (IntegerLiteralRange leftMin leftMax) (IntegerLiteralRange rightMin rightMax) =
-  IntegerLiteralRange (min leftMin rightMin) (max leftMax rightMax)
+combineIntegerLiteralRanges
+  (IntegerLiteralRange newMin newMinAt newMax newMaxAt)
+  (IntegerLiteralRange oldMin oldMinAt oldMax oldMaxAt) =
+    let (lower, lowerAt) = if newMin < oldMin then (newMin, newMinAt) else (oldMin, oldMinAt)
+        (upper, upperAt) = if newMax > oldMax then (newMax, newMaxAt) else (oldMax, oldMaxAt)
+     in IntegerLiteralRange lower lowerAt upper upperAt
 
 integerLiteralRangeBounds :: IntegerLiteralRange -> (Integer, Integer)
-integerLiteralRangeBounds (IntegerLiteralRange lower upper) = (lower, upper)
+integerLiteralRangeBounds (IntegerLiteralRange lower _ upper _) = (lower, upper)
 
 -- Reporting projects unresolved ordinary literals to their fixed default,
 -- without solving them or changing the types used by inference.

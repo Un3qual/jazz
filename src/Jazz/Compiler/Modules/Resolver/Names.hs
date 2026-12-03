@@ -138,14 +138,15 @@ resolveAt outer environment@(bound, constructors) fixities node source = case so
   ESectionLeft _ operand symbol -> do
     _ <- operatorFixity symbol
     supplied <- recur operand
-    Syntax.capture context node OperatorSectionLeft supplied $ \left -> do
-      operator <- resolveOperatorOccurrence symbol
+    -- The generated capture is applied immediately, so both references are strict here.
+    operator <- resolveOperatorOccurrence symbol
+    Syntax.capture context node OperatorSectionLeft supplied $ \left ->
       pure (EApply node operator left)
   ESectionRight _ symbol operand -> do
     _ <- operatorFixity symbol
     supplied <- recur operand
-    Syntax.capture context node OperatorSectionRight supplied $ \right -> do
-      operator <- resolveOperatorOccurrence symbol
+    operator <- resolveOperatorOccurrence symbol
+    Syntax.capture context node OperatorSectionRight supplied $ \right ->
       Syntax.capture context node OperatorSectionFunction operator $ \function -> do
         Syntax.abstract context node OperatorSectionLeft $ \left ->
           pure (EApply node (EApply node function left) right)
