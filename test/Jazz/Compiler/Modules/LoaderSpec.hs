@@ -16,14 +16,16 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Jazz.Compiler.BundledPrelude (bundledPreludeSource)
 import Jazz.Compiler.Driver
-  ( RunResult,
+  ( CompilerOptions (..),
+    PreludeSource (..),
+    RunResult,
+    defaultCompilerOptions,
     runCompileErrors,
     runModuleGraph,
-    runModuleGraphWithPrelude,
-    runModuleGraphWithPreludeAndHost,
     runOutput,
     runRuntimeErrors,
   )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Modules.Loader.AliasClassTests (aliasClassTests)
 import Jazz.Compiler.Modules.Loader.BasicTests (basicTests)
 import Jazz.Compiler.Modules.Loader.CapabilitiesTests (capabilitiesTests)
@@ -33,17 +35,13 @@ import Jazz.Compiler.Modules.Loader.Shared
   ( resolverConfig,
   )
 import Jazz.Compiler.Modules.Loader.VisibilityTests (visibilityTests)
-import Jazz.Compiler.RuntimeHost
+import Jazz.Compiler.Runtime.Host
   ( HostIOCategory (..),
-    HostIOFailure (..),
     RuntimeHost (..),
-    RuntimeHostExit (..),
-    hostIOFailureMessage,
+    disabledRuntimeHost,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
-import Jazz.TestHarness (NamedTest, assertEqual, failTest, runTestSuite)
+import Jazz.Compiler.SourceRead (SourceRead (..))
+import Jazz.TestHarness (NamedTest, assertEqual, failTest, noPreludeOptions, runTestSuite, testModulePath)
 import Jazz.TestSource
   ( readCheckedInJazzModuleSource,
     readCheckedInJazzSource,
@@ -90,11 +88,11 @@ testImportedTailRecursiveClosureIsStackSafe = do
     timeout
       30000000
       ( try
-          ( runModuleGraphWithPrelude
-              defaultWarningSettings
-              Nothing
+          ( runModuleGraph
+              noPreludeOptions
+              disabledRuntimeHost
               resolverConfig
-              ["App", "Main"]
+              (testModulePath "App::Main")
               lookupSource
           ) ::
           IO (Either SomeException RunResult)
@@ -111,9 +109,9 @@ testImportedTailRecursiveClosureIsStackSafe = do
     counterSource =
       """
       module Library::Counter (countDown) {
-      countDown = \\(remaining) -> case remaining {
-      | 0 -> 0
-      | _ -> countDown (__kernel_subtract remaining 1)
+      countDown = \\(remaining) -> case remaining of {
+      | 0 -> 0.
+      | _ -> countDown (__kernel_subtractInt64 remaining 1).
       }.
       }
       """
@@ -124,18 +122,18 @@ testImportedTailRecursiveClosureIsStackSafe = do
       countDown 20000.
       }
       """
-    lookupSource "src/Library/Counter.jz" = pure (Just counterSource)
-    lookupSource "src/App/Main.jz" = pure (Just entrySource)
-    lookupSource _ = pure Nothing
+    lookupSource "src/Library/Counter.jz" = pure (SourceLoaded counterSource)
+    lookupSource "src/App/Main.jz" = pure (SourceLoaded entrySource)
+    lookupSource _ = pure SourceMissing
 
 testStdlibMaybeAndResultModules :: IO ()
 testStdlibMaybeAndResultModules = do
   result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      (Just bundledPreludeSource)
+    runModuleGraph
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource})
+      disabledRuntimeHost
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
@@ -146,27 +144,28 @@ testStdlibMaybeAndResultModules = do
       module App::Main {
       import Maybe as Maybe. import Maybe (Nothing, Just).
       import Result as Result. import Result (Err, Ok).
-      maybeValue :: Maybe::Maybe(Int).
+      maybeValue : Maybe::Maybe(Int).
       maybeValue = Just 41.
-      resultValue :: Result::Result(Text, Int).
+      resultValue : Result::Result(Text, Int).
       resultValue = Ok 1.
-      maybeNumber = case maybeValue { | Nothing -> 0 | Just item -> item }.
-      resultNumber = case resultValue { | Err message -> 0 | Ok item -> item }.
+      maybeNumber = case maybeValue of { | Nothing -> 0. | Just item -> item. }.
+      resultNumber = case resultValue of { | Err message -> 0. | Ok item -> item. }.
       (maybeNumber, resultNumber).
       }
       """
-    lookupSource "src/App/Main.jz" = pure (Just entrySource)
+    lookupSource "src/App/Main.jz" = pure (SourceLoaded entrySource)
     lookupSource "src/Maybe.jz" = readStdlibSource "Maybe.jz"
     lookupSource "src/Result.jz" = readStdlibSource "Result.jz"
-    lookupSource _ = pure Nothing
+    lookupSource _ = pure SourceMissing
 
 testStdlibTextModule :: IO ()
 testStdlibTextModule = do
   result <-
     runModuleGraph
-      defaultWarningSettings
+      defaultCompilerOptions
+      disabledRuntimeHost
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
@@ -177,25 +176,26 @@ testStdlibTextModule = do
       module App::Main {
       import Text as Text.
       import Maybe as Maybe. import Maybe (Nothing, Just).
-      case Text::uncons \"🙂x\" {
-      | Nothing -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, '?', '?', False)
-      | Just (first, rest) -> case Text::uncons rest {
-      | Nothing -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, first, '?', False)
-      | Just (second, tail) -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, first, second, Text::isEmpty tail)
-      }
+      case Text::uncons \"🙂x\" of {
+      | Nothing -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, '?', '?', False).
+      | Just (first, rest) -> case Text::uncons rest of {
+      | Nothing -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, first, '?', False).
+      | Just (second, tail) -> (Text::isEmpty Text::empty, Text::length \"a🙂é\", Text::uncons \"\" == Nothing, first, second, Text::isEmpty tail).
+      }.
       }.
       }
       """
-    lookupSource "src/App/Main.jz" = pure (Just entrySource)
+    lookupSource "src/App/Main.jz" = pure (SourceLoaded entrySource)
     lookupSource path = readCheckedInJazzModuleSource path
 
 testStdlibCollectionScalarModules :: IO ()
 testStdlibCollectionScalarModules = do
   result <-
     runModuleGraph
-      defaultWarningSettings
+      defaultCompilerOptions
+      disabledRuntimeHost
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
@@ -211,21 +211,22 @@ testStdlibCollectionScalarModules = do
       import Char as Char.
       import Text as Text.
       items = List::prepend \"first\" [\"second\"].
-      surrogate :: UInt32.
+      surrogate : UInt32.
       surrogate = 55296.
       (List::reverse items, List::length items, Char::fromUInt32 (Char::toUInt32 '🙂'), Char::fromUInt32 surrogate, (Char::isAlpha 'é', Char::isAlphaNum '9', Char::isDigit '9', Char::isSpace '\\t', Char::isHexDigit 'F', Char::isNewline '\\n'), Text::appendChar (Text::append \"Ja\" \"z\") 'z').
       }
       """
-    lookupSource "src/App/Main.jz" = pure (Just entrySource)
+    lookupSource "src/App/Main.jz" = pure (SourceLoaded entrySource)
     lookupSource path = readCheckedInJazzModuleSource path
 
 testStdlibListReversePreservesConcreteHints :: IO ()
 testStdlibListReversePreservesConcreteHints = do
   result <-
     runModuleGraph
-      defaultWarningSettings
+      defaultCompilerOptions
+      disabledRuntimeHost
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "list reverse hint compile errors" [] (runCompileErrors result)
   assertEqual "list reverse hint runtime errors" [] (runRuntimeErrors result)
@@ -235,38 +236,37 @@ testStdlibListReversePreservesConcreteHints = do
       """
       module App::Main {
       import List as List.
-      class RuntimePick(a) { pick :: [a] -> Bool. }.
+      class RuntimePick(a) { pick : [a] -> Bool. }.
       impl RuntimePick(Bool) { pick = \\(values) -> True. }.
       impl RuntimePick(Int64) { pick = \\(values) -> False. }.
-      values :: [Int64].
+      values : [Int64].
       values = [1].
-      emptyValues :: [Int64].
+      emptyValues : [Int64].
       emptyValues = [].
       (RuntimePick::pick (List::reverse values), RuntimePick::pick (List::reverse emptyValues)).
       }
       """
-    lookupSource "src/App/Main.jz" = pure (Just entrySource)
+    lookupSource "src/App/Main.jz" = pure (SourceLoaded entrySource)
     lookupSource "src/List.jz" = readStdlibSource "List.jz"
     lookupSource "src/Maybe.jz" = readStdlibSource "Maybe.jz"
-    lookupSource _ = pure Nothing
+    lookupSource _ = pure SourceMissing
 
 testStdlibIOSuccesses :: IO ()
 testStdlibIOSuccesses = do
   callsRef <- newIORef []
   result <-
-    runModuleGraphWithPreludeAndHost
+    runModuleGraph
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource})
       (successfulIOHost callsRef)
-      defaultWarningSettings
-      (Just bundledPreludeSource)
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   calls <- readIORef callsRef
   assertEqual "IO success compile errors" [] (runCompileErrors result)
   assertEqual "IO success runtime errors" [] (runRuntimeErrors result)
   assertEqual
     "IO success output"
-    (Just "(Ok(\"file text\"), Ok(()), Ok(\"stdin text\"), Ok(()), Ok(()), [\"one\", \"two\"], ())")
+    (Just "(Ok(\"file text\"), Ok(()), Ok(\"stdin text\"), Ok(()), Ok(()), [\"one\", \"two\"])")
     (runOutput result)
   assertEqual
     "IO success host order"
@@ -275,8 +275,7 @@ testStdlibIOSuccesses = do
       "stdin",
       "stdout:out",
       "stderr:err",
-      "arguments",
-      "exit:7"
+      "arguments"
     ]
     calls
   where
@@ -289,7 +288,7 @@ testStdlibIOSuccesses = do
       stdin! = readStdin! ().
       stdout! = writeStdout! \"out\".
       stderr! = writeStderr! \"err\".
-      (read!, write!, stdin!, stdout!, stderr!, arguments! (), exit! 7).
+      (read!, write!, stdin!, stdout!, stderr!, arguments! ()).
       }
       """
     lookupSource = lookupIOSource entrySource
@@ -297,12 +296,11 @@ testStdlibIOSuccesses = do
 testStdlibIOErrors :: IO ()
 testStdlibIOErrors = do
   result <-
-    runModuleGraphWithPreludeAndHost
+    runModuleGraph
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource})
       failingIOHost
-      defaultWarningSettings
-      (Just bundledPreludeSource)
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       lookupSource
   assertEqual "IO error compile errors" [] (runCompileErrors result)
   assertEqual "IO error runtime errors" [] (runRuntimeErrors result)
@@ -322,17 +320,17 @@ testStdlibIOErrors = do
       """
     lookupSource = lookupIOSource entrySource
 
-lookupIOSource :: Text -> FilePath -> IO (Maybe Text)
+lookupIOSource :: Text -> FilePath -> IO SourceRead
 lookupIOSource entrySource path =
   case path of
-    "src/App/Main.jz" -> pure (Just entrySource)
+    "src/App/Main.jz" -> pure (SourceLoaded entrySource)
     "src/IO.jz" -> readStdlibSource "IO.jz"
     "src/IOError.jz" -> readStdlibSource "IOError.jz"
     "src/Maybe.jz" -> readStdlibSource "Maybe.jz"
     "src/Result.jz" -> readStdlibSource "Result.jz"
-    _ -> pure Nothing
+    _ -> pure SourceMissing
 
-successfulIOHost :: IORef [Text] -> RuntimeHost IO
+successfulIOHost :: IORef [Text] -> RuntimeHost
 successfulIOHost callsRef =
   RuntimeHost
     { runtimeHostReadText = \path -> record ("read:" <> path) (Right "file text"),
@@ -341,39 +339,36 @@ successfulIOHost callsRef =
       runtimeHostWriteStdout = \contents -> record ("stdout:" <> contents) (Right ()),
       runtimeHostWriteStderr = \contents -> record ("stderr:" <> contents) (Right ()),
       runtimeHostArguments = record "arguments" ["one", "two"],
-      runtimeHostExit = \status -> record ("exit:" <> Text.pack (show status)) (Right RuntimeHostExitReturned)
+      runtimeHostExit = \status -> record ("exit:" <> Text.pack (show status)) (Right ())
     }
   where
     record call value = do
       modifyIORef' callsRef (<> [call])
       pure value
 
-failingIOHost :: RuntimeHost IO
+failingIOHost :: RuntimeHost
 failingIOHost =
   RuntimeHost
     { runtimeHostReadText = \path -> pure (Left (failureForToken path)),
-      runtimeHostWriteText = \_ _ -> pure (Left (failure HostOther)),
-      runtimeHostReadStdin = pure (Left (failure HostOther)),
-      runtimeHostWriteStdout = \_ -> pure (Left (failure HostOther)),
-      runtimeHostWriteStderr = \_ -> pure (Left (failure HostOther)),
+      runtimeHostWriteText = \_ _ -> pure (Left HostOther),
+      runtimeHostReadStdin = pure (Left HostOther),
+      runtimeHostWriteStdout = \_ -> pure (Left HostOther),
+      runtimeHostWriteStderr = \_ -> pure (Left HostOther),
       runtimeHostArguments = pure [],
-      runtimeHostExit = \_ -> pure (Right RuntimeHostExitReturned)
+      runtimeHostExit = \_ -> pure (Right ())
     }
   where
     failureForToken token =
-      failure
-        ( case token of
-            "not-found" -> HostNotFound
-            "permission-denied" -> HostPermissionDenied
-            "already-exists" -> HostAlreadyExists
-            "invalid-data" -> HostInvalidData
-            "resource-exhausted" -> HostResourceExhausted
-            "interrupted" -> HostInterrupted
-            "unsupported" -> HostUnsupported
-            _ -> HostOther
-        )
-    failure category = HostIOFailure category (hostIOFailureMessage category)
+      case token of
+        "not-found" -> HostNotFound
+        "permission-denied" -> HostPermissionDenied
+        "already-exists" -> HostAlreadyExists
+        "invalid-data" -> HostInvalidData
+        "resource-exhausted" -> HostResourceExhausted
+        "interrupted" -> HostInterrupted
+        "unsupported" -> HostUnsupported
+        _ -> HostOther
 
-readStdlibSource :: FilePath -> IO (Maybe Text)
+readStdlibSource :: FilePath -> IO SourceRead
 readStdlibSource fileName =
-  Just <$> readCheckedInJazzSource fileName
+  SourceLoaded <$> readCheckedInJazzSource fileName

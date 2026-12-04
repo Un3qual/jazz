@@ -17,20 +17,25 @@ first-occurrence order across both types. Repeated occurrences keep the same
 name; unrelated inference allocations do not change the displayed names.
 Names are local to each report.
 
+Syntax errors (`E0001`) preserve distinct merged expectations at the selected
+failure location in stable order, together with the offending token or end of
+input. The primary label covers the offending token's full source range; end of
+input points after trailing whitespace and comments.
+
 Inference errors can include enclosing operations such as “while checking
-binding,” “while checking impl method,” and “while satisfying constraint.”
+binding,” “while checking method,” and “while satisfying constraint.”
 Contexts are ordered from the innermost operation outwards, with duplicate
 contexts omitted. Adding context preserves a more specific primary location;
 unlocated errors use the enclosing operation's location.
 
-| Range           | Subsystem                                      |
-| --------------- | ---------------------------------------------- |
-| `E0001`–`E0005` | syntax and Prelude preparation                 |
-| `E1001`–`E1010` | name and semantic analysis                     |
-| `E2001`–`E2019` | type inference and checking                    |
-| `E3001`–`E3040` | runtime evaluation and host operations         |
-| `E4001`–`E4016` | module resolution, imports, and exports        |
-| `E5001`–`E5005` | CLI, configuration, source input, and profiles |
+| Range           | Subsystem                                              |
+| --------------- | ------------------------------------------------------ |
+| `E0001`–`E0003` | syntax and Prelude preparation                         |
+| `E1001`–`E1011` | name and semantic analysis                             |
+| `E2001`–`E2021` | type inference and checking                            |
+| `E3001`–`E3031` | runtime evaluation and host operations                 |
+| `E4001`–`E4016` | module resolution, imports, and exports                |
+| `E5001`–`E5006` | CLI, configuration, source input, profiles, and output |
 
 Pattern coverage uses two strict type diagnostics:
 
@@ -41,37 +46,92 @@ Pattern coverage uses two strict type diagnostics:
 
 Guarded arms never contribute to exhaustiveness or shadow later arms. A guarded
 arm is still checked for reachability, so earlier unguarded arms can make it
-report `E2019`. Existing analysis or type errors suppress pattern-coverage
-follow-on reports.
+report `E2019`. A rejected scrutinee, pattern, guard or body suppresses that match's
+coverage reports. Coverage for separate completed matches continues.
+Missing witnesses are deterministic;
+excluding a redundant row can change which valid uncovered example is reported.
 
-## Module diagnostic order
+An expression block without a terminal expression is rejected during checking
+with `E2020`, at the block location. This includes empty blocks and blocks
+whose last statement is a binding.
 
-Source loading, tokenization, and header/import syntax precede dependency
-resolution. Dependencies are resolved before parsing an importer's body, so a
-missing dependency can precede an unrelated body syntax error. Public export
-validation follows body and name discovery. Within each phase, source order and
-structured source locations are retained.
+## Module build diagnostics
+
+Each module is fully parsed and its source declarations prepared before its
+dependencies are loaded. Dependency-ready modules are then resolved, checked and
+emitted. A malformed importer is therefore rejected before its dependencies are
+loaded. A rejected dependency blocks its importer's later name, export and type
+checks; independent dependency branches can still be checked. An invalid ambient
+Prelude stops a named-module build before its entry source is loaded.
+
+Diagnostic ordering is not a language guarantee. A later source-loading or
+frontend failure may terminate a build that has already checked earlier branches.
+Public export validation follows name resolution; scope inventories are checked
+before their bodies. Diagnostics retain their source locations and original
+binding identities regardless of scheduling.
 
 `E4015` covers unavailable or conflicting export selections, including re-exports.
 Conflicting exports label the later selector and relate the earlier one.
 Imported operator collisions use the existing import diagnostic families;
-redeclaring or rebinding an imported operator is a module syntax error (`E4004`).
+redeclaring or rebinding an imported operator is a surface validation error (`E1011`).
 Diagnostics show authored operator spellings.
+
+## Declaration validation
+
+Competing local bindings, constructors and exposed methods are resolution errors
+(`E1007`). Duplicate class and datatype names use `E1004` and `E2014`. Duplicate
+signatures, parameters and method bodies are elaboration errors (`E1011`).
+Elaboration also checks declaration placement, operator validity and source
+order, and pattern-lambda arity. Fractional patterns are syntax errors (`E0001`).
+A signature without a local binding uses `E1002`; signatures need not be adjacent
+to their definitions. The old adjacency diagnostic `E1003` is retired.
+Certain unconditional initialization cycles use `E2021`; demanded cycles that
+are not rejected statically use runtime `E3021`.
+Implementation target validity and overlap are checked together after type
+normalization (`E2009`), including exact duplicate concrete implementations.
+
+An undetermined capability target uses the ordinary ambiguous-constraint diagnostic
+(`E2009`), including qualified methods and stored method values. Qualifying a
+method selects its class; a type annotation or explicit type application can
+determine the target. Missing qualified class methods and missing implementation
+method bodies use `E2015`.
+The old analyzer codes `E1005` and `E1006` are retired and are not reassigned.
+Each reference retains its occurrence range. A module stops at its first principal
+error. Known unbound-name and initialization errors precede inference; headers
+precede bodies, and inference checks dependencies before their users.
+The first error need not have the earliest source location. Standalone entry
+resolution supplies Prelude warning-use roots before Prelude checking, so a known
+entry name or initialization error can precede a Prelude type error. A rejected
+Prelude still prevents entry type checking and publication. Independent checked modules
+continue, while a failed module, including the Prelude, blocks its consumers.
+Ordinary warnings are suppressed for a failed module. Warning promotion on an
+otherwise successful module retains its complete warning group.
 
 ## Warning categories and IDs
 
 The warning catalog is:
 
-| Code    | Token                   | Status                                                   |
-| ------- | ----------------------- | -------------------------------------------------------- |
-| `W0001` | `same-scope-rebinding`  | emitted when enabled                                     |
-| `W0002` | `shadowing-outer-scope` | emitted when enabled                                     |
-| `W0003` | `unused-binding`        | emitted for ordinary lexical-block bindings when enabled |
-| `W0004` | `deprecated-syntax`     | reserved; no analyzer emitter                            |
+| Code    | Token                   | Status                                                |
+| ------- | ----------------------- | ----------------------------------------------------- |
+| `W0002` | `shadowing-outer-scope` | emitted when enabled                                  |
+| `W0003` | `unused-binding`        | emitted for unreachable lexical bindings when enabled |
+
+`W0001` and the producerless `W0004` (`deprecated-syntax`) are retired. Their
+numbers will not be reused. The retired category is not a configuration token. Competing value, constructor and exposed method declarations
+in the same scope are unconditional `E1007` errors.
+
+Unused-binding warnings follow references from scope results, public exports,
+external uses, executed initializers and available method bodies. Self-reference
+or mutual recursion alone does not make a function used. These warnings do not
+remove code or prove that an initializer is free of effects.
 
 Warnings are off by default. Syntax rejected by the parser is an error, not a
 deprecation warning. CLI, environment, and config selection are described in
 the [CLI reference](cli.md).
+
+Shadowing checks cover ordinary bindings, lambda parameters and all pattern
+binders, including as-patterns and nested patterns. An or-pattern reports once
+for each logical binder. Promotion preserves its category and all labels.
 
 ## Source ranges
 
@@ -84,14 +144,42 @@ Expression and pattern ranges exclude trailing whitespace and comments;
 list, tuple, and block nodes include their closing delimiter. Grouping
 parentheses have no separate AST node, so the enclosed node retains its range.
 
+An or-pattern root keeps the first alternative's start and extends through the
+final alternative's consumed tokens. Individual alternative ranges stay intact.
+A qualified constructor pattern starts at the constructor member and extends
+through its arguments; the constructor name keeps its own member-token range.
+
 Structured compiler locations preserve endpoints through lowering, module
 qualification, and analysis. Synthetic locations may carry only a start position. Consumers can
 use `sourceSpanEnd` to distinguish these from complete ranges. The command-line
-renderer continues to print the primary start position.
+renderer continues to print the primary start position. Missing-token errors at
+end of input use the actual endpoint, including trailing whitespace and comments.
+Literal-range errors use the literal location.
 
 ## Output and severity
 
-Standalone spans render as `line:column`; resolved module spans include the
-source path. Cross-module diagnostics can carry related locations. Compile
-errors suppress evaluation. Runtime errors suppress the final rendered value;
-warning-only runs still evaluate.
+Source spans render as `path:line:column`, using the positional path for a
+standalone file and `<standalone>` for stdin. Cross-module diagnostics can
+carry related locations. Compile errors suppress evaluation. Runtime errors
+suppress the final rendered value. Warning-only runs still evaluate.
+
+`E0004` and `E0005` are retired. Custom Preludes use ordinary binding and name
+checking; kernel self-alias declarations have no special validation protocol.
+
+Inactive codes `E2004`, `E2008`, `E3002`, `E3003`, `E3006`, `E3007`, `E3008`,
+`E3016`, and `E3026` are retired and will not be reused. Malformed trusted compiler
+products are compiler defects rather than source or runtime diagnostics.
+
+Read and UTF-8 decoding failures use `E5004` for a positional source or stdin,
+`E0003` for an explicitly selected Prelude, and `E4001` for a named module.
+The first two produce status 2. Named module failures produce status 1.
+Final CLI output failures use `E5006` and status 2. Reporting is best effort
+when stderr itself cannot be written.
+
+Callable marker diagnostics (`E1010`) use the explicit-reference rule described
+in [Effect markers](../language/purity.md). A type error can stop the rest of a
+module's checking, so secondary marker and coverage errors can be omitted. All
+purity checks still apply to otherwise accepted programs, including unused bodies.
+A marked scalar application receives `E2006` without an additional marker error.
+Diagnostic contexts are attached at emission; precise primary locations take
+precedence over enclosing fallback spans.

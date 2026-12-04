@@ -1,0 +1,11 @@
+outer = \(x) -> {
+  first = \(ignored) -> x.
+  second = first.
+  { first = 1.
+  third = second.
+  intValue = third True + 1.
+  boolValue = if third False then 1 else 0.
+  (first, intValue, boolValue).
+  }.
+}.
+outer 7.

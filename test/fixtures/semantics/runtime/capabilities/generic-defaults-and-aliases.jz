@@ -1,0 +1,22 @@
+privateHelper = \(x) -> if x then False else True.
+class Same(a) {
+  same : a -> a -> Bool.
+  different : a -> a -> Bool.
+  different = \(left, right) -> privateHelper (same left right).
+}.
+impl Same(Int) { same = \(x,y) -> x == y. }.
+impl Same(Bool) {
+  same = \(x,y) -> x == y.
+  different = \(x,y) -> False.
+}.
+impl @{Same(a)}: Same([a]) {
+  same = \(left,right) -> case (left,right) of {
+    | ([],[]) -> True.
+    | ([x | xs], [y | ys]) -> if same x y then same xs ys else False.
+    | _ -> False.
+  }.
+}.
+check = \(x,y) -> same x y.
+saved = different.
+shadow = { same = \(x,y) -> 42. same 1 2. }.
+(check [[1]] [[1]], check [[1]] [[2]], saved 1 2, saved True False, different [1] [2], shadow).

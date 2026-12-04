@@ -1,0 +1,14 @@
+class D(a) {
+n : a -> Bool.
+}.
+impl D(Int) {
+n = \(candidate) -> True.
+}.
+impl D(Bool) {
+n = \(candidate) -> False.
+}.
+f : Int -> Bool.
+f = \(x) -> D::n x.
+result : Bool.
+result = f 1.
+result.

@@ -1,0 +1,10 @@
+class Equatable(a) {
+equals : a -> a -> Bool.
+}.
+impl Equatable(Float) {
+equals = __kernel_equalsFloat64.
+}.
+candidate : Float64.
+candidate = 1.5.
+same = \(x) -> Equatable::equals x x.
+result = same candidate.

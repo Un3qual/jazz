@@ -15,42 +15,52 @@ module Char (
   import Maybe as Maybe.
   import Maybe (Nothing, Just).
 
-  toUInt32 :: Char -> UInt32.
+  toUInt32 : Char -> UInt32.
   toUInt32 = __kernel_charToUInt32.
 
-  fromUInt32 :: UInt32 -> Maybe::Maybe(Char).
-  fromUInt32 = \(scalar) -> case __kernel_charFromUInt32Raw scalar {
-    | [] -> Nothing
-    | [item | _] -> Just item
+  fromUInt32 : UInt32 -> Maybe::Maybe(Char).
+  # The kernel returns [] for invalid Unicode scalars and [char] for valid ones.
+  fromUInt32 = \(scalar) -> case __kernel_charFromUInt32Raw scalar of {
+    | [] -> Nothing.
+    | [item | _] -> Just item.
   }.
 
-  isAlpha :: Char -> Bool.
+  isAlpha : Char -> Bool.
   isAlpha = __kernel_charIsAlpha.
 
-  isAlphaNum :: Char -> Bool.
+  isAlphaNum : Char -> Bool.
   isAlphaNum = __kernel_charIsAlphaNum.
 
-  isDigit :: Char -> Bool.
+  isDigit : Char -> Bool.
   isDigit = __kernel_charIsDigit.
 
-  isSpace :: Char -> Bool.
+  isSpace : Char -> Bool.
   isSpace = __kernel_charIsSpace.
 
-  isHexDigit :: Char -> Bool.
+  isHexDigit : Char -> Bool.
   isHexDigit = __kernel_charIsHexDigit.
 
-  isLower :: Char -> Bool.
+  isHexDigitJazz : Char -> Bool.
+  isHexDigitJazz = \(item) ->
+    if item < '0' then False
+    else if item <= '9' then True
+    else if item < 'A' then False
+    else if item <= 'F' then True
+    else if item < 'a' then False
+    else item <= 'f'.
+
+  isLower : Char -> Bool.
   isLower = __kernel_charIsLower.
 
-  isUpper :: Char -> Bool.
+  isUpper : Char -> Bool.
   isUpper = __kernel_charIsUpper.
 
-  toLower :: Char -> Char.
+  toLower : Char -> Char.
   toLower = __kernel_charToLower.
 
-  toUpper :: Char -> Char.
+  toUpper : Char -> Char.
   toUpper = __kernel_charToUpper.
 
-  isNewline :: Char -> Bool.
+  isNewline : Char -> Bool.
   isNewline = \(item) -> if item == '\n' then True else item == '\r'.
 }

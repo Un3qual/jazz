@@ -28,5 +28,5 @@ negativeCases =
     ("Set mapping requires output ordering", "E2009", "module InvalidGenericLibrary { import Set as Set. data Token = Token Int. Set::map (Set::singleton 1) (\\(item) -> Token item). }"),
     ("Text has no generic mapping instance", "E2006", "module InvalidGenericLibrary {  map (\\(character) -> character) \"abc\". }"),
     ("Set has no generic mapping instance", "E2009", "module InvalidGenericLibrary { import Set as Set. map (\\(item) -> item) (Set::singleton 1). }"),
-    ("mapping preserves the input constructor", "E2005", "module InvalidGenericLibrary { import Queue as Queue. result :: Queue::Queue(Bool). result = map (\\(item) -> item == 1) [1, 2]. result. }")
+    ("mapping preserves the input constructor", "E2006", "module InvalidGenericLibrary { import Queue as Queue. result : Queue::Queue(Bool). result = map (\\(item) -> item == 1) [1, 2]. result. }")
   ]

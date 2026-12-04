@@ -1,0 +1,6 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+ambiguous = id [].
+ambiguous.

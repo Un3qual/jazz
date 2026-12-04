@@ -23,14 +23,17 @@ module Jazz.Benchmark.ScaleCases
 where
 
 import Control.DeepSeq (NFData)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Jazz.Compiler.ModuleResolver (ModuleResolutionConfig (..))
+import Jazz.Compiler.Identifier (mkIdentifier)
+import Jazz.Compiler.Modules.Identity (ModulePath, mkModulePath, modulePathRelativeFile)
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig (..))
 import Jazz.Compiler.Profiling (BenchmarkGroup (..))
-import System.FilePath (joinPath, (<.>), (</>))
+import System.FilePath ((<.>), (</>))
 
 data CompilerScaleScenario
   = SequentialPolymorphicBindings
@@ -42,10 +45,8 @@ data CompilerScaleScenario
   | WideConstructorApplication
   | CapabilityCandidateWidth
   | HostFreeOpaqueEnvironment
-  | AnalyzerDiagnosticChain
-  | InterleavedRecursiveGroups
-  | RecursivePreviewBursts
-  | RecursiveRebindings
+  | RecursiveComponents
+  | ForwardBindings
   | ConstrainedSignatures
   | DeferredConstraintBursts
   | DeepNestedLambdas
@@ -64,7 +65,7 @@ data CompilerScaleCase = CompilerScaleCase
     compilerScaleCaseSize :: Int,
     compilerScaleCaseInterfaceWidth :: Maybe Int,
     compilerScaleCaseBenchmarks :: [BenchmarkGroup],
-    compilerScaleCaseEntryModulePath :: [Text],
+    compilerScaleCaseEntryModulePath :: ModulePath,
     compilerScaleCaseResolutionConfig :: ModuleResolutionConfig,
     compilerScaleCaseSources :: Map FilePath Text,
     compilerScaleCaseExpectedOutput :: Text
@@ -86,10 +87,8 @@ baseCompilerScaleCases =
     <> map wideConstructorApplicationCase [32, 64, 128, 256]
     <> map capabilityCandidateWidthCase [16, 32, 64, 128]
     <> map hostFreeOpaqueEnvironmentCase [64, 256, 1024, 4096]
-    <> map analyzerDiagnosticChainCase [64, 128, 256, 512]
-    <> map interleavedRecursiveGroupsCase [16, 32, 64, 128]
-    <> map recursivePreviewBurstCase [16, 32, 64, 128]
-    <> map recursiveRebindingBurstCase [128, 256, 512, 1024]
+    <> map recursiveComponentsCase [16, 32, 64, 128]
+    <> map forwardBindingChainCase [128, 256, 512, 1024]
     <> map constrainedSignaturesCase [32, 64, 128, 256]
     <> map deferredConstraintBurstCase [128, 256, 512, 1024]
     <> map deepNestedLambdasCase [16, 32, 64, 128]
@@ -109,11 +108,11 @@ compilerScaleCaseEntrySource programCase =
   findEntrySource (moduleRoots resolutionConfig)
   where
     resolutionConfig = compilerScaleCaseResolutionConfig programCase
-    relativePath = joinPath (map Text.unpack (compilerScaleCaseEntryModulePath programCase))
+    relativePath = modulePathRelativeFile extension (compilerScaleCaseEntryModulePath programCase)
     extension = moduleExtension resolutionConfig
     findEntrySource [] = Nothing
     findEntrySource (root : remainingRoots) =
-      case compilerScaleCaseSource programCase ((root </> relativePath) <> extension) of
+      case compilerScaleCaseSource programCase (root </> relativePath) of
         Nothing -> findEntrySource remainingRoots
         source -> source
 
@@ -135,6 +134,9 @@ selectCompilerScaleCases requestedIdentifiers programCases
     knownIdentifiers = map compilerScaleCaseIdentifier programCases
     missingIdentifiers = filter (`notElem` knownIdentifiers) requestedIdentifiers
 
+scaleEntryModulePath :: ModulePath
+scaleEntryModulePath = mkModulePath (mkIdentifier "Main" :| [])
+
 scaleModuleRoot :: FilePath
 scaleModuleRoot = "compiler-scale"
 
@@ -153,8 +155,8 @@ sequentialPolymorphicCase bindingCount =
       compilerScaleCaseScenario = SequentialPolymorphicBindings,
       compilerScaleCaseSize = bindingCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark, ModulePreparationBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -193,8 +195,8 @@ wideModuleFanoutCase moduleCount interfaceWidth =
       compilerScaleCaseScenario = WideModuleFanout,
       compilerScaleCaseSize = moduleCount,
       compilerScaleCaseInterfaceWidth = Just interfaceWidth,
-      compilerScaleCaseBenchmarks = [ModulePreparationBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark, WholeProgramBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources = wideModuleSources moduleCount interfaceWidth,
       compilerScaleCaseExpectedOutput = "0"
@@ -240,8 +242,8 @@ resolverFactRichCase declarationCount =
       compilerScaleCaseScenario = ResolverFactRich,
       compilerScaleCaseSize = declarationCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ModulePreparationBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.fromList
@@ -266,7 +268,7 @@ resolverFactRichSource declarationCount =
   where
     renderDeclaration index =
       [ "  data " <> localTypeName index <> " = " <> localTypeName index <> " T::Token.",
-        "  " <> itemName index <> " :: T::Token.",
+        "  " <> itemName index <> " : T::Token.",
         "  " <> itemName index <> " = V::identity @T::Token T::Token.",
         "  " <> copyName index <> " = seed."
       ]
@@ -290,8 +292,8 @@ wideConstructorApplicationCase fieldCount =
       compilerScaleCaseScenario = WideConstructorApplication,
       compilerScaleCaseSize = fieldCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton (scaleModuleRoot </> "Main.jz") (wideConstructorApplicationSource fieldCount),
@@ -306,10 +308,11 @@ wideConstructorApplicationCase fieldCount =
 wideConstructorApplicationSource :: Int -> Text
 wideConstructorApplicationSource fieldCount =
   Text.unlines
-    [ "data Wide = Wide " <> Text.unwords (replicate fieldCount "Int") <> ".",
+    [ "module Main {",
+      "data Wide = Wide " <> Text.unwords (replicate fieldCount "Int") <> ".",
       "partial = Wide " <> Text.unwords (map renderValue [0 .. partialCount - 1]) <> ".",
       "wideValue = partial " <> Text.unwords (map renderValue [partialCount .. fieldCount - 1]) <> ".",
-      "result = case wideValue { | Wide "
+      "result = case wideValue of { | Wide "
         <> Text.unwords (map fieldName [0 .. fieldCount - 1])
         <> " -> ("
         <> fieldName 0
@@ -317,8 +320,9 @@ wideConstructorApplicationSource fieldCount =
         <> fieldName partialCount
         <> ", "
         <> fieldName (fieldCount - 1)
-        <> ") }.",
-      "(partial, result)."
+        <> "). }.",
+      "(partial, result).",
+      "}"
     ]
   where
     partialCount = fieldCount `div` 2
@@ -333,8 +337,8 @@ capabilityCandidateWidthCase candidateCount =
       compilerScaleCaseScenario = CapabilityCandidateWidth,
       compilerScaleCaseSize = candidateCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark, RuntimeBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark, RuntimeBenchmark, WholeProgramBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -348,7 +352,7 @@ capabilityCandidateWidthSource candidateCount =
   Text.unlines
     ( [ "module Main {",
         "  class CandidateValue(a) {",
-        "    candidateValue :: a -> Int.",
+        "    candidateValue : a -> Int.",
         "  }."
       ]
         <> concatMap renderCandidate [0 .. candidateCount - 1]
@@ -381,7 +385,7 @@ hostFreeOpaqueEnvironmentCase bindingCount =
       compilerScaleCaseSize = bindingCount,
       compilerScaleCaseInterfaceWidth = Nothing,
       compilerScaleCaseBenchmarks = [RuntimeBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.fromList
@@ -400,20 +404,6 @@ hostFreeOpaqueEnvironmentSource bindingCount =
            ]
         <> ["  seed.", "}"]
     )
-
-analyzerDiagnosticChainCase :: Int -> CompilerScaleCase
-analyzerDiagnosticChainCase expressionCount =
-  CompilerScaleCase
-    { compilerScaleCaseIdentifier = "analyzer-diagnostic-chain-" <> paddedDecimal 4 expressionCount,
-      compilerScaleCaseScenario = AnalyzerDiagnosticChain,
-      compilerScaleCaseSize = expressionCount,
-      compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [DiagnosticAnalysisBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
-      compilerScaleCaseResolutionConfig = scaleResolutionConfig,
-      compilerScaleCaseSources = Map.empty,
-      compilerScaleCaseExpectedOutput = ""
-    }
 
 moduleName :: Int -> Text
 moduleName index = "Module" <> paddedDecimal 4 index
@@ -442,7 +432,7 @@ nestedRuntimeApplicationsCase applicationDepth =
       compilerScaleCaseSize = applicationDepth,
       compilerScaleCaseInterfaceWidth = Nothing,
       compilerScaleCaseBenchmarks = [RuntimeBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -472,7 +462,7 @@ runtimeImportWidthCase interfaceWidth =
       compilerScaleCaseSize = interfaceWidth,
       compilerScaleCaseInterfaceWidth = Just interfaceWidth,
       compilerScaleCaseBenchmarks = [RuntimeBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.fromList
@@ -519,8 +509,8 @@ sharedInterfaceFanoutCase dependentCount interfaceWidth =
       compilerScaleCaseScenario = SharedInterfaceFanout,
       compilerScaleCaseSize = dependentCount,
       compilerScaleCaseInterfaceWidth = Just interfaceWidth,
-      compilerScaleCaseBenchmarks = [ModulePreparationBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark, WholeProgramBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources = sharedInterfaceSources dependentCount interfaceWidth,
       compilerScaleCaseExpectedOutput = "0"
@@ -578,26 +568,26 @@ sharedValueName valueIndex = "sharedValue" <> paddedDecimal 4 valueIndex
 dependentValueName :: Int -> Text
 dependentValueName dependentIndex = "dependentValue" <> paddedDecimal 4 dependentIndex
 
-interleavedRecursiveGroupsCase :: Int -> CompilerScaleCase
-interleavedRecursiveGroupsCase groupCount =
+recursiveComponentsCase :: Int -> CompilerScaleCase
+recursiveComponentsCase groupCount =
   CompilerScaleCase
     { compilerScaleCaseIdentifier =
-        "interleaved-recursive-groups-" <> paddedDecimal 4 groupCount,
-      compilerScaleCaseScenario = InterleavedRecursiveGroups,
+        "recursive-components-" <> paddedDecimal 4 groupCount,
+      compilerScaleCaseScenario = RecursiveComponents,
       compilerScaleCaseSize = groupCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark, ModulePreparationBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
           (scaleModuleRoot </> "Main.jz")
-          (interleavedRecursiveGroupsSource groupCount),
+          (recursiveComponentsSource groupCount),
       compilerScaleCaseExpectedOutput = "(1, True)"
     }
 
-interleavedRecursiveGroupsSource :: Int -> Text
-interleavedRecursiveGroupsSource groupCount =
+recursiveComponentsSource :: Int -> Text
+recursiveComponentsSource groupCount =
   Text.unlines
     ( ["module Main {"]
         <> concatMap renderGroup [0 .. groupCount - 1]
@@ -612,116 +602,59 @@ interleavedRecursiveGroupsSource groupCount =
   where
     finalGroup = groupCount - 1
     renderGroup groupIndex =
-      [ "  "
-          <> recursiveBindingName "left" groupIndex
-          <> " = if True then \\(item) -> item else "
-          <> recursiveBindingName "right" groupIndex
-          <> ".",
-        "  "
-          <> recursiveBindingName "early" groupIndex
-          <> " = "
-          <> recursiveBindingName "left" groupIndex
-          <> " True.",
-        "  "
-          <> recursiveBindingName "right" groupIndex
-          <> " = if False then \\(item) -> item else "
-          <> recursiveBindingName "left" groupIndex
-          <> ".",
-        "  "
-          <> recursiveBindingName "late" groupIndex
-          <> " = "
-          <> recursiveBindingName "left" groupIndex
-          <> " 1."
+      [ member "left" "True" "right",
+        member "right" "False" "left",
+        use "early" "True",
+        use "late" "1"
       ]
-
-recursivePreviewBurstCase :: Int -> CompilerScaleCase
-recursivePreviewBurstCase groupCount =
-  CompilerScaleCase
-    { compilerScaleCaseIdentifier =
-        "recursive-preview-burst-" <> paddedDecimal 4 groupCount,
-      compilerScaleCaseScenario = RecursivePreviewBursts,
-      compilerScaleCaseSize = groupCount,
-      compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
-      compilerScaleCaseResolutionConfig = scaleResolutionConfig,
-      compilerScaleCaseSources =
-        Map.singleton
-          (scaleModuleRoot </> "Main.jz")
-          (recursivePreviewBurstSource groupCount),
-      compilerScaleCaseExpectedOutput = "(1, True)"
-    }
-
-recursivePreviewBurstSource :: Int -> Text
-recursivePreviewBurstSource groupCount =
-  Text.unlines
-    ( ["module Main {"]
-        <> concatMap renderGroup [0 .. groupCount - 1]
-        <> [ "  ("
-               <> recursiveBindingName "late" finalGroup
-               <> ", "
-               <> recursiveBindingName "previewThree" finalGroup
-               <> ").",
-             "}"
-           ]
-    )
-  where
-    finalGroup = groupCount - 1
-    renderGroup groupIndex =
-      [ "  "
-          <> recursiveBindingName "left" groupIndex
-          <> " = if True then \\(item) -> item else "
-          <> recursiveBindingName "right" groupIndex
-          <> ".",
-        renderPreview "previewOne" groupIndex,
-        renderPreview "previewTwo" groupIndex,
-        renderPreview "previewThree" groupIndex,
-        "  "
-          <> recursiveBindingName "right" groupIndex
-          <> " = if False then \\(item) -> item else "
-          <> recursiveBindingName "left" groupIndex
-          <> ".",
-        "  "
-          <> recursiveBindingName "late" groupIndex
-          <> " = "
-          <> recursiveBindingName "left" groupIndex
-          <> " 1."
-      ]
-    renderPreview prefix groupIndex =
-      "  "
-        <> recursiveBindingName prefix groupIndex
-        <> " = "
-        <> recursiveBindingName "left" groupIndex
-        <> " True."
+      where
+        member name condition peer =
+          "    "
+            <> recursiveBindingName name groupIndex
+            <> " = if "
+            <> condition
+            <> " then \\(item) -> item else "
+            <> recursiveBindingName peer groupIndex
+            <> "."
+        use name argument =
+          "  "
+            <> recursiveBindingName name groupIndex
+            <> " = "
+            <> recursiveBindingName "left" groupIndex
+            <> " "
+            <> argument
+            <> "."
 
 recursiveBindingName :: Text -> Int -> Text
 recursiveBindingName prefix groupIndex = prefix <> paddedDecimal 4 groupIndex
 
-recursiveRebindingBurstCase :: Int -> CompilerScaleCase
-recursiveRebindingBurstCase bindingCount =
+forwardBindingChainCase :: Int -> CompilerScaleCase
+forwardBindingChainCase bindingCount =
   CompilerScaleCase
     { compilerScaleCaseIdentifier =
-        "recursive-rebinding-burst-" <> paddedDecimal 4 bindingCount,
-      compilerScaleCaseScenario = RecursiveRebindings,
+        "forward-binding-chain-" <> paddedDecimal 4 bindingCount,
+      compilerScaleCaseScenario = ForwardBindings,
       compilerScaleCaseSize = bindingCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
           (scaleModuleRoot </> "Main.jz")
-          (recursiveRebindingBurstSource bindingCount),
+          (forwardBindingChainSource bindingCount),
       compilerScaleCaseExpectedOutput = Text.pack (show (bindingCount - 1))
     }
 
-recursiveRebindingBurstSource :: Int -> Text
-recursiveRebindingBurstSource bindingCount =
+forwardBindingChainSource :: Int -> Text
+forwardBindingChainSource bindingCount =
   Text.unlines
-    ( ["module Main {", "  rebound = 0."]
-        <> replicate (bindingCount - 1) "  rebound = rebound + 1."
-        <> ["  rebound.", "}"]
+    ( ["module Main {"]
+        <> ["  " <> name index <> " = " <> name (index + 1) <> " + 1." | index <- [0 .. bindingCount - 2]]
+        <> ["  " <> name (bindingCount - 1) <> " = 0.", "  " <> name 0 <> ".", "}"]
     )
+  where
+    name index = "forward" <> paddedDecimal 4 index
 
 constrainedSignaturesCase :: Int -> CompilerScaleCase
 constrainedSignaturesCase signatureCount =
@@ -731,8 +664,8 @@ constrainedSignaturesCase signatureCount =
       compilerScaleCaseScenario = ConstrainedSignatures,
       compilerScaleCaseSize = signatureCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark, AnalysisBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark, CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -763,7 +696,7 @@ constrainedSignaturesSource signatureCount =
     renderBinding index =
       [ "  "
           <> constrainedBindingName index
-          <> " :: @{ScaleConstraint(a)}: a -> a.",
+          <> " : @{ScaleConstraint(a)}: a -> a.",
         "  "
           <> constrainedBindingName index
           <> " = \\(item) -> item."
@@ -780,8 +713,8 @@ deferredConstraintBurstCase useCount =
       compilerScaleCaseScenario = DeferredConstraintBursts,
       compilerScaleCaseSize = useCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -797,7 +730,7 @@ deferredConstraintBurstSource useCount =
     [ "module Main {",
       "  class ScaleConstraint(a) { }.",
       "  impl ScaleConstraint(Int) { }.",
-      "  constrained :: @{ScaleConstraint(a)}: a -> a.",
+      "  constrained : @{ScaleConstraint(a)}: a -> a.",
       "  constrained = \\(item) -> item.",
       "  ["
         <> Text.intercalate ", " (replicate useCount "constrained 1")
@@ -813,8 +746,8 @@ deepNestedLambdasCase depth =
       compilerScaleCaseScenario = DeepNestedLambdas,
       compilerScaleCaseSize = depth,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [AnalysisBenchmark, ModulePreparationBenchmark, WholeProgramBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [CompilationBenchmark, WholeProgramBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -849,8 +782,8 @@ largeOperatorTablesCase operatorCount =
       compilerScaleCaseScenario = LargeOperatorTables,
       compilerScaleCaseSize = operatorCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -893,8 +826,8 @@ nestedBlocksCase depth =
       compilerScaleCaseScenario = NestedBlocks,
       compilerScaleCaseSize = depth,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -925,8 +858,8 @@ ambiguousCaseArmPipesCase operandCount =
       compilerScaleCaseScenario = AmbiguousCaseArmPipes,
       compilerScaleCaseSize = operandCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -937,9 +870,9 @@ ambiguousCaseArmPipesCase operandCount =
 
 ambiguousCaseArmPipesSource :: Int -> Text
 ambiguousCaseArmPipesSource operandCount =
-  "ambiguousPipe = case 0 { | _ -> "
+  "ambiguousPipe = case 0 of { | _ -> "
     <> Text.intercalate " | " (map (Text.pack . show) [0 .. operandCount - 1])
-    <> " }.\n"
+    <> ". }.\n"
 
 longTokenStreamCase :: Int -> CompilerScaleCase
 longTokenStreamCase tokenCount =
@@ -948,8 +881,8 @@ longTokenStreamCase tokenCount =
       compilerScaleCaseScenario = LongTokenStream,
       compilerScaleCaseSize = tokenCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources =
         Map.singleton
@@ -992,8 +925,8 @@ tokenStreamCase identifierPrefix scenario tokenCount source =
       compilerScaleCaseScenario = scenario,
       compilerScaleCaseSize = tokenCount,
       compilerScaleCaseInterfaceWidth = Nothing,
-      compilerScaleCaseBenchmarks = [ParseLowerBenchmark],
-      compilerScaleCaseEntryModulePath = ["Main"],
+      compilerScaleCaseBenchmarks = [SourcePreparationBenchmark],
+      compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
       compilerScaleCaseSources = Map.singleton (scaleModuleRoot </> "Main.jz") source,
       compilerScaleCaseExpectedOutput = ""

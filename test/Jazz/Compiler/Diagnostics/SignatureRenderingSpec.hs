@@ -1,18 +1,19 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main (main) where
 
 import Data.Text (Text)
-import Jazz.Compiler.AST (CorePhase (Lowered))
 import qualified Jazz.Compiler.AST as AST
-import Jazz.Compiler.SignatureRendering
-  ( renderSignatureType,
+import Jazz.Compiler.Diagnostics.TypeRendering
+  ( renderSemanticTypeUsing,
   )
+import Jazz.Compiler.Name (identifierText)
+import Jazz.Compiler.SourceSpan (pointSpan)
 import Jazz.Compiler.TypeRepresentation
   ( NumericType (..),
-    SignatureType (..),
+    SemanticType (..),
   )
+import qualified Jazz.Compiler.TypeRepresentation as TypeRep
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
@@ -29,42 +30,55 @@ tests =
     ("renders function types right-associatively with required parentheses", testFunctionAssociativity)
   ]
 
-renderLoweredSignatureType :: AST.SignatureType 'Lowered -> Text
-renderLoweredSignatureType = renderSignatureType
+renderLoweredSignatureType :: AST.SourceType -> Text
+renderLoweredSignatureType = renderSemanticTypeUsing identifierText identifierText
 
 testPrimitiveAndNumericTypes :: IO ()
 testPrimitiveAndNumericTypes = do
-  assertEqual "Int" "Int" (renderLoweredSignatureType TypeInt)
-  assertEqual "Float" "Float" (renderLoweredSignatureType TypeFloat)
-  assertEqual "UInt8" "UInt8" (renderLoweredSignatureType (TypeNumeric NumericUInt8))
-  assertEqual "Bool" "Bool" (renderLoweredSignatureType TypeBool)
-  assertEqual "Char" "Char" (renderLoweredSignatureType TypeChar)
-  assertEqual "Text" "Text" (renderLoweredSignatureType TypeText)
-  assertEqual "named type" "Point" (renderLoweredSignatureType (TypeName "Point"))
-  assertEqual "type variable" "value" (renderLoweredSignatureType (TypeVariable "value"))
+  assertEqual "Int64" "Int64" (renderLoweredSignatureType (TypeRep.SemanticNumeric TypeRep.NumericInt64))
+  assertEqual "Float64" "Float64" (renderLoweredSignatureType (TypeRep.SemanticNumeric TypeRep.NumericFloat64))
+  assertEqual "UInt8" "UInt8" (renderLoweredSignatureType (SemanticNumeric NumericUInt8))
+  assertEqual "Bool" "Bool" (renderLoweredSignatureType SemanticBool)
+  assertEqual "Char" "Char" (renderLoweredSignatureType SemanticChar)
+  assertEqual "Text" "Text" (renderLoweredSignatureType SemanticText)
+  assertEqual "named type" "Point" (renderLoweredSignatureType (SemanticNamedConstructor (AST.QualifiedName "Point" (pointSpan 1 1) [])))
+  assertEqual "type variable" "value" (renderLoweredSignatureType (SemanticVariable "value"))
 
 testNamedApplicationsAndContainers :: IO ()
 testNamedApplicationsAndContainers = do
   assertEqual
     "named application"
-    "Result([Int], (Bool, Text))"
-    (renderLoweredSignatureType (TypeApplication "Result" [TypeList TypeInt, TypeTuple [TypeBool, TypeText]]))
+    "Result([Int64], (Bool, Text))"
+    ( renderLoweredSignatureType
+        ( SemanticData
+            (AST.QualifiedName "Result" (pointSpan 1 1) [])
+            [SemanticList (TypeRep.SemanticNumeric TypeRep.NumericInt64), SemanticTuple [SemanticBool, SemanticText]]
+        )
+    )
   assertEqual
     "list containing a function"
-    "[(Int -> Bool)]"
-    (renderLoweredSignatureType (TypeList (TypeFunction TypeInt TypeBool)))
+    "[(Int64 -> Bool)]"
+    ( renderLoweredSignatureType
+        (SemanticList (SemanticFunction (TypeRep.SemanticNumeric TypeRep.NumericInt64) SemanticBool))
+    )
   assertEqual
     "nested tuple"
-    "(Int, (Bool, Text))"
-    (renderLoweredSignatureType (TypeTuple [TypeInt, TypeTuple [TypeBool, TypeText]]))
+    "(Int64, (Bool, Text))"
+    ( renderLoweredSignatureType
+        (SemanticTuple [TypeRep.SemanticNumeric TypeRep.NumericInt64, SemanticTuple [SemanticBool, SemanticText]])
+    )
 
 testFunctionAssociativity :: IO ()
 testFunctionAssociativity = do
   assertEqual
     "right-associated result"
-    "Int -> Bool -> Text"
-    (renderLoweredSignatureType (TypeFunction TypeInt (TypeFunction TypeBool TypeText)))
+    "Int64 -> Bool -> Text"
+    ( renderLoweredSignatureType
+        (SemanticFunction (TypeRep.SemanticNumeric TypeRep.NumericInt64) (SemanticFunction SemanticBool SemanticText))
+    )
   assertEqual
     "function argument"
-    "(Int -> Bool) -> Text"
-    (renderLoweredSignatureType (TypeFunction (TypeFunction TypeInt TypeBool) TypeText))
+    "(Int64 -> Bool) -> Text"
+    ( renderLoweredSignatureType
+        (SemanticFunction (SemanticFunction (TypeRep.SemanticNumeric TypeRep.NumericInt64) SemanticBool) SemanticText)
+    )

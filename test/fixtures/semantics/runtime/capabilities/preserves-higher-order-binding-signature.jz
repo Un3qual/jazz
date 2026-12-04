@@ -1,0 +1,12 @@
+class RuntimeApply(a) {
+apply : (a -> a) -> Bool.
+}.
+impl RuntimeApply(Int) {
+apply = \(fn) -> True.
+}.
+impl RuntimeApply(Bool) {
+apply = \(fn) -> False.
+}.
+idInt : Int -> Int.
+idInt = \(itemValue) -> itemValue.
+RuntimeApply::apply idInt.

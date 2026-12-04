@@ -46,5 +46,3 @@ fi
 
 python3 "$ROOT/scripts/check-examples.py" \
   "$ROOT" --jazz-bin "$jazz_bin"
-python3 "$ROOT/scripts/check-public-docs.py" \
-  "$ROOT" --jazz-bin "$jazz_bin"

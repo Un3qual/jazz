@@ -1,0 +1,3 @@
+class Equatable(a) { }.
+class Equatable(b) { }.
+x = 1.

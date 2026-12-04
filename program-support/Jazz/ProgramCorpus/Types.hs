@@ -30,10 +30,12 @@ module Jazz.ProgramCorpus.Types
 where
 
 import Control.DeepSeq (NFData)
+import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import Data.Word (Word64)
 import GHC.Generics (Generic)
+import Jazz.Compiler.Modules.Identity (ModulePath)
 import Jazz.Compiler.Profiling
   ( BenchmarkGroup (..),
     benchmarkGroupName,
@@ -145,7 +147,7 @@ data ProgramCase = ProgramCase
     programCaseDirectory :: FilePath,
     programCaseEntrySource :: FilePath,
     programCaseModuleRoot :: FilePath,
-    programCaseEntryModulePath :: [Text],
+    programCaseEntryModulePath :: ModulePath,
     programCaseExpectedTermination :: ProgramTermination,
     programCaseExpectedStdoutPath :: FilePath,
     programCaseExpectedStdout :: Text,
@@ -253,6 +255,4 @@ programBudgetMetricName metric =
 
 lookupByName :: (Bounded value, Enum value) => (value -> Text) -> Text -> Maybe value
 lookupByName renderName requested =
-  case filter ((== requested) . renderName) [minBound .. maxBound] of
-    value : _ -> Just value
-    [] -> Nothing
+  find ((== requested) . renderName) [minBound .. maxBound]

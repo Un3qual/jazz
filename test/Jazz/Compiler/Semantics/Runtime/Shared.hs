@@ -10,11 +10,6 @@ module Jazz.Compiler.Semantics.Runtime.Shared
     runtimeExpr,
     closureValue,
     builtinValue,
-    targetedFloat,
-    targetedInt,
-    untypedFloatOne,
-    untypedFloatTwo,
-    tooLargeFloat64Integer,
     assertRuntimeBool,
     assertCallableRuntimeEqualityRejected,
     assertRuntimeErrorContains,
@@ -24,37 +19,28 @@ where
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Jazz.Compiler.AST
-  ( CorePhase (Analyzed),
-    Expr,
-    Literal (..),
+  ( Literal (..),
   )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
-    SourceSpan (..),
   )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
-import Jazz.Compiler.FractionalLiteral
-  ( mkFractionalLiteralSource,
-  )
-import Jazz.Compiler.Name (UnresolvedName, qualifiedName)
 import Jazz.Compiler.Runtime
   ( RuntimeValue (..),
   )
 import Jazz.Compiler.Semantics.Runtime.Fixtures
 import Jazz.Compiler.Semantics.Runtime.ResolvedFixture
-import Jazz.Compiler.TypeRepresentation
-  ( SignaturePayload (..),
-    SignatureType (..),
-  )
+import Jazz.Compiler.SourceSpan (pointSpan)
+import qualified Jazz.Compiler.TypeRepresentation as TypeRep
 import Jazz.TestHarness
   ( assertContains,
     assertEqual,
     failTest,
   )
 
-patternCaseNoMatchExpr :: Expr 'Analyzed
+patternCaseNoMatchExpr :: FixtureExpr
 patternCaseNoMatchExpr =
   expressionPatternCase
     (expressionLiteral (LInt 1))
@@ -64,132 +50,53 @@ patternCaseNoMatchExpr =
         (expressionLiteral (LInt 2))
     ]
 
-overAppliedConstructorExpr :: Expr 'Analyzed
+overAppliedConstructorExpr :: FixtureExpr
 overAppliedConstructorExpr =
   expressionBlock
     [ statementData
-        (SourceSpan 1 1)
+        (pointSpan 1 1)
         "Maybe"
         []
-        [dataConstructor "Just" [TypeInt]],
+        [dataConstructor "Just" [TypeRep.SemanticNumeric TypeRep.NumericInt64]],
       statementExpression
-        (SourceSpan 1 20)
+        (pointSpan 1 20)
         (expressionApply (expressionApply (expressionConstructor "Just") (expressionLiteral (LInt 1))) (expressionLiteral (LInt 2)))
     ]
 
-qualifiedMethodStructuralEqualityExpr :: Expr 'Analyzed
+qualifiedMethodStructuralEqualityExpr :: FixtureExpr
 qualifiedMethodStructuralEqualityExpr =
-  expressionBlock
-    [ statementClass
-        (SourceSpan 1 1)
-        "RuntimeEq"
-        ["a"]
-        [ classMethodSignature
-            "equals"
-            (SourceSpan 2 1)
-            ( ConstrainedSignature
-                []
-                ( TypeFunction
-                    (fixtureTypeVariable "a")
-                    (TypeFunction (fixtureTypeVariable "a") (TypeBool))
-                )
-            )
-        ],
-      statementImpl
-        (SourceSpan 3 1)
-        "RuntimeEq"
-        [TypeInt]
-        [ implMethod
-            "equals"
-            (SourceSpan 4 1)
-            (expressionLambda "left" (expressionLambda "right" (expressionKernelBinary "==" (expressionVariable "left") (expressionVariable "right"))))
-        ],
-      statementExpression
-        (SourceSpan 5 1)
-        ( expressionKernelBinary
-            "=="
-            (expressionList [expressionVariable (qualifiedName "RuntimeEq" "equals")])
-            (expressionList [expressionVariable (qualifiedName "RuntimeEq" "equals")])
-        )
-    ]
+  expressionKernelBinary "==" (expressionList [expressionUnselectedMethod]) (expressionList [expressionUnselectedMethod])
 
-ambiguousQualifiedMethodRuntimeExpr :: Expr 'Analyzed
-ambiguousQualifiedMethodRuntimeExpr =
-  expressionBlock
-    [ statementClass
-        (SourceSpan 1 1)
-        "RuntimePick"
-        ["a"]
-        [ classMethodSignature
-            "choose"
-            (SourceSpan 2 1)
-            ( ConstrainedSignature
-                []
-                (TypeFunction (TypeInt) (TypeBool))
-            )
-        ],
-      statementImpl
-        (SourceSpan 3 1)
-        "RuntimePick"
-        [TypeInt]
-        [implMethod "choose" (SourceSpan 4 1) (expressionLambda "itemValue" (expressionLiteral (LBool True)))],
-      statementImpl
-        (SourceSpan 5 1)
-        "RuntimePick"
-        [TypeBool]
-        [implMethod "choose" (SourceSpan 6 1) (expressionLambda "itemValue" (expressionLiteral (LBool False)))],
-      statementExpression
-        (SourceSpan 7 1)
-        (expressionApply (expressionVariable (qualifiedName "RuntimePick" "choose")) (expressionLiteral (LInt 1)))
-    ]
+ambiguousQualifiedMethodRuntimeExpr :: FixtureExpr
+ambiguousQualifiedMethodRuntimeExpr = expressionApply expressionUnselectedMethod (expressionLiteral (LInt 1))
 
 runtimeEqSource :: Text
 runtimeEqSource =
   """
   class RuntimeEq(a) {
-  equals :: a -> a -> Bool.
+  equals : a -> a -> Bool.
   }.
   impl RuntimeEq(Int) {
-  equals = __kernel_equals.
+  equals = __kernel_equalsInt64.
   }.
 
   """
 
-runtimeExpr :: Expr 'Analyzed -> Expr 'Analyzed
+runtimeExpr :: FixtureExpr -> FixtureExpr
 runtimeExpr expr =
   expressionBlock
     [ statementExpression
-        (SourceSpan 1 1)
+        (pointSpan 1 1)
         expr
     ]
 
-closureValue :: Expr 'Analyzed
+closureValue :: FixtureExpr
 closureValue =
   expressionLambda "itemValue" (expressionVariable "itemValue")
 
-builtinValue :: Expr 'Analyzed
+builtinValue :: FixtureExpr
 builtinValue =
   expressionVariable "__kernel_hd"
-
-targetedFloat :: UnresolvedName -> Expr 'Analyzed
-targetedFloat conversionName =
-  expressionApply (expressionVariable conversionName) (expressionLiteral (LInt 1))
-
-targetedInt :: UnresolvedName -> Expr 'Analyzed
-targetedInt conversionName =
-  expressionApply (expressionVariable conversionName) (expressionLiteral (LInt 1))
-
-untypedFloatOne :: Expr 'Analyzed
-untypedFloatOne =
-  expressionLiteral (LFloat 1.0 (mkFractionalLiteralSource 1 0 1) Nothing)
-
-untypedFloatTwo :: Expr 'Analyzed
-untypedFloatTwo =
-  expressionLiteral (LFloat 2.0 (mkFractionalLiteralSource 2 0 1) Nothing)
-
-tooLargeFloat64Integer :: Expr 'Analyzed
-tooLargeFloat64Integer =
-  expressionLiteral (LInt ((floor (1.7976931348623157e308 :: Double) :: Integer) + 1))
 
 assertRuntimeBool :: Text -> Bool -> Either Diagnostic (Maybe RuntimeValue) -> IO ()
 assertRuntimeBool label expected result =
@@ -201,14 +108,10 @@ assertRuntimeBool label expected result =
     Left runtimeError ->
       failTest ("expected " <> label <> " to succeed, got " <> renderDiagnostic runtimeError)
 
-assertCallableRuntimeEqualityRejected :: Text -> Expr 'Analyzed -> IO ()
+assertCallableRuntimeEqualityRejected :: Text -> FixtureExpr -> IO ()
 assertCallableRuntimeEqualityRejected label expr = do
-  let result = evaluateFixture (runtimeExpr expr)
-  assertRuntimeErrorContains (label <> " code") "E3007" result
-  assertRuntimeErrorContains
-    (label <> " callable text")
-    "callable values are not equality-supported"
-    result
+  result <- evaluateFixture (runtimeExpr expr)
+  assertRuntimeErrorContains (label <> " code") "E3020" result
 
 assertRuntimeErrorContains :: Text -> Text -> Either Diagnostic (Maybe a) -> IO ()
 assertRuntimeErrorContains label expectedCode result =

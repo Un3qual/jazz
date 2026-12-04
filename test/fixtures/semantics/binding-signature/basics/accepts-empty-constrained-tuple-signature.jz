@@ -1,0 +1,3 @@
+pair : @{}: (Int, Bool).
+pair = (1, True).
+pair.

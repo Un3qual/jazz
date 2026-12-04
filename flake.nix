@@ -17,19 +17,56 @@
         pkgs = import nixpkgs { inherit system; };
         toolPkgs = import nixpkgs-tools { inherit system; };
         ghc = pkgs.haskell.compiler.ghc9141;
-        hsPkgs = pkgs.haskell.packages.ghc9141;
+        compilerOverrides = final: previous: {
+          # GHC 9.14 changes rejection messages and optimized Core shape.
+          # Keep semantic tests; omit error-text doctests and Core inspection.
+          generic-lens = pkgs.haskell.lib.overrideCabal previous.generic-lens (_: {
+            testTargets = [ "generic-lens-syb-tree" "generic-lens-bifunctor" ];
+          });
+        };
+        hsPkgs = pkgs.haskell.packages.ghc9141.override {
+          overrides = compilerOverrides;
+        };
+        hls = let
+          base = hsPkgs.haskell-language-server.overrideScope (final: previous: {
+            algebraic-graphs = final.algebraic-graphs_0_8;
+            # Its tests import containers internals hidden in containers 0.8.
+            enummapset = pkgs.haskell.lib.dontCheck previous.enummapset;
+            hiedb = pkgs.haskell.lib.overrideCabal
+              (pkgs.haskell.lib.doJailbreak previous.hiedb) (old: {
+                # GHC moved this identifier into ghc-internal.
+                postPatch = (old.postPatch or "") + ''
+                  substituteInPlace test/Main.hs --replace-fail \
+                    'Symbol:v:not:GHC.Classes:ghc-prim' \
+                    'Symbol:v:not:GHC.Internal.Classes:ghc-internal'
+                '';
+              });
+            # The old formatter scope pins Cabal 3.14; use GHC's bundled Cabal.
+            Cabal_3_14_2_0 = null;
+            Cabal-syntax_3_14_2_0 = null;
+          } // pkgs.lib.genAttrs [
+            # These bounds predate GHC 9.14; upstream HLS uses the same corrections.
+            "binary-instances" "constraints-extras" "dec" "dependent-map"
+            "ghc-trace-events" "ghcide" "hie-compat" "lsp" "lsp-test" "lsp-types"
+            "lucid" "lukko" "rebase" "singleton-bool" "string-interpolate" "tasty-hspec"
+          ] (name: pkgs.haskell.lib.doJailbreak previous.${name}));
+          source = pkgs.runCommand "hls-source" { } ''
+            mkdir -p "$out"
+            tar -xzf ${hsPkgs.haskell-language-server.src} --strip-components=1 -C "$out"
+          '';
+          generated = base.scope.callCabal2nix "haskell-language-server" source { };
+        # Regenerate dependencies for GHC 9.14; retain nixpkgs' linking and ABI wrapper.
+        in pkgs.haskell.lib.overrideCabal base (_: {
+          buildDepends = [ ]; # nixpkgs adds dependencies of the disabled HLint plugin.
+          inherit (generated.getCabalDeps) libraryHaskellDepends executableHaskellDepends;
+        });
         qualityHsPkgs = hsPkgs.override {
-          overrides = final: previous: {
+          overrides = pkgs.lib.composeExtensions compilerOverrides (final: previous: {
             algebraic-graphs = final.algebraic-graphs_0_8;
             # toml-reader's test-only barbies dependency fails its upstream
             # suite on GHC 9.14. Keep Weeder's own integration tests enabled.
             toml-reader = pkgs.haskell.lib.dontCheck previous.toml-reader;
-            # GHC 9.14 changes rejection messages and optimized Core shape.
-            # Keep semantic tests; omit error-text doctests and Core inspection.
-            generic-lens = pkgs.haskell.lib.overrideCabal previous.generic-lens (_: {
-              testTargets = [ "generic-lens-syb-tree" "generic-lens-bifunctor" ];
-            });
-          };
+          });
         };
         weeder = pkgs.haskell.lib.overrideCabal
           (qualityHsPkgs.callCabal2nix "weeder" weeder-src { })
@@ -50,6 +87,7 @@
           fileset = pkgs.lib.fileset.unions [
             ./.gitignore
             ./.hlint.yaml
+            ./.hlint-compiler.yaml
             ./weeder-production.toml
             ./weeder.toml
             ./AGENTS.md
@@ -100,6 +138,8 @@
         documentationTools = [
           pkgs.git
           pkgs.lychee
+          pkgs.nodejs_22
+          pinnedPnpm
           pkgs.python3
           pkgs.ripgrep
           toolPkgs.nodePackages.prettier
@@ -122,9 +162,19 @@
             ormolu
             hlint
             actionlint
-            nodejs_22
-            pinnedPnpm
           ] ++ documentationTools;
+        };
+
+        devShells.editor = pkgs.mkShell {
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = [
+            # Keep HLS's bare GHC behind Jazz's package-wrapped compiler.
+            (pkgs.writeShellScriptBin "haskell-language-server" ''
+              # Nix's ABI wrapper tries GHCup before PATH unless GHC_BIN is set.
+              export GHC_BIN="$(command -v ghc)"
+              exec ${hls}/bin/haskell-language-server "$@"
+            '')
+          ];
         };
 
         devShells.quality = pkgs.mkShell {

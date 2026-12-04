@@ -1,0 +1,4 @@
+class Equatable(a) { }.
+impl Equatable((Int, Bool)) { }.
+pair : @{Equatable((Int, Bool))}: (Int, Bool).
+pair = (1, True).

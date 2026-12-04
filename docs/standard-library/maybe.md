@@ -30,7 +30,7 @@ Both constructors are available to
 ### `map`
 
 ```jazz jazz-signature
-map :: (a -> b) -> Maybe(a) -> Maybe(b).
+map : (a -> b) -> Maybe(a) -> Maybe(b).
 ```
 
 Calls the function for `Just`; `Nothing` passes through unchanged.
@@ -38,7 +38,7 @@ Calls the function for `Just`; `Nothing` passes through unchanged.
 ### `andThen`
 
 ```jazz jazz-signature
-andThen :: (a -> Maybe(b)) -> Maybe(a) -> Maybe(b).
+andThen : (a -> Maybe(b)) -> Maybe(a) -> Maybe(b).
 ```
 
 Calls the function for `Just` without nesting its `Maybe` result. `Nothing`
@@ -47,7 +47,7 @@ skips the function.
 ### `filter`
 
 ```jazz jazz-signature
-filter :: (a -> Bool) -> Maybe(a) -> Maybe(a).
+filter : (a -> Bool) -> Maybe(a) -> Maybe(a).
 ```
 
 Keeps a present value when the predicate returns `True`; otherwise returns
@@ -60,7 +60,7 @@ These transformations are `O(1)` apart from callback work.
 ### `withDefault`
 
 ```jazz jazz-signature
-withDefault :: a -> Maybe(a) -> a.
+withDefault : a -> Maybe(a) -> a.
 ```
 
 Returns the first argument only for `Nothing`.
@@ -68,7 +68,7 @@ Returns the first argument only for `Nothing`.
 ### `orElse`
 
 ```jazz jazz-signature
-orElse :: Maybe(a) -> Maybe(a) -> Maybe(a).
+orElse : Maybe(a) -> Maybe(a) -> Maybe(a).
 ```
 
 Returns the second argument when it is `Just`; otherwise returns the fallback
@@ -79,13 +79,13 @@ passed first.
 ### `isJust`
 
 ```jazz jazz-signature
-isJust :: Maybe(a) -> Bool.
+isJust : Maybe(a) -> Bool.
 ```
 
 ### `isNothing`
 
 ```jazz jazz-signature
-isNothing :: Maybe(a) -> Bool.
+isNothing : Maybe(a) -> Bool.
 ```
 
 ## Conversion
@@ -93,7 +93,7 @@ isNothing :: Maybe(a) -> Bool.
 ### `toList`
 
 ```jazz jazz-signature
-toList :: Maybe(a) -> [a].
+toList : Maybe(a) -> [a].
 ```
 
 Maps `Nothing` to `[]` and `Just value` to `[value]`.
@@ -101,7 +101,7 @@ Maps `Nothing` to `[]` and `Just value` to `[value]`.
 ### `fromList`
 
 ```jazz jazz-signature
-fromList :: [a] -> Maybe(a).
+fromList : [a] -> Maybe(a).
 ```
 
 Uses the first list value, or returns `Nothing` for an empty list. The remainder

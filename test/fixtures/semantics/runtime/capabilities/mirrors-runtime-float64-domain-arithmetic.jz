@@ -1,0 +1,12 @@
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag(Float32) {
+flag = \(itemValue) -> True.
+}.
+impl RuntimeFlag(Float64) {
+flag = \(itemValue) -> False.
+}.
+floating : Float64.
+floating = toFloat64 2.
+(RuntimeFlag::flag) ((toFloat64 1.5) + floating).

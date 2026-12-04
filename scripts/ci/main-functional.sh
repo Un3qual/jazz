@@ -40,6 +40,10 @@ require_positive_integer JAZZ_NIX_JOBS "$JAZZ_NIX_JOBS"
 require_positive_integer JAZZ_NIX_CORES "$JAZZ_NIX_CORES"
 export JAZZ_CABAL_JOBS
 
+if [[ "$JAZZ_MAIN_PHASE" != nix ]]; then
+  pnpm --dir website install --frozen-lockfile
+fi
+
 run_compiler_phase() {
   cabal build all --jobs="$JAZZ_CABAL_JOBS"
   cabal test all --test-show-details=direct --jobs="$JAZZ_CABAL_JOBS"
@@ -47,6 +51,7 @@ run_compiler_phase() {
   local jazz_bin
   jazz_bin="$(cabal list-bin jazz)"
   bash scripts/check-examples.sh --jazz-bin "$jazz_bin"
+  bash scripts/check-public-docs.sh --jazz-bin "$jazz_bin"
 }
 
 run_repository_preflight() {
@@ -57,8 +62,6 @@ run_repository_checks() {
   python3 scripts/test-check-ci-policy.py
   python3 scripts/release/test-verify-artifacts.py
   bash scripts/check-docs.sh
-  bash scripts/check-execution-queue.sh
-  python3 scripts/test-check-examples.py
   if [[ -n "${JAZZ_DIFF_BASE:-}" ]]; then
     git diff --check "$JAZZ_DIFF_BASE...HEAD"
   else

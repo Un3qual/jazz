@@ -1,0 +1,5 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+candidate = id @Int @Bool 1.

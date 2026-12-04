@@ -1,4 +1,3 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
@@ -6,33 +5,21 @@ module Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
     assertCompileErrorWithBundledPrelude,
     assertCompiles,
     assertCompilesWithBundledPrelude,
-    mkProgram,
   )
 where
 
 import qualified Data.Text as Text
-import Jazz.Compiler.AST
-  ( CorePhase (Lowered),
-    Expr,
-  )
 import Jazz.Compiler.BundledPrelude
   ( bundledPreludeSource,
   )
-import Jazz.Compiler.Diagnostics
-  ( SourceSpan (..),
-  )
 import Jazz.Compiler.Driver
-  ( compileErrors,
+  ( CompilerOptions (..),
+    PreludeSource (..),
+    compileErrors,
     compileSource,
-    compileSourceWithPrelude,
+    defaultCompilerOptions,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
-import Jazz.TestCore
-  ( loweredBlock,
-    loweredExpression,
-  )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.TestHarness
   ( assertEqual,
     assertSingleDiagnosticContains,
@@ -40,17 +27,18 @@ import Jazz.TestHarness
 
 assertCompiles :: String -> IO ()
 assertCompiles source = do
-  result <- compileSource defaultWarningSettings (Text.pack source)
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions (Text.pack source)
   assertEqual "compile errors" [] (compileErrors result)
 
 assertCompilesWithBundledPrelude :: String -> IO ()
 assertCompilesWithBundledPrelude source = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just bundledPreludeSource) (Text.pack source)
+  result <-
+    compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource}) (Text.pack source)
   assertEqual "compile errors" [] (compileErrors result)
 
 assertCompileError :: String -> String -> String -> IO ()
 assertCompileError source failureLabel errorCode = do
-  result <- compileSource defaultWarningSettings (Text.pack source)
+  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions (Text.pack source)
   assertSingleDiagnosticContains
     (Text.pack failureLabel)
     (Text.pack errorCode)
@@ -58,16 +46,9 @@ assertCompileError source failureLabel errorCode = do
 
 assertCompileErrorWithBundledPrelude :: String -> String -> String -> IO ()
 assertCompileErrorWithBundledPrelude source failureLabel errorCode = do
-  result <- compileSourceWithPrelude defaultWarningSettings (Just bundledPreludeSource) (Text.pack source)
+  result <-
+    compileSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource}) (Text.pack source)
   assertSingleDiagnosticContains
     (Text.pack failureLabel)
     (Text.pack errorCode)
     (compileErrors result)
-
-mkProgram :: Expr 'Lowered -> Expr 'Lowered
-mkProgram expr =
-  loweredBlock
-    [ loweredExpression
-        (SourceSpan 1 1)
-        expr
-    ]

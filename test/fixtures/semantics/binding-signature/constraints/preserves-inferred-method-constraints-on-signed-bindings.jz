@@ -1,0 +1,6 @@
+class C(a) {
+m : a -> Bool.
+}.
+f : @{C(a)}: a -> Bool.
+f = \(x) -> C::m x.
+result = f 1.

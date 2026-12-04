@@ -1,53 +1,71 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
--- | One-based source positions. Range endpoints are exclusive. Point-only
--- constructors remain available for synthetic nodes and legacy interchange.
+-- | One-based source positions with an optional exclusive endpoint and source.
 module Jazz.Compiler.SourceSpan
-  ( SourceSpan (..),
-    sourceSpanEnd,
+  ( SourcePath,
+    mkSourcePath,
+    sourcePathFilePath,
+    SourceSpan (..),
+    pointSpan,
+    rangeSpan,
+    qualifySourceSpan,
     sourceSpanStart,
+    sourceSpanSortKey,
     spanThrough,
-    unqualifySourceSpan,
   )
 where
 
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (rnf), force)
+import Data.String (IsString (..))
 import GHC.Generics (Generic)
 
-data SourceSpan
-  = SourceSpan {spanLine :: Int, spanColumn :: Int}
-  | SourceSpanIn {spanSourcePath :: FilePath, spanLine :: Int, spanColumn :: Int}
-  | SourceRange {spanLine :: Int, spanColumn :: Int, spanEndLine :: Int, spanEndColumn :: Int}
-  | SourceRangeIn {spanSourcePath :: FilePath, spanLine :: Int, spanColumn :: Int, spanEndLine :: Int, spanEndColumn :: Int}
+-- | Prepare a shared file name on first demand. The private constructor keeps
+-- its payload fully evaluated, so NFData need not walk it for every span.
+newtype SourcePath = SourcePath FilePath
+  deriving newtype (Eq, Ord, Show)
+
+instance NFData SourcePath where
+  rnf (SourcePath path) = path `seq` ()
+
+instance IsString SourcePath where
+  fromString = mkSourcePath
+
+mkSourcePath :: FilePath -> SourcePath
+mkSourcePath path = SourcePath (force path)
+
+sourcePathFilePath :: SourcePath -> FilePath
+sourcePathFilePath (SourcePath path) = path
+
+data SourceSpan = SourceSpan
+  { spanLine :: Int,
+    spanColumn :: Int,
+    sourceSpanEnd :: Maybe (Int, Int),
+    spanSourcePath :: Maybe SourcePath
+  }
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
-sourceSpanEnd :: SourceSpan -> Maybe (Int, Int)
-sourceSpanEnd SourceRange {spanEndLine = line, spanEndColumn = column} = Just (line, column)
-sourceSpanEnd SourceRangeIn {spanEndLine = line, spanEndColumn = column} = Just (line, column)
-sourceSpanEnd _ = Nothing
+pointSpan :: Int -> Int -> SourceSpan
+pointSpan line column = SourceSpan line column Nothing Nothing
 
--- | Explicit projection for consumers whose schema stores only start positions.
+rangeSpan :: Int -> Int -> Int -> Int -> SourceSpan
+rangeSpan line column endLine endColumn = SourceSpan line column (Just (endLine, endColumn)) Nothing
+
 sourceSpanStart :: SourceSpan -> SourceSpan
-sourceSpanStart spanValue = case spanValue of
-  SourceSpanIn path line column -> SourceSpanIn path line column
-  SourceRangeIn path line column _ _ -> SourceSpanIn path line column
-  _ -> SourceSpan (spanLine spanValue) (spanColumn spanValue)
+sourceSpanStart at = at {sourceSpanEnd = Nothing}
 
--- | Extend the first location through the second range, retaining qualification.
--- A point endpoint has no known extent, so it cannot extend a range.
+-- | Location order does not depend on representation or presence of an extent.
+sourceSpanSortKey :: SourceSpan -> (Maybe SourcePath, Int, Int, Maybe (Int, Int))
+sourceSpanSortKey at = (spanSourcePath at, spanLine at, spanColumn at, sourceSpanEnd at)
+
+-- | A point endpoint has no known extent, so it cannot extend a range.
 spanThrough :: SourceSpan -> SourceSpan -> SourceSpan
 spanThrough start end = case sourceSpanEnd end of
   Nothing -> start
-  Just (line, column) -> case start of
-    SourceSpanIn path startLine startColumn -> SourceRangeIn path startLine startColumn line column
-    SourceRangeIn path startLine startColumn _ _ -> SourceRangeIn path startLine startColumn line column
-    _ -> SourceRange (spanLine start) (spanColumn start) line column
+  extent -> start {sourceSpanEnd = extent}
 
--- | Remove a synthetic source path without discarding the known extent.
-unqualifySourceSpan :: SourceSpan -> SourceSpan
-unqualifySourceSpan spanValue = case sourceSpanEnd spanValue of
-  Nothing -> SourceSpan (spanLine spanValue) (spanColumn spanValue)
-  Just (line, column) -> SourceRange (spanLine spanValue) (spanColumn spanValue) line column
+qualifySourceSpan :: SourcePath -> SourceSpan -> SourceSpan
+qualifySourceSpan sourcePath at = at {spanSourcePath = Just sourcePath}

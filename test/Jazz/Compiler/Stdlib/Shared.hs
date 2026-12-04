@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Stdlib.Shared
@@ -14,54 +15,56 @@ where
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Jazz.Compiler.BundledPrelude
-  ( loadBundledPreludeSource,
-  )
-import Jazz.Compiler.DiagnosticCatalog
-  ( ErrorCode (E4001),
+  ( bundledPreludeSource,
   )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     DiagnosticOrigin (CompilationOrigin),
     mkErrorDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( ErrorCode (E4001),
+  )
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Warnings
+  ( defaultWarningSettings,
+  )
 import Jazz.Compiler.Driver
-  ( RunResult,
-    buildAnalyzedProgram,
+  ( CompilerOptions (..),
+    RunResult,
+    buildModuleProgram,
+    defaultCompilerOptions,
     runCompileErrors,
     runModuleGraph,
-    runModuleGraphObserved,
     runOutput,
     runRuntimeErrors,
   )
-import Jazz.Compiler.ModuleGraph
-  ( analyzedProgramErrors,
-  )
-import Jazz.Compiler.ModuleResolver
+import Jazz.Compiler.Modules.Compiler (BuildResult (..))
+import Jazz.Compiler.Modules.Resolver
   ( ModuleResolutionConfig (..),
   )
-import Jazz.Compiler.ModuleRuntime
-  ( RuntimeProgram (runtimeProgramOutput),
-    evaluateAnalyzedProgram,
+import Jazz.Compiler.Modules.Runtime
+  ( evaluateCompiledProgram,
   )
 import Jazz.Compiler.Prelude
-  ( ResolvedPrelude (PreludeBundled),
+  ( PreludeSource (PreludeBundled),
   )
 import Jazz.Compiler.Runtime
   ( RuntimeValue,
   )
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationRequest,
   )
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
+import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.TestHarness
   ( assertContains,
     assertEqual,
     failTest,
+    testModulePath,
   )
 import Jazz.TestSource
   ( readCheckedInJazzModuleSource,
@@ -97,57 +100,59 @@ assertStdlibConstructorPrivate modulePath constructorName source = do
 
 runStdlibPrivateProbeValue :: [Text] -> Text -> IO (Either Diagnostic (Maybe RuntimeValue))
 runStdlibPrivateProbeValue targetModulePath probeSource = do
-  bundledPreludeSource <- loadBundledPreludeSource
   analyzedResult <-
-    buildAnalyzedProgram
+    buildModuleProgram
       defaultWarningSettings
       (PreludeBundled bundledPreludeSource)
       resolverConfig
-      targetModulePath
+      (testModulePath (Text.intercalate "::" targetModulePath))
       probeSourceLookup
-  pure $ do
-    (_, _, maybeAnalyzedProgram) <- analyzedResult
-    analyzedProgram <- maybe (Left (privateProbeDiagnostic targetModulePath)) Right maybeAnalyzedProgram
-    case analyzedProgramErrors analyzedProgram of
-      firstError : _ -> Left firstError
-      [] -> runtimeProgramOutput <$> evaluateAnalyzedProgram analyzedProgram
+  case analyzedResult of
+    BuildRejected (diagnostic : _) -> pure (Left diagnostic)
+    BuildRejected [] -> pure (Left (privateProbeDiagnostic targetModulePath))
+    BuildSucceeded analyzedProgram ->
+      evaluateCompiledProgram analyzedProgram >>= \case
+        RuntimeOutcomeCompleted runtime -> pure (Right (runtime))
+        RuntimeOutcomeFailed diagnostic -> pure (Left diagnostic)
+        RuntimeOutcomeExited status -> fail ("unexpected private probe exit: " <> show status)
   where
     targetSourcePath = "src/" <> modulePathFile targetModulePath <> ".jz"
     probeSourceLookup sourcePath = do
       maybeSource <- readCheckedInJazzModuleSource sourcePath
       pure
-        ( if sourcePath == targetSourcePath
-            then injectPrivateProbe probeSource <$> maybeSource
-            else maybeSource
+        ( case maybeSource of
+            SourceLoaded source | sourcePath == targetSourcePath -> SourceLoaded (injectPrivateProbe probeSource source)
+            other -> other
         )
 
 runStdlibSource :: [Text] -> Text -> IO RunResult
 runStdlibSource modulePath entrySource =
   runModuleGraph
-    defaultWarningSettings
+    defaultCompilerOptions
+    disabledRuntimeHost
     resolverConfig
-    modulePath
+    (testModulePath (Text.intercalate "::" modulePath))
     lookupSource
   where
     entryPath = "src/" <> modulePathFile modulePath <> ".jz"
 
     lookupSource path
-      | path == entryPath = pure (Just entrySource)
+      | path == entryPath = pure (SourceLoaded entrySource)
       | otherwise = readCheckedInJazzModuleSource path
 
 runStdlibSourceObserved :: RuntimeObservationRequest -> [Text] -> Text -> IO RunResult
 runStdlibSourceObserved observationRequest modulePath entrySource =
-  runModuleGraphObserved
-    observationRequest
-    defaultWarningSettings
+  runModuleGraph
+    (defaultCompilerOptions {compilerObservation = observationRequest})
+    disabledRuntimeHost
     resolverConfig
-    modulePath
+    (testModulePath (Text.intercalate "::" modulePath))
     lookupSource
   where
     entryPath = "src/" <> modulePathFile modulePath <> ".jz"
 
     lookupSource path
-      | path == entryPath = pure (Just entrySource)
+      | path == entryPath = pure (SourceLoaded entrySource)
       | otherwise = readCheckedInJazzModuleSource path
 
 resolverConfig :: ModuleResolutionConfig

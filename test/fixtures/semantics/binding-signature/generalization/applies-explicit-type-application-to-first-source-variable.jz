@@ -1,0 +1,6 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+choose : @{Equatable(b)}: b -> a -> b.
+choose = \(x, y) -> x.
+candidate = choose @Int 1 True.
+candidate.

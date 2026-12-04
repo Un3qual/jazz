@@ -1,7 +1,7 @@
 module Example::Compare {
   import Example::Equality as Equality.
 
-  same :: @{Equality::Equal(a)}: a -> a -> Bool.
+  same : @{Equality::Equal(a)}: a -> a -> Bool.
   same = \(left, right) -> Equality::Equal::equal left right.
 
   data Marker = Marker.

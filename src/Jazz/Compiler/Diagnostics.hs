@@ -7,19 +7,29 @@
 -- layers. Raw construction stays private so native errors and configurable
 -- warnings cannot be assembled in contradictory states.
 module Jazz.Compiler.Diagnostics
-  ( CompilationDiagnostics (..),
-    compilationDiagnostics,
-    Diagnostic,
+  ( Diagnostic,
     DiagnosticLabel,
+    DiagnosticLabelRole (..),
     DiagnosticContext (..),
-    appendDiagnosticContext,
+    appendDiagnosticContexts,
     diagnosticContexts,
     diagnosticTypeError,
     mkTypeErrorDiagnostic,
+    mkModuleError,
+    mkSyntaxError,
+    runtimeDiagnostic,
+    runtimeInvariant,
+    contextualizeParseError,
+    DeclarationErrorCause (..),
+    DeclarationRole (..),
+    diagnosticDeclarationError,
+    mkDeclarationDiagnostic,
     DiagnosticOrigin (..),
     SourceSpan (..),
+    pointSpan,
+    rangeSpan,
+    sourceSpanSortKey,
     sourceSpanStart,
-    sourceSpanEnd,
     spanThrough,
     appendDiagnosticNote,
     appendDiagnosticSecondaryLabel,
@@ -29,7 +39,6 @@ module Jazz.Compiler.Diagnostics
     diagnosticOrigin,
     diagnosticPrimaryLabel,
     diagnosticPrimarySpan,
-    diagnosticRelatedSpan,
     diagnosticSecondaryLabels,
     diagnosticSeverity,
     diagnosticSubject,
@@ -41,27 +50,23 @@ module Jazz.Compiler.Diagnostics
     labelMessage,
     labelSpan,
     mkErrorDiagnostic,
-    mkWarningDiagnostic,
-    prependDiagnosticSummary,
     promoteDiagnostic,
     qualifyDiagnosticSpans,
     qualifySourceSpan,
-    setDiagnosticErrorCode,
-    setDiagnosticHelp,
+    setDiagnosticSecondaryLabels,
     setDiagnosticPrimaryLabel,
     setDiagnosticPrimarySpan,
-    setDiagnosticRelatedSpan,
     setDiagnosticSubject,
-    mkSameScopeRebindingWarning,
     sortWarnings,
   )
 where
 
 import Control.DeepSeq (NFData)
+import Data.Containers.ListUtils (nubOrd)
 import Data.List (sortOn)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Jazz.Compiler.DiagnosticCatalog
+import Jazz.Compiler.Diagnostics.Catalog
   ( DiagnosticCode,
     DiagnosticSeverity (..),
     ErrorCode,
@@ -69,8 +74,32 @@ import Jazz.Compiler.DiagnosticCatalog
     errorCode,
     warningCode,
   )
-import Jazz.Compiler.SourceSpan (SourceSpan (..), sourceSpanEnd, sourceSpanStart, spanThrough)
-import Jazz.Compiler.TypeInference.DiagnosticCause (DiagnosticType, TypeErrorCause, renderTypeErrorCause)
+import qualified Jazz.Compiler.Diagnostics.Catalog as Catalog
+import Jazz.Compiler.Diagnostics.Cause
+  ( DeclarationErrorCause (..),
+    DeclarationRole (..),
+    DiagnosticType,
+    TypeErrorCause (..),
+    declarationErrorCode,
+    renderDeclarationErrorCause,
+    renderTypeErrorCause,
+    typeErrorCode,
+    typeErrorHelp,
+    typeErrorSubject,
+  )
+import Jazz.Compiler.Diagnostics.Modules (ModuleErrorCause, ParseContext, moduleErrorCode, parseContextCode, renderModuleError, renderParseContext)
+import Jazz.Compiler.Diagnostics.Runtime (RuntimeErrorCause (RuntimeInvariant), renderRuntimeError, runtimeErrorCode)
+import Jazz.Compiler.Diagnostics.Syntax (SyntaxErrorCause, renderSyntaxError, syntaxErrorCode)
+import Jazz.Compiler.SourceSpan
+  ( SourcePath,
+    SourceSpan (..),
+    pointSpan,
+    qualifySourceSpan,
+    rangeSpan,
+    sourceSpanSortKey,
+    sourceSpanStart,
+    spanThrough,
+  )
 
 -- | Broad ownership needed by result filtering without coupling the common
 -- report to phase-specific compiler types.
@@ -81,36 +110,90 @@ data DiagnosticOrigin
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
--- | A source span plus phase-owned explanatory text. Presentation punctuation
--- remains the renderer's responsibility.
+-- | A source span plus an explanatory role whose wording belongs to diagnostics.
+-- Presentation punctuation remains the renderer's responsibility.
 data DiagnosticLabel = DiagnosticLabel
   { labelSpan :: SourceSpan,
-    labelMessage :: Text
+    labelRole :: DiagnosticLabelRole
   }
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
+-- Named roles keep explanatory label wording out of phase producers. Custom
+-- labels support callers supplying opaque text, including raw diagnostic fixtures.
+data DiagnosticLabelRole
+  = Unlabelled
+  | Here
+  | DeclaredSignature
+  | RecursiveBinding
+  | MethodDeclaration
+  | MarkedCalleeDeclaration
+  | UnmarkedDeclaration
+  | Previous
+  | WarningSite
+  | BindingDeclaration
+  | PreviousDeclaration
+  | PreviousSignature
+  | PreviousImport
+  | PreviousExport
+  | PreviousOperatorDeclaration
+  | OtherNonAssociativeOperator
+  | FirstPatternBinding
+  | OperatorImport
+  | ClosingImportCycle
+  | ImportsModule Text
+  | CustomLabel Text
+  deriving stock (Eq, Generic, Ord, Show)
+  deriving anyclass (NFData)
+
+labelMessage :: DiagnosticLabel -> Text
+labelMessage label = case labelRole label of
+  Unlabelled -> ""
+  Here -> "here"
+  DeclaredSignature -> "declared signature"
+  RecursiveBinding -> "recursive binding"
+  MethodDeclaration -> "method declaration"
+  MarkedCalleeDeclaration -> "marked callee declared here"
+  UnmarkedDeclaration -> "unmarked declaration"
+  Previous -> "previous"
+  WarningSite -> "warning emitted here"
+  BindingDeclaration -> "binding declared here"
+  PreviousDeclaration -> "previous declaration"
+  PreviousSignature -> "previous signature"
+  PreviousImport -> "previous import"
+  PreviousExport -> "previous export"
+  PreviousOperatorDeclaration -> "previous operator declaration"
+  OtherNonAssociativeOperator -> "other non-associative operator"
+  FirstPatternBinding -> "first binding of this name"
+  OperatorImport -> "operator imported here"
+  ClosingImportCycle -> "this import closes the cycle"
+  ImportsModule name -> "imports " <> name
+  CustomLabel text -> text
+
 -- | Enclosing operations, ordered from the innermost operation outwards.
 data DiagnosticContext
   = CheckingBinding Text
-  | CheckingImplMethod Text
+  | CheckingMethod Text
   | SatisfyingConstraint Text
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
 data DiagnosticMessage
   = PlainMessage Text
+  | DeclarationErrorMessage DeclarationErrorCause
   | TypeErrorMessage (TypeErrorCause DiagnosticType)
+  | ModuleErrorMessage ModuleErrorCause
+  | SyntaxErrorMessage SyntaxErrorCause
+  | RuntimeErrorMessage RuntimeErrorCause
+  | ParseErrorMessage ParseContext DiagnosticMessage
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
 data Diagnostic = Diagnostic
   { diagnosticSeverity :: DiagnosticSeverity,
     diagnosticCode :: DiagnosticCode,
-    diagnosticWarningCategory :: Maybe WarningCategory,
     diagnosticOrigin :: DiagnosticOrigin,
     diagnosticMessage :: DiagnosticMessage,
-    diagnosticSummaryPrefix :: Text,
     diagnosticContexts :: [DiagnosticContext],
     diagnosticPrimaryLabel :: Maybe DiagnosticLabel,
     diagnosticSecondaryLabels :: [DiagnosticLabel],
@@ -121,84 +204,69 @@ data Diagnostic = Diagnostic
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
--- | Keep diagnostic phases separate until the coordinator combines source
--- artifacts. Coverage is meaningful only when all preceding phases succeed.
-data CompilationDiagnostics = CompilationDiagnostics
-  { compilationWarnings :: [Diagnostic],
-    compilationAnalysisErrors :: [Diagnostic],
-    compilationTypeErrors :: [Diagnostic],
-    compilationCoverageErrors :: [Diagnostic]
-  }
-  deriving stock (Eq, Generic, Show)
-  deriving anyclass (NFData)
-
-instance Semigroup CompilationDiagnostics where
-  CompilationDiagnostics w a t c <> CompilationDiagnostics w' a' t' c' =
-    CompilationDiagnostics (w <> w') (a <> a') (t <> t') (c <> c')
-
-instance Monoid CompilationDiagnostics where
-  mempty = CompilationDiagnostics [] [] [] []
-
-compilationDiagnostics :: CompilationDiagnostics -> [Diagnostic]
-compilationDiagnostics groups =
-  base <> [diagnostic | not (any isErrorDiagnostic base), diagnostic <- compilationCoverageErrors groups]
-  where
-    base = sortWarnings (compilationWarnings groups) <> compilationAnalysisErrors groups <> compilationTypeErrors groups
+mkDiagnostic :: DiagnosticSeverity -> DiagnosticCode -> DiagnosticOrigin -> DiagnosticMessage -> Diagnostic
+mkDiagnostic severity code origin message =
+  Diagnostic
+    { diagnosticSeverity = severity,
+      diagnosticCode = code,
+      diagnosticOrigin = origin,
+      diagnosticMessage = message,
+      diagnosticContexts = [],
+      diagnosticPrimaryLabel = Nothing,
+      diagnosticSecondaryLabels = [],
+      diagnosticSubject = Nothing,
+      diagnosticNotes = [],
+      diagnosticHelp = Nothing
+    }
 
 mkErrorDiagnostic :: ErrorCode -> DiagnosticOrigin -> Text -> Diagnostic
-mkErrorDiagnostic code origin summary =
-  Diagnostic
-    { diagnosticSeverity = SeverityError,
-      diagnosticCode = errorCode code,
-      diagnosticWarningCategory = Nothing,
-      diagnosticOrigin = origin,
-      diagnosticMessage = PlainMessage summary,
-      diagnosticSummaryPrefix = "",
-      diagnosticContexts = [],
-      diagnosticPrimaryLabel = Nothing,
-      diagnosticSecondaryLabels = [],
-      diagnosticSubject = Nothing,
-      diagnosticNotes = [],
-      diagnosticHelp = Nothing
-    }
-
-mkWarningDiagnostic :: WarningCategory -> DiagnosticOrigin -> Text -> Diagnostic
-mkWarningDiagnostic category origin summary =
-  Diagnostic
-    { diagnosticSeverity = SeverityWarning,
-      diagnosticCode = warningCode category,
-      diagnosticWarningCategory = Just category,
-      diagnosticOrigin = origin,
-      diagnosticMessage = PlainMessage summary,
-      diagnosticSummaryPrefix = "",
-      diagnosticContexts = [],
-      diagnosticPrimaryLabel = Nothing,
-      diagnosticSecondaryLabels = [],
-      diagnosticSubject = Nothing,
-      diagnosticNotes = [],
-      diagnosticHelp = Nothing
-    }
+mkErrorDiagnostic code origin = mkDiagnostic SeverityError (errorCode code) origin . PlainMessage
 
 -- | Keep the cause structured until a consumer asks for its summary.
-mkTypeErrorDiagnostic :: ErrorCode -> TypeErrorCause DiagnosticType -> Diagnostic
-mkTypeErrorDiagnostic code cause =
-  (mkErrorDiagnostic code CompilationOrigin "") {diagnosticMessage = TypeErrorMessage cause}
+mkTypeErrorDiagnostic :: TypeErrorCause DiagnosticType -> Diagnostic
+mkTypeErrorDiagnostic cause =
+  (mkDiagnostic SeverityError (errorCode (typeErrorCode cause)) CompilationOrigin (TypeErrorMessage cause))
+    { diagnosticSubject = typeErrorSubject cause,
+      diagnosticHelp = typeErrorHelp cause
+    }
+
+mkDeclarationDiagnostic :: DeclarationErrorCause -> Diagnostic
+mkDeclarationDiagnostic cause =
+  mkDiagnostic severity code CompilationOrigin (DeclarationErrorMessage cause)
+  where
+    (severity, code) = case cause of
+      UnusedDeclaration {} -> (SeverityWarning, warningCode UnusedBinding)
+      OuterScopeShadowing {} -> (SeverityWarning, warningCode ShadowingOuterScope)
+      _ -> (SeverityError, errorCode (declarationErrorCode cause))
+
+diagnosticDeclarationError :: Diagnostic -> Maybe DeclarationErrorCause
+diagnosticDeclarationError diagnostic = case underlyingMessage (diagnosticMessage diagnostic) of
+  DeclarationErrorMessage cause -> Just cause
+  _ -> Nothing
 
 diagnosticTypeError :: Diagnostic -> Maybe (TypeErrorCause DiagnosticType)
-diagnosticTypeError diagnostic = case diagnosticMessage diagnostic of
-  PlainMessage _ -> Nothing
+diagnosticTypeError diagnostic = case underlyingMessage (diagnosticMessage diagnostic) of
   TypeErrorMessage cause -> Just cause
+  _ -> Nothing
 
 diagnosticSummary :: Diagnostic -> Text
-diagnosticSummary diagnostic =
-  diagnosticSummaryPrefix diagnostic <> case diagnosticMessage diagnostic of
-    PlainMessage summary -> summary
-    TypeErrorMessage cause -> renderTypeErrorCause cause
+diagnosticSummary = renderMessage . diagnosticMessage
+  where
+    renderMessage message = case message of
+      PlainMessage summary -> summary
+      TypeErrorMessage cause -> renderTypeErrorCause cause
+      DeclarationErrorMessage cause -> renderDeclarationErrorCause cause
+      ModuleErrorMessage cause -> renderModuleError cause
+      SyntaxErrorMessage cause -> renderSyntaxError cause
+      RuntimeErrorMessage cause -> renderRuntimeError cause
+      ParseErrorMessage context nested -> renderParseContext context <> renderMessage nested
 
-appendDiagnosticContext :: DiagnosticContext -> Diagnostic -> Diagnostic
-appendDiagnosticContext context diagnostic
-  | context `elem` diagnosticContexts diagnostic = diagnostic
-  | otherwise = diagnostic {diagnosticContexts = diagnosticContexts diagnostic <> [context]}
+appendDiagnosticContexts :: [DiagnosticContext] -> Diagnostic -> Diagnostic
+appendDiagnosticContexts contexts diagnostic =
+  diagnostic {diagnosticContexts = nubOrd (diagnosticContexts diagnostic <> contexts)}
+
+diagnosticWarningCategory :: Diagnostic -> Maybe WarningCategory
+diagnosticWarningCategory = Catalog.diagnosticCodeWarningCategory . diagnosticCode
 
 promoteDiagnostic :: Diagnostic -> Diagnostic
 promoteDiagnostic diagnostic =
@@ -215,63 +283,37 @@ isErrorDiagnostic diagnostic = diagnosticSeverity diagnostic == SeverityError
 isRuntimeDiagnostic :: Diagnostic -> Bool
 isRuntimeDiagnostic diagnostic = diagnosticOrigin diagnostic == RuntimeOrigin
 
--- | Recode a native error after wrapping lower-level compilation context.
--- Warning identity cannot be replaced through this helper.
-setDiagnosticErrorCode :: ErrorCode -> Diagnostic -> Diagnostic
-setDiagnosticErrorCode code diagnostic =
-  case diagnosticWarningCategory diagnostic of
-    Nothing -> diagnostic {diagnosticCode = errorCode code}
-    Just _ -> diagnostic
-
-setDiagnosticPrimaryLabel :: SourceSpan -> Text -> Diagnostic -> Diagnostic
+setDiagnosticPrimaryLabel :: SourceSpan -> DiagnosticLabelRole -> Diagnostic -> Diagnostic
 setDiagnosticPrimaryLabel spanValue message diagnostic =
   diagnostic {diagnosticPrimaryLabel = Just (DiagnosticLabel spanValue message)}
 
-appendDiagnosticSecondaryLabel :: SourceSpan -> Text -> Diagnostic -> Diagnostic
+appendDiagnosticSecondaryLabel :: SourceSpan -> DiagnosticLabelRole -> Diagnostic -> Diagnostic
 appendDiagnosticSecondaryLabel spanValue message diagnostic =
   diagnostic
     { diagnosticSecondaryLabels =
         diagnosticSecondaryLabels diagnostic <> [DiagnosticLabel spanValue message]
     }
 
--- | Compatibility helper for producers that do not yet have a useful label.
-setDiagnosticPrimarySpan :: SourceSpan -> Diagnostic -> Diagnostic
-setDiagnosticPrimarySpan spanValue = setDiagnosticPrimaryLabel spanValue ""
+setDiagnosticSecondaryLabels :: [(SourceSpan, DiagnosticLabelRole)] -> Diagnostic -> Diagnostic
+setDiagnosticSecondaryLabels labels diagnostic =
+  diagnostic {diagnosticSecondaryLabels = map (uncurry DiagnosticLabel) labels}
 
--- | Compatibility helper for the former single related-span representation.
-setDiagnosticRelatedSpan :: SourceSpan -> Diagnostic -> Diagnostic
-setDiagnosticRelatedSpan spanValue diagnostic =
-  diagnostic
-    { diagnosticSecondaryLabels =
-        DiagnosticLabel spanValue "related" : drop 1 (diagnosticSecondaryLabels diagnostic)
-    }
+-- | Set a location when the primary message already supplies its explanation.
+setDiagnosticPrimarySpan :: SourceSpan -> Diagnostic -> Diagnostic
+setDiagnosticPrimarySpan spanValue = setDiagnosticPrimaryLabel spanValue Unlabelled
 
 diagnosticPrimarySpan :: Diagnostic -> Maybe SourceSpan
 diagnosticPrimarySpan = fmap labelSpan . diagnosticPrimaryLabel
-
-diagnosticRelatedSpan :: Diagnostic -> Maybe SourceSpan
-diagnosticRelatedSpan diagnostic =
-  case diagnosticSecondaryLabels diagnostic of
-    [] -> Nothing
-    diagnosticLabel : _ -> Just (labelSpan diagnosticLabel)
 
 setDiagnosticSubject :: Text -> Diagnostic -> Diagnostic
 setDiagnosticSubject subject diagnostic =
   diagnostic {diagnosticSubject = Just subject}
 
-prependDiagnosticSummary :: Text -> Diagnostic -> Diagnostic
-prependDiagnosticSummary prefix diagnostic =
-  diagnostic {diagnosticSummaryPrefix = prefix <> diagnosticSummaryPrefix diagnostic}
-
 appendDiagnosticNote :: Text -> Diagnostic -> Diagnostic
 appendDiagnosticNote note diagnostic =
   diagnostic {diagnosticNotes = diagnosticNotes diagnostic <> [note]}
 
-setDiagnosticHelp :: Text -> Diagnostic -> Diagnostic
-setDiagnosticHelp helpText diagnostic =
-  diagnostic {diagnosticHelp = Just helpText}
-
-qualifyDiagnosticSpans :: FilePath -> Diagnostic -> Diagnostic
+qualifyDiagnosticSpans :: SourcePath -> Diagnostic -> Diagnostic
 qualifyDiagnosticSpans sourcePath diagnostic =
   diagnostic
     { diagnosticPrimaryLabel = qualifyLabel <$> diagnosticPrimaryLabel diagnostic,
@@ -283,31 +325,38 @@ qualifyDiagnosticSpans sourcePath diagnostic =
         { labelSpan = qualifySourceSpan sourcePath (labelSpan diagnosticLabel)
         }
 
-qualifySourceSpan :: FilePath -> SourceSpan -> SourceSpan
-qualifySourceSpan sourcePath spanValue =
-  case sourceSpanEnd spanValue of
-    Nothing -> SourceSpanIn sourcePath (spanLine spanValue) (spanColumn spanValue)
-    Just (endLine, endColumn) -> SourceRangeIn sourcePath (spanLine spanValue) (spanColumn spanValue) endLine endColumn
-
-mkSameScopeRebindingWarning :: Text -> SourceSpan -> SourceSpan -> Diagnostic
-mkSameScopeRebindingWarning variableName primarySpan previousSpan =
-  appendDiagnosticSecondaryLabel previousSpan "previous" $
-    setDiagnosticPrimaryLabel primarySpan "warning emitted here" $
-      setDiagnosticSubject variableName $
-        mkWarningDiagnostic
-          SameScopeRebinding
-          CompilationOrigin
-          ( "same-scope rebinding: '"
-              <> variableName
-              <> "' shadows previous same-scope binding (last declaration wins)"
-          )
-
 sortWarnings :: [Diagnostic] -> [Diagnostic]
 sortWarnings =
   sortOn
     ( \diagnostic ->
-        ( diagnosticPrimarySpan diagnostic,
+        ( sourceSpanSortKey <$> diagnosticPrimarySpan diagnostic,
           diagnosticWarningCategory diagnostic,
           diagnosticSubject diagnostic
         )
     )
+
+mkModuleError :: ModuleErrorCause -> Diagnostic
+mkModuleError cause =
+  mkDiagnostic SeverityError (errorCode (moduleErrorCode cause)) CompilationOrigin (ModuleErrorMessage cause)
+
+contextualizeParseError :: ParseContext -> Diagnostic -> Diagnostic
+contextualizeParseError context diagnostic =
+  diagnostic
+    { diagnosticCode = errorCode (parseContextCode context),
+      diagnosticMessage = ParseErrorMessage context (diagnosticMessage diagnostic)
+    }
+
+mkSyntaxError :: SyntaxErrorCause -> Diagnostic
+mkSyntaxError cause =
+  mkDiagnostic SeverityError (errorCode (syntaxErrorCode cause)) CompilationOrigin (SyntaxErrorMessage cause)
+
+runtimeDiagnostic :: RuntimeErrorCause -> Diagnostic
+runtimeDiagnostic cause =
+  mkDiagnostic SeverityError (errorCode (runtimeErrorCode cause)) RuntimeOrigin (RuntimeErrorMessage cause)
+
+runtimeInvariant :: Text -> Diagnostic
+runtimeInvariant = runtimeDiagnostic . RuntimeInvariant
+
+underlyingMessage :: DiagnosticMessage -> DiagnosticMessage
+underlyingMessage (ParseErrorMessage _ message) = underlyingMessage message
+underlyingMessage message = message

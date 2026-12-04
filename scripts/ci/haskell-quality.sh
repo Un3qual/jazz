@@ -18,6 +18,7 @@ trap 'rm -r -- "$quality_build"' EXIT
 
 bash scripts/test-weeder-policy.sh
 hlint src app test benchmark program-support --hint=.hlint.yaml
+hlint src/Jazz/Compiler --hint=.hlint.yaml --hint=.hlint-compiler.yaml
 cabal build exe:jazz --disable-tests --disable-benchmarks \
   --builddir="$quality_build" --ghc-options=-fwrite-ide-info \
   --jobs="$JAZZ_CABAL_JOBS"

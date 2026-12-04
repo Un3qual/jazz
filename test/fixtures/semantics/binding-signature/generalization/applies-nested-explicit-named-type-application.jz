@@ -1,0 +1,5 @@
+data IOError = IOError.
+data Result a b = Ok a | Err b.
+identity : a -> a.
+identity = \(candidate) -> candidate.
+result = identity @Result(IOError, Text) (Err "bad").

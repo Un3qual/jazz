@@ -1,0 +1,5 @@
+class C(a) { }.
+impl C(Int) { }.
+f : @{C(a)}: b -> b.
+f = \(x) -> x.
+f 1.

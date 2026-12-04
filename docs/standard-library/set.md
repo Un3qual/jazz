@@ -19,19 +19,19 @@ is `O(n)`.
 ### `empty`
 
 ```jazz jazz-signature
-empty :: Set(a).
+empty : Set(a).
 ```
 
 ### `singleton`
 
 ```jazz jazz-signature
-singleton :: a -> Set(a).
+singleton : a -> Set(a).
 ```
 
 ### `fromList`
 
 ```jazz jazz-signature
-fromList :: @{Comparable(a)}: [a] -> Set(a).
+fromList : @{Comparable(a)}: [a] -> Set(a).
 ```
 
 Inserts values from left to right and removes duplicates. This is
@@ -40,7 +40,7 @@ Inserts values from left to right and removes duplicates. This is
 ### `toList`
 
 ```jazz jazz-signature
-toList :: Set(a) -> [a].
+toList : Set(a) -> [a].
 ```
 
 Returns values in ascending order in `O(n)`.
@@ -50,19 +50,19 @@ Returns values in ascending order in `O(n)`.
 ### `size`
 
 ```jazz jazz-signature
-size :: Set(a) -> Int.
+size : Set(a) -> Int.
 ```
 
 ### `isEmpty`
 
 ```jazz jazz-signature
-isEmpty :: Set(a) -> Bool.
+isEmpty : Set(a) -> Bool.
 ```
 
 ### `contains`
 
 ```jazz jazz-signature
-contains :: @{Comparable(a)}: Set(a) -> a -> Bool.
+contains : @{Comparable(a)}: Set(a) -> a -> Bool.
 ```
 
 ## Updating and combining
@@ -70,7 +70,7 @@ contains :: @{Comparable(a)}: Set(a) -> a -> Bool.
 ### `insert`
 
 ```jazz jazz-signature
-insert :: @{Comparable(a)}: Set(a) -> a -> Set(a).
+insert : @{Comparable(a)}: Set(a) -> a -> Set(a).
 ```
 
 Inserting a duplicate does not change the set.
@@ -78,7 +78,7 @@ Inserting a duplicate does not change the set.
 ### `remove`
 
 ```jazz jazz-signature
-remove :: @{Comparable(a)}: Set(a) -> a -> Set(a).
+remove : @{Comparable(a)}: Set(a) -> a -> Set(a).
 ```
 
 Removes a value when present. An absent value returns an equivalent set. This
@@ -87,7 +87,7 @@ is `O(log n)`.
 ### `union`
 
 ```jazz jazz-signature
-union :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+union : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
 ```
 
 Returns every value present in either set. The implementation is
@@ -96,7 +96,7 @@ Returns every value present in either set. The implementation is
 ### `intersection`
 
 ```jazz jazz-signature
-intersection :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+intersection : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
 ```
 
 Returns values present in both sets. This is `O(n × (log n + log m))` worst
@@ -105,7 +105,7 @@ case.
 ### `difference`
 
 ```jazz jazz-signature
-difference :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+difference : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
 ```
 
 Returns values from the first set that are absent from the second. This is
@@ -114,7 +114,7 @@ Returns values from the first set that are absent from the second. This is
 ### `isSubset`
 
 ```jazz jazz-signature
-isSubset :: @{Comparable(a)}: Set(a) -> Set(a) -> Bool.
+isSubset : @{Comparable(a)}: Set(a) -> Set(a) -> Bool.
 ```
 
 Returns whether every value in the first set occurs in the second. After a
@@ -126,7 +126,7 @@ the first set continues. This is `O(n log m)` worst case.
 ### `filter`
 
 ```jazz jazz-signature
-filter :: @{Comparable(a)}: Set(a) -> (a -> Bool) -> Set(a).
+filter : @{Comparable(a)}: Set(a) -> (a -> Bool) -> Set(a).
 ```
 
 Keeps values whose predicate returns `True`. Callbacks run in ascending order;
@@ -135,7 +135,7 @@ rebuilding the result is `O(n log n)` worst case.
 ### `map`
 
 ```jazz jazz-signature
-map :: @{Comparable(b)}: Set(a) -> (a -> b) -> Set(b).
+map : @{Comparable(b)}: Set(a) -> (a -> b) -> Set(b).
 ```
 
 Transforms values in ascending input order and rebuilds ordering for `b`.
@@ -145,7 +145,7 @@ work.
 ### `foldLeft`
 
 ```jazz jazz-signature
-foldLeft :: Set(a) -> b -> (b -> a -> b) -> b.
+foldLeft : Set(a) -> b -> (b -> a -> b) -> b.
 ```
 
 Folds values from least to greatest in `O(n)` plus callback work.
@@ -153,7 +153,7 @@ Folds values from least to greatest in `O(n)` plus callback work.
 ### `foldRight`
 
 ```jazz jazz-signature
-foldRight :: Set(a) -> b -> (a -> b -> b) -> b.
+foldRight : Set(a) -> b -> (a -> b -> b) -> b.
 ```
 
 Folds values from greatest to least in `O(n)` plus callback work.

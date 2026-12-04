@@ -11,26 +11,26 @@ import Jazz.Compiler.Diagnostics.Render
   )
 import Jazz.Compiler.Driver
   ( compileErrors,
-    compileModuleGraphWithPrelude,
+    compileModuleGraph,
     compileWarnings,
     runCompileErrors,
-    runModuleGraphWithPrelude,
+    runModuleGraph,
     runOutput,
     runRuntimeErrors,
     runWarnings,
   )
-import Jazz.Compiler.ModuleResolver
+import Jazz.Compiler.Modules.Loader.Shared
+import Jazz.Compiler.Modules.Resolver
   ( ModuleResolutionConfig (..),
   )
-import Jazz.Compiler.Modules.Loader.Shared
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     failTest,
+    noPreludeOptions,
+    testModulePath,
   )
 
 diagnosticTests :: [NamedTest]
@@ -44,13 +44,7 @@ diagnosticTests =
 
 testCompileModuleGraphUnresolved :: IO ()
 testCompileModuleGraphUnresolved = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] -> do
@@ -62,22 +56,22 @@ testCompileModuleGraphUnresolved = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Missing::Thing.
             1.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphAmbiguousImport :: IO ()
 testCompileModuleGraphAmbiguousImport = do
   result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
+    compileModuleGraph
+      noPreludeOptions
       ambiguousResolverConfig
-      ["App", "Main"]
-      lookupSource
+      (testModulePath "App::Main")
+      (lookupSourceIn sourceMap)
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] -> do
@@ -97,24 +91,19 @@ testCompileModuleGraphAmbiguousImport = do
       Map.fromList
         [ ( "rootA/App/Main.jz",
             """
+            module App::Main {
             import Lib::Util.
             util.
+            }
             """
           ),
-          ("rootA/Lib/Util.jz", "util = 1."),
-          ("rootB/Lib/Util.jz", "util = 2.")
+          ("rootA/Lib/Util.jz", "module Lib::Util {\nutil = 1.\n}"),
+          ("rootB/Lib/Util.jz", "module Lib::Util {\nutil = 2.\n}")
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphMissingImportSymbol :: IO ()
 testCompileModuleGraphMissingImportSymbol = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] -> do
@@ -129,23 +118,18 @@ testCompileModuleGraphMissingImportSymbol = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Math (subtract).
             1.
+            }
             """
           ),
-          ("src/Lib/Math.jz", "add = 1.")
+          ("src/Lib/Math.jz", "module Lib::Math {\nadd = 1.\n}")
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphModuleDeclarationMismatch :: IO ()
 testCompileModuleGraphModuleDeclarationMismatch = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] -> do
@@ -165,17 +149,16 @@ testCompileModuleGraphModuleDeclarationMismatch = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphCycle :: IO ()
 testRunModuleGraphCycle = do
   result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
+    runModuleGraph
+      noPreludeOptions
+      disabledRuntimeHost
       resolverConfig
-      ["A", "One"]
-      lookupSource
+      (testModulePath "A::One")
+      (lookupSourceIn sourceMap)
   assertEqual "warnings" [] (runWarnings result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" Nothing (runOutput result)
@@ -187,16 +170,19 @@ testRunModuleGraphCycle = do
       Map.fromList
         [ ( "src/A/One.jz",
             """
+            module A::One {
             import B::Two.
             a.
+            }
             """
           ),
           ( "src/B/Two.jz",
             """
+            module B::Two {
             import A::One.
             b.
+            }
             """
           ),
-          ("src/b.jz", "b = 2.")
+          ("src/b.jz", "module b {\nb = 2.\n}")
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)

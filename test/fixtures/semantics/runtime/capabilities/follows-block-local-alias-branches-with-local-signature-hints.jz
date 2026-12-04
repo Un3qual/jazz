@@ -1,0 +1,24 @@
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag([[Int32]]) {
+flag = \(values) -> False.
+}.
+impl RuntimeFlag([[Int64]]) {
+flag = \(values) -> True.
+}.
+class RuntimeChoice(a) {
+enabled : Bool.
+on : Bool.
+off : Bool.
+}.
+impl RuntimeChoice(Int) {
+enabled = { itemValue : [[Int64]].
+itemValue = [[1], []].
+target = if ((RuntimeFlag::flag) itemValue) then (RuntimeChoice::on @Int) else (RuntimeChoice::off @Int).
+target.
+}.
+on = True.
+off = False.
+}.
+(RuntimeChoice::enabled @Int).

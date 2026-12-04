@@ -1,0 +1,14 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+}.
+impl RuntimeEq(Int) {
+equals = \(left, right) -> True.
+}.
+impl RuntimeEq(UInt8) {
+equals = \(left, right) -> False.
+}.
+values : [UInt8].
+values = [1].
+left = hd values.
+right = hd values.
+RuntimeEq::equals left right.

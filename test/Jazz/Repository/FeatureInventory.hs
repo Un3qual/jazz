@@ -1,5 +1,6 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 module Jazz.Repository.FeatureInventory
@@ -10,36 +11,33 @@ module Jazz.Repository.FeatureInventory
 where
 
 import qualified Data.List.NonEmpty as NonEmpty
-import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Set (Set)
 import qualified Data.Set as Set
-import Data.Text (Text)
-import qualified Data.Text as Text
-import Jazz.Compiler.ModuleExports
+import Jazz.Compiler.AST
+import Jazz.Compiler.BuiltinCatalog (numericTypeFromName)
+import Jazz.Compiler.EffectMarker (EffectMarker (..))
+import Jazz.Compiler.Modules.Exports
   ( ModuleExportSelector (..),
     ModuleTypeConstructorSelector (..),
   )
 import Jazz.Compiler.Name
   ( Identifier,
-    IdentifierLike (identifierPurity),
+    IdentifierLike (identifierEffectMarker),
     NameNamespace (..),
     identifierText,
-    isOperatorBindingIdentifierText,
+    isOperatorIdentifier,
   )
-import Jazz.Compiler.Parser.AST
-import Jazz.Compiler.Purity (Purity (..))
 import Jazz.Compiler.TypeRepresentation
-  ( pattern ConstrainedSignature,
-    pattern SignatureConstraint,
-    pattern SignatureType,
-    pattern TypeApplication,
-    pattern TypeFunction,
-    pattern TypeList,
-    pattern TypeNumeric,
-    pattern TypeTuple,
-    pattern UnsupportedSignature,
+  ( pattern Constraint,
+    pattern SemanticApplication,
+    pattern SemanticFunction,
+    pattern SemanticList,
+    pattern SemanticNamedConstructor,
+    pattern SemanticNumeric,
+    pattern SemanticTuple,
   )
+import qualified Jazz.Compiler.TypeRepresentation as Type
 
 data SurfaceFeature
   = LiteralFeature
@@ -51,7 +49,6 @@ data SurfaceFeature
   | MultiParameterLambdaFeature
   | LambdaOrPatternFeature
   | MultiArmCaseFeature
-  | PartialApplicationFeature
   | ListFeature
   | TupleFeature
   | UnitFeature
@@ -69,11 +66,10 @@ data SurfaceFeature
   | GuardedCaseFeature
   | ConditionalFeature
   | ApplicationFeature
-  | DollarApplicationFeature
   | OperatorValueFeature
   | LeftSectionFeature
   | RightSectionFeature
-  | DeclaredOperatorFeature
+  | OperatorBindingFeature
   | SignatureFeature
   | ConstrainedSignatureFeature
   | ExplicitTypeApplicationFeature
@@ -95,279 +91,91 @@ data SurfaceFeature
 requiredAuthoredFeatures :: Set SurfaceFeature
 requiredAuthoredFeatures = Set.fromList [minBound .. maxBound]
 
-inventorySurface :: Text -> SurfaceExpr -> Set SurfaceFeature
-inventorySurface source surface =
-  inventoryExpr surface
-    <> erasedSourceFeatures source
-    <> Set.fromList
-      [ PartialApplicationFeature
-      | containsPartialApplication Map.empty surface
-      ]
-
-erasedSourceFeatures :: Text -> Set SurfaceFeature
-erasedSourceFeatures source =
-  Set.fromList
-    ( [DollarApplicationFeature | " $ " `Text.isInfixOf` source]
-        <> [DeclaredOperatorFeature | "\n  operator " `Text.isInfixOf` source]
-        <> [NumericWidthFeature | any (`Text.isInfixOf` source) numericSuffixes]
-    )
+inventorySurface :: ParsedSource -> Set SurfaceFeature
+inventorySurface source =
+  foldMap header (parsedSourceHeader source)
+    <> foldMap imported (parsedSourceImports source)
+    <> foldMap inventoryStatement (parsedSourceBody source)
   where
-    numericSuffixes =
-      [ "i8",
-        "i16",
-        "i32",
-        "i64",
-        "u8",
-        "u16",
-        "u32",
-        "u64",
-        "f16",
-        "f32",
-        "f64"
-      ]
+    header value = Set.insert ModuleFeature (foldMap (foldMap inventoryExport) (sourceHeaderExports value))
+    imported value =
+      Set.fromList $
+        ImportFeature : case importExposure value of
+          DeclaredImportAll Nothing -> []
+          DeclaredImportAll (Just _) -> [AliasFeature]
+          DeclaredImportOnly _ -> [ExplicitImportFeature]
 
-inventoryExpr :: SurfaceExpr -> Set SurfaceFeature
-inventoryExpr expression =
-  case surfaceExprForm expression of
-    SELit literal -> Set.singleton LiteralFeature <> inventoryLiteral literal
-    SEVar _ -> Set.empty
-    SEQualifiedVar _ _ -> Set.singleton QualifiedMethodFeature
-    SEQualifiedMethod {} -> Set.singleton QualifiedMethodFeature
-    SELambda parameters body ->
-      let parameterList = NonEmpty.toList parameters
+inventoryExpression :: Expr 'Parsed -> Set SurfaceFeature
+inventoryExpression expression =
+  case expression of
+    ELit _ literal -> Set.singleton LiteralFeature <> inventoryLiteral literal
+    EVar _ name
+      | length (namePrefix name) == 2 -> Set.singleton QualifiedMethodFeature
+      | otherwise -> Set.empty
+    EFunction _ _ _ rows ->
+      let parameters = foldMap (NonEmpty.toList . rowPatterns) rows
        in Set.fromList
             ( [CompactLambdaFeature]
-                <> [PatternLambdaFeature | any lambdaParameterIsPattern parameterList]
-                <> [MultiParameterLambdaFeature | length parameterList > 1]
-                <> [LambdaOrPatternFeature | any lambdaParameterIsOrPattern parameterList]
+                <> [PatternLambdaFeature | any lambdaParameterIsPattern parameters]
+                <> [PatternLambdaClausesFeature | NonEmpty.length rows > 1]
+                <> [MultiParameterLambdaFeature | any ((> 1) . NonEmpty.length . rowPatterns) rows]
+                <> [LambdaOrPatternFeature | any lambdaParameterIsOrPattern parameters]
             )
-            <> Set.unions
-              (inventoryExpr body : map inventoryLambdaParameter parameterList)
-    SEPatternLambda clauses ->
-      let clauseList = NonEmpty.toList clauses
-          SurfacePatternLambdaClause _ firstPatterns _ = NonEmpty.head clauses
-          patternList = concatMap clausePatterns clauseList
-       in Set.fromList
-            ( [ CompactLambdaFeature,
-                PatternLambdaFeature,
-                PatternLambdaClausesFeature
-              ]
-                <> [MultiParameterLambdaFeature | NonEmpty.length firstPatterns > 1]
-                <> [LambdaOrPatternFeature | any patternIsOrPattern patternList]
-            )
-            <> Set.unions (map inventoryPatternLambdaClause clauseList)
-    SEOperatorValue _ -> Set.singleton OperatorValueFeature
-    SEList items ->
-      Set.insert ListFeature (Set.unions (map inventoryExpr items))
-    SETuple items ->
+            <> foldMap inventoryCaseArm rows
+    EOperatorValue _ _ -> Set.singleton OperatorValueFeature
+    EList _ items ->
+      Set.insert ListFeature (Set.unions (map inventoryExpression items))
+    ETuple _ items ->
       Set.fromList
         ([TupleFeature] <> [UnitFeature | null items])
-        <> Set.unions (map inventoryExpr items)
-    SEApply function argument ->
+        <> Set.unions (map inventoryExpression items)
+    EApply _ function argument ->
       Set.singleton ApplicationFeature
-        <> inventoryExpr function
-        <> inventoryExpr argument
-    SETypeApplication function _ signatureType ->
+        <> inventoryExpression function
+        <> inventoryExpression argument
+    ETypeApplication _ function _ signatureType ->
       Set.insert
         ExplicitTypeApplicationFeature
-        (inventoryExpr function <> inventorySignatureType signatureType)
-    SEIf condition thenBranch elseBranch ->
+        (inventoryExpression function <> inventorySignatureType signatureType)
+    EIf _ condition thenBranch elseBranch ->
       Set.insert
         ConditionalFeature
-        (Set.unions (map inventoryExpr [condition, thenBranch, elseBranch]))
-    SECase scrutinee arms ->
+        (Set.unions (map inventoryExpression [condition, thenBranch, elseBranch]))
+    ECase _ _ scrutinee arms ->
       Set.fromList
         ( [MultiArmCaseFeature | length arms > 1]
             <> [GuardedCaseFeature | any armHasGuard arms]
         )
-        <> inventoryExpr scrutinee
-        <> Set.unions (map inventoryCaseArm arms)
-    SEBinary _ left right ->
-      inventoryExpr left <> inventoryExpr right
-    SESectionLeft left _ ->
-      Set.insert LeftSectionFeature (inventoryExpr left)
-    SESectionRight _ right ->
-      Set.insert RightSectionFeature (inventoryExpr right)
-    SEBlock statements ->
+        <> inventoryExpression scrutinee
+        <> Set.unions (map inventoryCaseArm (NonEmpty.toList arms))
+    EChain _ first rest -> inventoryExpression first <> foldMap (inventoryExpression . snd) rest
+    EGrouped _ inner -> inventoryExpression inner
+    ESectionLeft _ left _ ->
+      Set.insert LeftSectionFeature (inventoryExpression left)
+    ESectionRight _ _ right ->
+      Set.insert RightSectionFeature (inventoryExpression right)
+    EBlock _ (ParsedBlock statements) ->
       Set.unions (map inventoryStatement statements)
   where
-    armHasGuard (SurfaceCaseArm _ guardExpr _) =
-      case guardExpr of
-        Nothing -> False
-        Just _ -> True
+    armHasGuard = isJust . rowGuard
+    lambdaParameterIsPattern PVariable {} = False
+    lambdaParameterIsPattern _ = True
+    lambdaParameterIsOrPattern POr {} = True
+    lambdaParameterIsOrPattern _ = False
 
-    lambdaParameterIsPattern parameter =
-      case parameter of
-        SurfaceLambdaIdentifier _ _ -> False
-        SurfaceLambdaPattern _ -> True
-
-    lambdaParameterIsOrPattern parameter =
-      case parameter of
-        SurfaceLambdaPattern patternValue ->
-          case surfacePatternForm patternValue of
-            SPOr _ -> True
-            _ -> False
-        _ -> False
-
-    clausePatterns (SurfacePatternLambdaClause _ patterns _) =
-      NonEmpty.toList patterns
-
-    patternIsOrPattern patternValue =
-      case surfacePatternForm patternValue of
-        SPOr _ -> True
-        _ -> False
-
-containsPartialApplication :: Map Text Int -> SurfaceExpr -> Bool
-containsPartialApplication arities expression =
-  case surfaceExprForm expression of
-    SELit _ -> False
-    SEVar _ -> False
-    SEQualifiedVar _ _ -> False
-    SEQualifiedMethod {} -> False
-    SELambda parameters body ->
-      containsPartialApplication
-        (removeBoundNames arities (Set.unions (map lambdaParameterBindings (NonEmpty.toList parameters))))
-        body
-    SEPatternLambda clauses ->
-      any (patternLambdaClauseContainsPartialApplication arities) clauses
-    SEOperatorValue _ -> False
-    SEList items -> any (containsPartialApplication arities) items
-    SETuple items -> any (containsPartialApplication arities) items
-    SEApply {} ->
-      let (function, arguments) = applicationSpine expression
-          appliedArity = length arguments
-          isPartial =
-            case callableArity arities function of
-              Just expectedArity ->
-                appliedArity > 0 && appliedArity < expectedArity
-              Nothing -> False
-       in isPartial
-            || containsPartialApplication arities function
-            || any (containsPartialApplication arities) arguments
-    SETypeApplication function _ _ ->
-      containsPartialApplication arities function
-    SEIf condition thenBranch elseBranch ->
-      any
-        (containsPartialApplication arities)
-        [condition, thenBranch, elseBranch]
-    SECase scrutinee arms ->
-      containsPartialApplication arities scrutinee
-        || any (caseArmContainsPartialApplication arities) arms
-    SEBinary _ left right ->
-      containsPartialApplication arities left
-        || containsPartialApplication arities right
-    SESectionLeft left _ ->
-      containsPartialApplication arities left
-    SESectionRight _ right ->
-      containsPartialApplication arities right
-    SEBlock statements ->
-      let blockArities = foldl declareStatementArity arities statements
-       in any (statementContainsPartialApplication blockArities) statements
-
-applicationSpine :: SurfaceExpr -> (SurfaceExpr, [SurfaceExpr])
-applicationSpine = go []
-  where
-    go arguments candidate =
-      case surfaceExprForm candidate of
-        SEApply function argument ->
-          go (argument : arguments) function
-        _ -> (candidate, arguments)
-
-callableArity :: Map Text Int -> SurfaceExpr -> Maybe Int
-callableArity arities expression =
-  case surfaceExprForm expression of
-    SEVar name -> Map.lookup (identifierText name) arities
-    SELambda parameters _ -> Just (NonEmpty.length parameters)
-    SEPatternLambda clauses ->
-      let SurfacePatternLambdaClause _ patterns _ = NonEmpty.head clauses
-       in Just (NonEmpty.length patterns)
-    SEOperatorValue _ -> Just 2
-    SETypeApplication function _ _ -> callableArity arities function
-    _ -> Nothing
-
-declareStatementArity :: Map Text Int -> SurfaceStatement -> Map Text Int
-declareStatementArity arities statement =
-  case statement of
-    SSLet name _ body ->
-      updateArity (identifierText name) (callableArity arities body) arities
-    SSData _ _ _ constructors ->
-      foldl declareConstructorArity arities constructors
-    _ -> arities
-
-declareConstructorArity :: Map Text Int -> SurfaceDataConstructor -> Map Text Int
-declareConstructorArity arities (SurfaceDataConstructor name fields) =
-  updateArity (identifierText name) (Just (length fields)) arities
-
-updateArity :: Text -> Maybe Int -> Map Text Int -> Map Text Int
-updateArity name maybeArity arities =
-  case maybeArity of
-    Just arity -> Map.insert name arity arities
-    Nothing -> Map.delete name arities
-
-statementContainsPartialApplication :: Map Text Int -> SurfaceStatement -> Bool
-statementContainsPartialApplication arities statement =
-  case statement of
-    SSLet _ _ body -> containsPartialApplication arities body
-    SSClass _ _ _ _ _ defaults -> any (implMethodContainsPartialApplication arities) defaults
-    SSImpl _ _ _ methods _ ->
-      any (implMethodContainsPartialApplication arities) methods
-    SSExpr _ body -> containsPartialApplication arities body
-    _ -> False
-
-implMethodContainsPartialApplication :: Map Text Int -> SurfaceImplMethod -> Bool
-implMethodContainsPartialApplication arities (SurfaceImplMethod _ _ body) =
-  containsPartialApplication arities body
-
-caseArmContainsPartialApplication :: Map Text Int -> SurfaceCaseArm -> Bool
-caseArmContainsPartialApplication arities (SurfaceCaseArm patternValue guardExpr body) =
-  let armArities = removeBoundNames arities (patternBindings patternValue)
-   in maybe False (containsPartialApplication armArities) guardExpr
-        || containsPartialApplication armArities body
-
-patternLambdaClauseContainsPartialApplication ::
-  Map Text Int ->
-  SurfacePatternLambdaClause ->
-  Bool
-patternLambdaClauseContainsPartialApplication arities (SurfacePatternLambdaClause _ patterns body) =
-  containsPartialApplication
-    (removeBoundNames arities (Set.unions (map patternBindings (NonEmpty.toList patterns))))
-    body
-
-lambdaParameterBindings :: SurfaceLambdaParameter -> Set Text
-lambdaParameterBindings parameter =
-  case parameter of
-    SurfaceLambdaIdentifier _ name -> Set.singleton (identifierText name)
-    SurfaceLambdaPattern patternValue -> patternBindings patternValue
-
-patternBindings :: SurfacePattern -> Set Text
-patternBindings patternValue =
-  case surfacePatternForm patternValue of
-    SPVariable name -> Set.singleton (identifierText name)
-    SPConstructor _ arguments -> Set.unions (map patternBindings arguments)
-    SPList items -> Set.unions (map patternBindings items)
-    SPConsList headPattern tailPattern ->
-      patternBindings headPattern <> patternBindings tailPattern
-    SPTuple items -> Set.unions (map patternBindings items)
-    SPAs name nested ->
-      Set.insert (identifierText name) (patternBindings nested)
-    SPOr alternatives -> Set.unions (map patternBindings alternatives)
-    _ -> Set.empty
-
-removeBoundNames :: Map Text Int -> Set Text -> Map Text Int
-removeBoundNames = Set.foldr Map.delete
-
-inventoryStatement :: SurfaceStatement -> Set SurfaceFeature
+inventoryStatement :: Statement -> Set SurfaceFeature
 inventoryStatement statement =
   case statement of
-    SSLet name _ expression ->
+    SOperator {} -> Set.empty
+    SLet _ name _ expression ->
       Set.insert
         OrdinaryBindingFeature
-        (inventoryIdentifier name <> inventoryExpr expression <> operatorBindingFeature name)
-    SSSignature name _ payload ->
+        (inventoryIdentifier name <> inventoryExpression expression <> operatorBindingFeature name)
+    SSignature _ name payload ->
       Set.insert
         SignatureFeature
         (inventoryIdentifier name <> inventorySignaturePayload payload)
-    SSData _ _ typeParameters constructors ->
+    (SNominal _ (NominalData _ typeParameters constructors)) ->
       Set.fromList
         ( [GenericAdtFeature | not (null typeParameters)]
             <> [ StructuredConstructorFieldFeature
@@ -375,122 +183,93 @@ inventoryStatement statement =
                ]
         )
         <> Set.unions (map inventoryDataConstructor constructors)
-    SSClass _ _ _ methods prerequisites defaults ->
+    (SNominal _ (NominalClass _ _ methods _ defaults)) ->
       Set.insert
         ClassFeature
-        (Set.unions (map inventoryClassMethod methods <> map inventorySignatureConstraint prerequisites <> map inventoryImplMethod defaults))
-    SSImpl _ _ arguments methods prerequisites ->
+        (Set.unions (map inventoryClassMethod methods <> map inventoryImplMethod defaults))
+    (SNominal _ (NominalImplementation _ (target, _) methods)) ->
       Set.insert
         ImplFeature
         ( Set.unions
-            ( map inventorySignatureType arguments
+            ( [inventorySignatureType target]
                 <> map inventoryImplMethod methods
-                <> map inventorySignatureConstraint prerequisites
             )
         )
-    SSModule _ _ exports ->
-      Set.insert
-        ModuleFeature
-        (maybe Set.empty (Set.unions . map inventoryExport) exports)
-    SSImport _ _ alias importedNames ->
-      Set.fromList
-        ( [ImportFeature]
-            <> [AliasFeature | hasValue alias]
-            <> [ExplicitImportFeature | hasValue importedNames]
-        )
-    SSExpr _ expression -> inventoryExpr expression
+    SExpr _ expression -> inventoryExpression expression
   where
-    constructorHasFields (SurfaceDataConstructor _ fields) = not (null fields)
-    hasValue maybeValue =
-      case maybeValue of
-        Nothing -> False
-        Just _ -> True
+    constructorHasFields (DataConstructor _ (_, fields)) = not (null fields)
 
-inventoryLambdaParameter :: SurfaceLambdaParameter -> Set SurfaceFeature
-inventoryLambdaParameter parameter =
-  case parameter of
-    SurfaceLambdaIdentifier _ _ -> Set.singleton VariablePatternFeature
-    SurfaceLambdaPattern patternValue -> inventoryPattern patternValue
+inventoryCaseArm :: MatchRow 'Parsed -> Set SurfaceFeature
+inventoryCaseArm (MatchRow _ patterns guard body) =
+  foldMap inventoryPattern patterns <> foldMap inventoryExpression guard <> inventoryExpression body
 
-inventoryCaseArm :: SurfaceCaseArm -> Set SurfaceFeature
-inventoryCaseArm (SurfaceCaseArm patternValue guardExpr body) =
-  inventoryPattern patternValue
-    <> maybe Set.empty inventoryExpr guardExpr
-    <> inventoryExpr body
-
-inventoryPatternLambdaClause :: SurfacePatternLambdaClause -> Set SurfaceFeature
-inventoryPatternLambdaClause (SurfacePatternLambdaClause _ patterns body) =
-  Set.unions (inventoryExpr body : map inventoryPattern (NonEmpty.toList patterns))
-
-inventoryPattern :: SurfacePattern -> Set SurfaceFeature
+inventoryPattern :: Pattern 'Parsed -> Set SurfaceFeature
 inventoryPattern patternValue =
-  case surfacePatternForm patternValue of
-    SPWildcard -> Set.singleton WildcardPatternFeature
-    SPVariable _ -> Set.singleton VariablePatternFeature
-    SPLiteral literal ->
-      Set.fromList [LiteralFeature, LiteralPatternFeature]
-        <> inventoryLiteral literal
-    SPConstructor _ arguments ->
+  case patternValue of
+    PWildcard _ -> Set.singleton WildcardPatternFeature
+    PVariable _ _ -> Set.singleton VariablePatternFeature
+    PLiteral _ _ -> Set.fromList [LiteralFeature, LiteralPatternFeature]
+    PConstructor _ _ arguments ->
       Set.insert
         ConstructorPatternFeature
         (Set.unions (map inventoryPattern arguments))
-    SPList items ->
+    PList _ items ->
       Set.insert
         ListPatternFeature
         (Set.unions (map inventoryPattern items))
-    SPConsList headPattern tailPattern ->
+    PConsList _ headPattern tailPattern ->
       Set.insert
         ConsPatternFeature
         (inventoryPattern headPattern <> inventoryPattern tailPattern)
-    SPTuple items ->
+    PTuple _ items ->
       Set.fromList
         ([TuplePatternFeature] <> [UnitFeature | null items])
         <> Set.unions (map inventoryPattern items)
-    SPAs _ nested ->
+    PAs _ _ nested ->
       Set.insert AsPatternFeature (inventoryPattern nested)
-    SPOr alternatives ->
+    POr _ alternatives ->
       Set.insert
         OrPatternFeature
         (Set.unions (map inventoryPattern alternatives))
 
-inventoryDataConstructor :: SurfaceDataConstructor -> Set SurfaceFeature
-inventoryDataConstructor (SurfaceDataConstructor _ fields) =
+inventoryDataConstructor :: DataConstructor 'Parsed -> Set SurfaceFeature
+inventoryDataConstructor (DataConstructor _ (_, fields)) =
   Set.unions (map inventorySignatureType fields)
 
-inventoryClassMethod :: SurfaceClassMethodSignature -> Set SurfaceFeature
-inventoryClassMethod (SurfaceClassMethodSignature name _ payload) =
+inventoryClassMethod :: ClassMethodSignature 'Parsed -> Set SurfaceFeature
+inventoryClassMethod (ClassMethodSignature _ name payload) =
   inventoryIdentifier name <> inventorySignaturePayload payload
 
-inventoryImplMethod :: SurfaceImplMethod -> Set SurfaceFeature
-inventoryImplMethod (SurfaceImplMethod name _ body) =
-  inventoryIdentifier name <> inventoryExpr body
+inventoryImplMethod :: Method 'Parsed -> Set SurfaceFeature
+inventoryImplMethod (Method _ name body) =
+  inventoryIdentifier name <> inventoryExpression body
 
 inventoryIdentifier :: Identifier -> Set SurfaceFeature
 inventoryIdentifier name =
   Set.singleton
-    ( case identifierPurity name of
-        Pure -> PureFunctionFeature
-        Impure -> EffectfulFunctionFeature
+    ( case identifierEffectMarker name of
+        Unmarked -> PureFunctionFeature
+        Marked -> EffectfulFunctionFeature
     )
 
 operatorBindingFeature :: Identifier -> Set SurfaceFeature
 operatorBindingFeature name
-  | isOperatorBindingIdentifierText (identifierText name) =
-      Set.singleton DeclaredOperatorFeature
+  | isOperatorIdentifier name =
+      Set.singleton OperatorBindingFeature
   | otherwise = Set.empty
 
 inventoryLiteral :: Literal -> Set SurfaceFeature
 inventoryLiteral literal =
   case literal of
-    LFloat _ _ (Just _) -> Set.singleton NumericWidthFeature
+    LFloat {} -> Set.singleton NumericWidthFeature
     _ -> Set.empty
 
-inventorySignaturePayload :: SurfaceSignaturePayload -> Set SurfaceFeature
+inventorySignaturePayload :: SourceSignature -> Set SurfaceFeature
 inventorySignaturePayload payload =
   case payload of
-    SignatureType signatureType ->
+    Type.SignatureType signatureType ->
       inventorySignatureType signatureType
-    ConstrainedSignature constraints signatureType ->
+    Type.ConstrainedSignature constraints signatureType ->
       Set.insert
         ConstrainedSignatureFeature
         ( Set.unions
@@ -498,24 +277,25 @@ inventorySignaturePayload payload =
                 : map inventorySignatureConstraint constraints
             )
         )
-    UnsupportedSignature _ -> Set.empty
 
-inventorySignatureConstraint :: SurfaceSignatureConstraint -> Set SurfaceFeature
-inventorySignatureConstraint (SignatureConstraint _ arguments) =
-  Set.unions (map inventorySignatureType arguments)
+inventorySignatureConstraint :: Type.Constraint SurfaceName SourceType -> Set SurfaceFeature
+inventorySignatureConstraint (Constraint _ target) = inventorySignatureType target
 
-inventorySignatureType :: SurfaceSignatureType -> Set SurfaceFeature
+inventorySignatureType :: SourceType -> Set SurfaceFeature
 inventorySignatureType signatureType =
   case signatureType of
-    TypeNumeric _ -> Set.singleton NumericWidthFeature
-    TypeApplication _ arguments ->
-      Set.unions (map inventorySignatureType arguments)
-    TypeList itemType ->
+    SemanticNumeric _ -> Set.singleton NumericWidthFeature
+    SemanticNamedConstructor name
+      | isJust (numericTypeFromName (identifierText name)) ->
+          Set.singleton NumericWidthFeature
+    SemanticList itemType ->
       Set.insert ListFeature (inventorySignatureType itemType)
-    TypeTuple itemTypes ->
+    SemanticApplication constructor argument ->
+      inventorySignatureType constructor <> inventorySignatureType argument
+    SemanticTuple itemTypes ->
       Set.fromList ([TupleFeature] <> [UnitFeature | null itemTypes])
         <> Set.unions (map inventorySignatureType itemTypes)
-    TypeFunction argument result ->
+    SemanticFunction argument result ->
       inventorySignatureType argument <> inventorySignatureType result
     _ -> Set.empty
 
@@ -529,7 +309,7 @@ inventoryExport selector =
         Just TypeNamespace -> Set.singleton TypeExportFeature
         Just CapabilityNamespace -> Set.singleton ClassExportFeature
         Nothing -> Set.singleton ValueExportFeature
-    ModuleTypeExportSelector _ _ constructorSelector ->
+    ModuleTypeExportSelector _ constructorSelector ->
       Set.insert
         TypeExportFeature
         ( case constructorSelector of

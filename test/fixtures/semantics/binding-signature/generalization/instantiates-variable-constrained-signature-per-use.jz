@@ -1,0 +1,4 @@
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+x = id 1.
+y = id True.

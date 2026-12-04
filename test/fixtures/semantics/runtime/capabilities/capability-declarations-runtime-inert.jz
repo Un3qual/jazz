@@ -1,0 +1,4 @@
+class RuntimeOnly(a) { }.
+impl RuntimeOnly(Int) { }.
+x = 1.
+x.

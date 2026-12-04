@@ -1,299 +1,91 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Pattern grammar over lexer tokens.
-module Jazz.Compiler.Parser.Pattern
-  ( parseCaseArmPatternParser,
-    parseCaseArmPatternTokenStream,
-    parseCaseArmPatternTokens,
-    parseCasePatternParser,
-    parseCasePatternTokenStream,
-    parseLambdaParameterParser,
-    parseLambdaParameterTokens,
-  )
-where
+-- | Source patterns use the same restricted literals before and after resolution.
+module Jazz.Compiler.Parser.Pattern (parsePattern, parsePatternHead) where
 
-import Control.Monad (void)
-import Data.Text (Text)
-import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan, spanColumn, spanLine)
-import Jazz.Compiler.Name (mkIdentifier)
-import Jazz.Compiler.Parser.AST
-  ( Literal (..),
-    SurfaceLambdaParameter (..),
-    SurfacePattern (..),
-    SurfacePatternForm (..),
-  )
-import Jazz.Compiler.Parser.DeclarationTokens (isConstructorIdentifierText, isReservedLiteralName)
-import Jazz.Compiler.Parser.Failure
-  ( ParserEncountered (..),
-    ParserFailureReason (..),
-    ParserPatternFailure (..),
-    ParserUnsupportedFeature (..),
-  )
-import Jazz.Compiler.Parser.Lexer
-  ( Token (..),
-    TokenKind (..),
-    isImmediatelyAfter,
-  )
-import Jazz.Compiler.Parser.TokenParser
-  ( Parser,
-    failTokenParser,
-    failTokenParserAt,
-    parseAnyToken,
-    parseToken,
-    peekToken,
-    runTokenParserPrefix,
-    runTokenStreamParserPrefix,
-    withConsumedSpan,
-  )
-import Jazz.Compiler.Parser.TokenStream (TokenStream)
+import Control.Applicative (optional, (<|>))
+import Control.Lens.Setter (set)
+import Jazz.Compiler.AST
+import Jazz.Compiler.Name (identifierText)
+import Jazz.Compiler.Parser.Failure (ParserFailureReason (FractionalLiteralPattern))
+import Jazz.Compiler.Parser.Lexer (TokenKind (..))
+import Jazz.Compiler.Parser.Literal (booleanLiteral, literal)
+import Jazz.Compiler.Parser.Syntax
+import Jazz.Compiler.Parser.TokenParser (Parser, failSyntaxAt, parseToken, withConsumedSpan, withParsedSpan)
+import Jazz.Compiler.SourceSpan (SourceSpan (..), pointSpan, spanThrough)
 import qualified Text.Megaparsec as MP
 
-parseCaseArmPatternTokens :: [Token] -> Either Diagnostic (SurfacePattern, [Token])
-parseCaseArmPatternTokens =
-  runTokenParserPrefix "case arm pattern" parseCaseArmPatternParser
+parsePattern :: Parser (Pattern 'Parsed)
+parsePattern = do
+  first <- parsePatternHead
+  ( do
+      _ <- parseToken (TOperator "|")
+      withConsumedSpan locatePatternRange $ do
+        next <- parsePatternHead
+        rest <- MP.many (parseToken (TOperator "|") *> parsePatternHead)
+        pure (POr (patternNode first) (first : next : rest))
+    )
+    <|> pure first
 
-parseCaseArmPatternTokenStream :: TokenStream -> Either Diagnostic (SurfacePattern, TokenStream)
-parseCaseArmPatternTokenStream =
-  runTokenStreamParserPrefix "case arm pattern" parseCaseArmPatternParser
-
-parseCasePatternTokenStream :: TokenStream -> Either Diagnostic (SurfacePattern, TokenStream)
-parseCasePatternTokenStream =
-  runTokenStreamParserPrefix "case pattern" parseCasePatternParser
-
-parseLambdaParameterTokens :: [Token] -> Either Diagnostic (SurfaceLambdaParameter, [Token])
-parseLambdaParameterTokens =
-  runTokenParserPrefix "lambda parameter" parseLambdaParameterParser
-
-parseCaseArmPatternParser :: Parser SurfacePattern
-parseCaseArmPatternParser = withConsumedSpan locatePatternRange $ do
-  maybeStartToken <- peekToken
-  firstPattern <- parseCasePatternParser
-  collectCasePatternAlternatives
-    (maybe (surfacePatternSpan firstPattern) tokenSpan maybeStartToken)
-    firstPattern
-
-collectCasePatternAlternatives :: SourceSpan -> SurfacePattern -> Parser SurfacePattern
-collectCasePatternAlternatives patternSpan firstPattern = do
-  remaining <- MP.many (parseToken (TOperator "|") *> parseCasePatternParser)
-  pure $ case remaining of
-    [] -> firstPattern
-    _ -> SurfacePattern patternSpan (SPOr (firstPattern : remaining))
-
--- A constructor at the pattern head consumes arguments; a constructor used as
--- an unparenthesized argument is nullary. As-pattern tails retain this context.
 data PatternPosition = PatternHead | ConstructorArgument
 
-parseCasePatternParser :: Parser SurfacePattern
-parseCasePatternParser = parsePattern PatternHead
+parsePatternHead :: Parser (Pattern 'Parsed)
+parsePatternHead = parsePatternAt PatternHead
 
-parsePattern :: PatternPosition -> Parser SurfacePattern
-parsePattern position = withConsumedSpan locatePatternRange $ do
-  maybeToken <- peekToken
-  case maybeToken of
-    Just token@Token {tokenKind = TInt value} -> do
-      void parseAnyToken
-      parseIntegralPatternLiteral token value
-    Just token@Token {tokenKind = TChar value} -> do
-      void parseAnyToken
-      pure (locatedPattern token (SPLiteral (LChar value)))
-    Just token@Token {tokenKind = TText value} -> do
-      void parseAnyToken
-      pure (locatedPattern token (SPLiteral (LText value)))
-    Just token@Token {tokenKind = TLBracket} -> do
-      void parseAnyToken
-      parseListPattern token
-    Just token@Token {tokenKind = TLParen} -> do
-      void parseAnyToken
-      parseTuplePattern token
-    Just token@Token {tokenKind = TIdentifier name} -> do
-      void parseAnyToken
-      parseIdentifierPattern position token name
-    Nothing ->
-      failTokenParser (ExpectedSyntax description ParserEndOfInput)
-    Just token ->
-      failTokenParserAt
-        (tokenSpan token)
-        (ExpectedSyntax description (ParserFoundToken (tokenKind token) (tokenLexeme token)))
+parsePatternAt :: PatternPosition -> Parser (Pattern 'Parsed)
+parsePatternAt position =
+  rangedLiteral
+    <|> withConsumedSpan locatePatternRange identifierPattern
+    <|> tuplePattern
+    <|> listPattern
   where
-    description = case position of
-      PatternHead -> "case pattern"
-      ConstructorArgument -> "constructor pattern argument"
+    rangedLiteral = do
+      (at, value) <- withParsedSpan (pointSpan 1 1) literal
+      literalPattern at value
+    identifierPattern = do
+      ref@(QualifiedName ident at qualifier) <- name
+      case identifierText ref of
+        _ | Just value <- booleanLiteral ref -> literalPattern at value
+        "_" -> pure (PWildcard at)
+        text | isConstructorIdentifierText text || not (null qualifier) -> do
+          arguments <- case position of
+            PatternHead -> MP.many (parsePatternAt ConstructorArgument)
+            ConstructorArgument -> pure []
+          pure (PConstructor at ref arguments)
+        _ -> do
+          nested <- optional (parseToken TAt *> parsePatternAt position)
+          pure (maybe (PVariable at ident) (PAs at ident) nested)
+    tuplePattern = do
+      (at, elements) <- withParsedSpan (pointSpan 1 1) (parens (parsePatternHead `MP.sepBy` comma))
+      pure $ case elements of
+        [single] -> single
+        _ -> PTuple at elements
+    listPattern = do
+      (at, build) <- withParsedSpan (pointSpan 1 1) $ do
+        _ <- parseToken TLBracket
+        (flip PList [] <$ parseToken TRBracket) <|> do
+          first <- parsePatternHead
+          build <-
+            ((\rest at -> PConsList at first rest) <$> (parseToken (TOperator "|") *> parsePatternHead))
+              <|> (flip PList . (first :) <$> MP.many (comma *> parsePatternHead))
+          build <$ parseToken TRBracket
+      pure (build at)
 
-parseIdentifierPattern :: PatternPosition -> Token -> Text -> Parser SurfacePattern
-parseIdentifierPattern position identifierToken name =
-  case name of
-    "_" -> pure (locatedPattern identifierToken SPWildcard)
-    "True" -> pure (locatedPattern identifierToken (SPLiteral (LBool True)))
-    "False" -> pure (locatedPattern identifierToken (SPLiteral (LBool False)))
-    _
-      | isConstructorIdentifierText name ->
-          case position of
-            PatternHead -> parseConstructorPattern identifierToken name
-            ConstructorArgument -> pure (locatedPattern identifierToken (SPConstructor (mkIdentifier name) []))
-      | otherwise ->
-          parseAsPatternOrVariable identifierToken (parsePattern position) name
+literalPattern :: SourceSpan -> Literal -> Parser (Pattern 'Parsed)
+literalPattern at value = case value of
+  LFloat {} -> failSyntaxAt at FractionalLiteralPattern
+  LBool boolean -> pure (PLiteral at (Left boolean))
+  LAtom atom -> pure (PLiteral at (Right atom))
 
-parseTuplePattern :: Token -> Parser SurfacePattern
-parseTuplePattern leftParenToken = do
-  maybeToken <- peekToken
-  case maybeToken of
-    Just Token {tokenKind = TRParen} -> do
-      void parseAnyToken
-      pure (locatedPattern leftParenToken (SPTuple []))
-    _ -> do
-      firstPattern <- parseCasePatternParser
-      maybeComma <- peekToken
-      case maybeComma of
-        Just Token {tokenKind = TComma} -> do
-          void parseAnyToken
-          tuplePatterns <- (firstPattern :) <$> (parseCasePatternParser `MP.sepBy1` parseToken TComma)
-          void (parseToken TRParen)
-          pure (locatedPattern leftParenToken (SPTuple tuplePatterns))
-        Just Token {tokenKind = TRParen} -> do
-          void parseAnyToken
-          pure firstPattern
-        Nothing ->
-          failTokenParserAt
-            (tokenSpan leftParenToken)
-            (ExpectedSyntax "',' or ')'" (ParserEndOfInputIn "grouped or tuple pattern"))
-        Just token ->
-          failTokenParserAt
-            (tokenSpan token)
-            (ExpectedSyntax "',' or ')'" (ParserFoundToken (tokenKind token) (tokenLexeme token)))
-
-parseConstructorPattern :: Token -> Text -> Parser SurfacePattern
-parseConstructorPattern constructorToken constructorName =
-  locatedPattern constructorToken . SPConstructor (mkIdentifier constructorName)
-    <$> MP.many
-      (MP.lookAhead (MP.satisfy startsCasePattern) *> parsePattern ConstructorArgument)
-
-parseIntegralPatternLiteral :: Token -> Integer -> Parser SurfacePattern
-parseIntegralPatternLiteral wholeToken wholeValue = do
-  maybeDot <- peekToken
-  case maybeDot of
-    Just dotToken@Token {tokenKind = TDot}
-      | isImmediatelyAfter wholeToken dotToken -> do
-          maybeFractionalToken <- MP.lookAhead (parseAnyToken *> peekToken)
-          case maybeFractionalToken of
-            Just fractionalToken@Token {tokenKind = TInt _}
-              | isImmediatelyAfter dotToken fractionalToken ->
-                  failTokenParserAt
-                    (tokenSpan wholeToken)
-                    (UnsupportedSyntax FractionalLiteralPattern)
-            _ -> pure (locatedPattern wholeToken (SPLiteral (LInt wholeValue)))
-    _ -> pure (locatedPattern wholeToken (SPLiteral (LInt wholeValue)))
-
-parseAsPatternOrVariable ::
-  Token ->
-  Parser SurfacePattern ->
-  Text ->
-  Parser SurfacePattern
-parseAsPatternOrVariable identifierToken parseAsTail name = do
-  maybeToken <- peekToken
-  case maybeToken of
-    Just Token {tokenKind = TAt} -> do
-      void parseAnyToken
-      SurfacePattern (tokenSpan identifierToken) . SPAs (mkIdentifier name) <$> parseAsTail
-    _ ->
-      pure (locatedPattern identifierToken (SPVariable (mkIdentifier name)))
-
-startsCasePattern :: Token -> Bool
-startsCasePattern token =
-  case tokenKind token of
-    TInt _ -> True
-    TChar _ -> True
-    TText _ -> True
-    TIdentifier _ -> True
-    TLBracket -> True
-    TLParen -> True
-    _ -> False
-
-parseListPattern :: Token -> Parser SurfacePattern
-parseListPattern leftBracketToken = do
-  maybeToken <- peekToken
-  case maybeToken of
-    Just Token {tokenKind = TRBracket} -> do
-      void parseAnyToken
-      pure (locatedPattern leftBracketToken (SPList []))
-    _ -> do
-      patterns <- parseCasePatternParser `MP.sepBy1` parseToken TComma
-      afterPatterns <- peekToken
-      case afterPatterns of
-        Just Token {tokenKind = TOperator "|"} -> do
-          void parseAnyToken
-          tailPattern <- parseCasePatternParser
-          void (parseToken TRBracket)
-          case patterns of
-            [headPattern] ->
-              pure (locatedPattern leftBracketToken (SPConsList headPattern tailPattern))
-            _ ->
-              failTokenParser (PatternFailure ConsLikeListPatternHeadCount)
-        Just Token {tokenKind = TRBracket} -> do
-          void parseAnyToken
-          pure (locatedPattern leftBracketToken (SPList patterns))
-        Nothing ->
-          failTokenParser (ExpectedSyntax "']'" (ParserEndOfInputIn "list pattern"))
-        Just token ->
-          failTokenParserAt
-            (tokenSpan token)
-            (ExpectedSyntax "',' or ']'" (ParserFoundToken (tokenKind token) (tokenLexeme token)))
-
-parseLambdaParameterParser :: Parser SurfaceLambdaParameter
-parseLambdaParameterParser = withConsumedSpan locateLambdaParameter $ do
-  maybeToken <- peekToken
-  case maybeToken of
-    Just Token {tokenKind = TInt _} ->
-      parsePatternLambdaParameter
-    Just Token {tokenKind = TChar _} ->
-      parsePatternLambdaParameter
-    Just Token {tokenKind = TText _} ->
-      parsePatternLambdaParameter
-    Just Token {tokenKind = TLParen} ->
-      parsePatternLambdaParameter
-    Just Token {tokenKind = TLBracket} ->
-      parsePatternLambdaParameter
-    Just token@Token {tokenKind = TIdentifier parameterName}
-      | parameterName == "_"
-          || isReservedLiteralName parameterName
-          || isConstructorIdentifierText parameterName ->
-          parsePatternLambdaParameter
-      | otherwise -> do
-          void parseAnyToken
-          maybeTail <- peekToken
-          case maybeTail of
-            Just Token {tokenKind = TAt} ->
-              SurfaceLambdaPattern
-                <$> (parseIdentifierPattern PatternHead token parameterName >>= collectCasePatternAlternatives (tokenSpan token))
-            Just Token {tokenKind = TOperator "|"} ->
-              SurfaceLambdaPattern
-                <$> (parseIdentifierPattern PatternHead token parameterName >>= collectCasePatternAlternatives (tokenSpan token))
-            _ ->
-              pure (SurfaceLambdaIdentifier (tokenSpan token) (mkIdentifier parameterName))
-    Nothing ->
-      failTokenParser (ExpectedSyntax "identifier" (ParserEndOfInputIn "lambda parameter list"))
-    Just token ->
-      failTokenParserAt
-        (tokenSpan token)
-        (ExpectedSyntax "identifier" (ParserFoundToken (tokenKind token) (tokenLexeme token)))
-
-parsePatternLambdaParameter :: Parser SurfaceLambdaParameter
-parsePatternLambdaParameter =
-  SurfaceLambdaPattern <$> parseCaseArmPatternParser
-
-locatedPattern :: Token -> SurfacePatternForm -> SurfacePattern
-locatedPattern token = SurfacePattern (tokenSpan token)
-
--- Grouping parentheses have no pattern node of their own.
-locatePatternRange :: SourceSpan -> SurfacePattern -> SurfacePattern
-locatePatternRange spanValue patternValue
-  | (spanLine spanValue, spanColumn spanValue)
-      == (spanLine original, spanColumn original) =
-      patternValue {surfacePatternSpan = spanValue}
-  | otherwise = patternValue
+locatePatternRange :: SourceSpan -> Pattern 'Parsed -> Pattern 'Parsed
+locatePatternRange spanValue patternValue =
+  set
+    patternNodeL
+    ( if (spanLine spanValue, spanColumn spanValue) == (spanLine original, spanColumn original)
+        then spanValue
+        else spanThrough original spanValue
+    )
+    patternValue
   where
-    original = surfacePatternSpan patternValue
-
-locateLambdaParameter :: SourceSpan -> SurfaceLambdaParameter -> SurfaceLambdaParameter
-locateLambdaParameter spanValue parameter = case parameter of
-  SurfaceLambdaPattern patternValue -> SurfaceLambdaPattern (locatePatternRange spanValue patternValue)
-  SurfaceLambdaIdentifier _ name -> SurfaceLambdaIdentifier spanValue name
+    original = patternNode patternValue

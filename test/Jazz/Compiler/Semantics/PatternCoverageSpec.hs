@@ -3,79 +3,100 @@
 
 module Main (main) where
 
-import Control.Exception (evaluate)
+import Control.Exception (evaluate, try)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Void (Void)
 import Jazz.Compiler.AST
-  ( CaseArm (..),
-    CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (..),
-    CoreSort (..),
-    Expr (..),
+  ( Expr (..),
+    FrontendPhase (..),
     Literal (..),
+    MatchRow (..),
+    NodeId (..),
     Pattern (..),
+    ResolvedScope (..),
   )
-import Jazz.Compiler.CoreIdentity (ResolvedReference (UnresolvedReference))
-import Jazz.Compiler.DiagnosticCatalog (diagnosticCodeText)
+import Jazz.Compiler.Checking (checkResolvedModule)
+import Jazz.Compiler.Checking.Result (checkDiagnostics)
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
-    SourceSpan (..),
     diagnosticCode,
     diagnosticSummary,
     isErrorDiagnostic,
   )
-import Jazz.Compiler.Driver
-  ( compileErrors,
-    compileSource,
-    compileWarnings,
-  )
-import Jazz.Compiler.ModuleAnalysis
-  ( InferenceInputs (..),
-    inferExpressionWithInputs,
-  )
-import Jazz.Compiler.ModuleExports (exportInventory)
-import Jazz.Compiler.ModuleIdentity (mkModulePath)
-import Jazz.Compiler.ModuleResolver (resolveStandaloneExprNames)
-import Jazz.Compiler.Name
-  ( NameNamespace (ConstructorNamespace, TypeNamespace, ValueNamespace),
-    ResolvedName,
-    mkIdentifier,
-    resolvedImportedName,
-    resolvedLocalName,
-    sourceName,
-  )
-import Jazz.Compiler.PatternCoverage
-  ( ConstructorInventory,
-    CoveragePattern,
-    PatternCoverageFailure (..),
-    analyzePatternCoverage,
-    constructorInventoryFromBindings,
-    constructorInventoryFromBindingsWithWitnessNames,
-    emptyConstructorInventory,
-    renderCoveragePattern,
-  )
-import Jazz.Compiler.TypeInference.Result (inferredDiagnostics)
-import Jazz.Compiler.TypeInference.Types
-  ( ConstructorArgumentType (..),
-    DataTypeBinding (..),
-    ExpressionType,
-    SemanticBinding (..),
-    SemanticType (..),
-    TypeEnvKey (..),
-    emptyScopeCapabilityFacts,
-  )
-import Jazz.Compiler.WarningConfig
+import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
+import Jazz.Compiler.Diagnostics.Warnings
   ( WarningSettings,
     defaultWarningSettings,
     resolveWarningSettings,
   )
+import Jazz.Compiler.Driver
+  ( CompilerOptions (..),
+    compileErrors,
+    compileSource,
+    compileWarnings,
+    defaultCompilerOptions,
+  )
+import Jazz.Compiler.Identity (BinderId (..), Declaration (..), ResolvedReference (..), SelectedOccurrence (..))
+import Jazz.Compiler.Invariant (CompilerInvariantViolation)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (StandaloneSourceUnit), mkModulePath, moduleIdentity, standaloneModulePath, standaloneSourceFile)
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Interface
+  ( emptyCompileInputs,
+  )
+import Jazz.Compiler.Modules.Resolved.Internal (moduleFromScope)
+import Jazz.Compiler.Name
+  ( NameNamespace (ConstructorNamespace, TypeNamespace, ValueNamespace),
+    ResolvedName,
+    mkIdentifier,
+    resolvedAmbientName,
+    resolvedImportedName,
+    resolvedLocalName,
+  )
+import Jazz.Compiler.NominalFixtures (nominalFixtures)
+import Jazz.Compiler.SemanticDeclarations
+  ( ConstructorDefinition (..),
+    DeclarationEnvironment (..),
+    NominalType,
+    SchemeBinder (..),
+    SchemeBinderId,
+    SemanticBinding (..),
+    constructorDefinitionName,
+    monomorphicScheme,
+    nominalConstructors,
+    nominalName,
+  )
+import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.Compiler.TypeInference.Types
+  ( ExpressionType,
+  )
+import Jazz.Compiler.TypeRepresentation
+  ( Kind (..),
+    NumericType (..),
+    SemanticType (..),
+  )
+import Jazz.Compiler.Validation.PatternCoverage
+  ( ConstructorInventory,
+    CoverageArm (..),
+    CoverageConstructor (..),
+    CoveragePattern (..),
+    NominalConstructor (..),
+    PatternCoverageFailure (..),
+    constructorInventoryFromBindings,
+    coverageList,
+    coverageLiteral,
+    emptyConstructorInventory,
+    renderCoveragePattern,
+  )
+import qualified Jazz.Compiler.Validation.PatternCoverage as Coverage
+import Jazz.TestCore (fixtureNames, fixturePatternLiteral)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
+    noPreludeOptions,
     runTestSuite,
   )
 import System.Environment (getArgs)
@@ -88,7 +109,9 @@ main = do
 
 tests :: [NamedTest]
 tests =
-  [ ("empty Bool match reports the first missing constructor", testEmptyBoolMatch),
+  [ ("malformed checked coverage shapes fail as compiler invariants", testMalformedCoverage),
+    ("total patterns and witness arity leave child domains undemanded", testLazyChildDomains),
+    ("empty Bool match reports the first missing constructor", testEmptyBoolMatch),
     ("both Bool constructors are exhaustive", testCompleteBoolMatch),
     ("duplicate Bool arm is unreachable", testDuplicateBoolArm),
     ("open integer literals require a fallback", testOpenIntegerDomain),
@@ -97,6 +120,7 @@ tests =
     ("guarded arms do not shadow later arms", testGuardedArmDoesNotShadow),
     ("unit has one exhaustive tuple pattern", testUnitCoverage),
     ("tuple coverage decomposes element domains", testTupleCoverage),
+    ("redundant tuple rows retain a valid deterministic missing witness", testRedundantTupleWitness),
     ("nil and cons cover every list", testListCoverage),
     ("missing cons reports a list witness", testMissingListCons),
     ("visible ADT constructors form a closed domain", testAdtCoverage),
@@ -109,10 +133,11 @@ tests =
     ("partly useful or-pattern arm stays reachable", testPartlyUsefulOrPattern),
     ("wholly covered or-pattern arm is unreachable", testCoveredOrPattern),
     ("source pipeline accepts an exhaustive match", testCompleteSourceMatch),
+    ("higher-kinded constructor arguments preserve coverage", testHigherKindedConstructorArgumentCoverage),
     ("source pipeline rejects a non-exhaustive match", testIncompleteSourceMatch),
     ("source pipeline rejects an unreachable arm", testUnreachableSourceArm),
     ("nested source matches retain traversal order", testNestedSourceMatches),
-    ("existing type errors suppress coverage cascades", testCoverageSuppression),
+    ("rejected bodies stop module coverage", testCoverageSuppression),
     ("source pipeline closes locally declared ADTs", testLocalAdtCoverage),
     ("pattern lambdas share source coverage", testPatternLambdaCoverage),
     ("guarded source arms do not contribute coverage", testGuardedSourceCoverage),
@@ -121,7 +146,7 @@ tests =
     ("imported witnesses render source-accessible constructor names", testImportedWitnessRendering),
     ("source reachability covers every strict arm case", testStrictSourceReachability),
     ("repeated guarded arms remain reachable", testRepeatedGuardedSourceArms),
-    ("warning-only diagnostics do not suppress coverage", testWarningsDoNotSuppressCoverage),
+    ("coverage failure suppresses ordinary module warnings", testWarningsDoNotSuppressCoverage),
     ("hidden imported constructors stay out of witnesses", testHiddenImportedConstructorCoverage)
   ]
 
@@ -133,8 +158,51 @@ performanceTests =
     ("duplicate non-total alternatives stay symbolic", testDuplicateNonTotalAlternatives),
     ("repeated distinct non-total alternatives stay symbolic", testRepeatedDistinctNonTotalAlternatives),
     ("reordered non-total alternatives share canonical coverage", testReorderedNonTotalAlternatives),
-    ("constructor inventories materialize only reachable data types", testTypeScopedConstructorInventory)
+    ("constructor inventories materialize only reachable data types", testTypeScopedConstructorInventory),
+    ("constructor bucket sorting leaves unrelated names undemanded", testUnrelatedConstructorBuckets)
   ]
+
+testMalformedCoverage :: IO ()
+testMalformedCoverage =
+  mapM_
+    check
+    [ (emptyConstructorInventory, SemanticBool, [arm (orPattern [])]),
+      (maybeInventory, SemanticData (fixtureType "Maybe") [], []),
+      ( maybeInventory,
+        SemanticData (fixtureType "Maybe") [SemanticBool],
+        [arm (constructorPattern "Just" [])]
+      )
+    ]
+  where
+    check (inventory, target, arms) = do
+      result <-
+        try (evaluate (length (show (analyzePatternCoverage inventory target arms)))) ::
+          IO (Either CompilerInvariantViolation Int)
+      case result of
+        Left failure
+          | "internal pattern coverage invariant" `Text.isInfixOf` Text.pack (show failure) -> pure ()
+        _ -> fail "malformed coverage input did not report its internal invariant"
+
+testLazyChildDomains :: IO ()
+testLazyChildDomains = do
+  let target = SemanticTuple [error "wildcard field type was demanded", SemanticBool]
+  assertCoverage
+    "wildcard field beside inspected Bool"
+    target
+    [ arm
+        ( tuplePattern
+            [ wildcardPattern,
+              orPattern [literalPattern (LBool False), literalPattern (LBool True)]
+            ]
+        )
+    ]
+    []
+  assertCoverage "missing tuple only requires arity" target [] [missing "(_, _)"]
+  assertCoverage
+    "recursive list tail is inspected only on demand"
+    (SemanticList (error "wildcard list element type was demanded"))
+    [arm (orPattern [listPattern [], consListPattern wildcardPattern wildcardPattern])]
+    []
 
 testEmptyBoolMatch :: IO ()
 testEmptyBoolMatch =
@@ -164,7 +232,7 @@ testOpenIntegerDomain :: IO ()
 testOpenIntegerDomain =
   assertCoverage
     "open integer"
-    SemanticInt
+    (SemanticNumeric NumericInt64)
     [arm (literalPattern (LInt 0))]
     [missing "_"]
 
@@ -172,7 +240,7 @@ testLargeRepeatedIntegerArmOrder :: IO ()
 testLargeRepeatedIntegerArmOrder =
   assertCoverage
     "large repeated integer arms"
-    SemanticInt
+    (SemanticNumeric NumericInt64)
     (map (arm . literalPattern . LInt) ([0 .. 63] <> replicate 1024 0))
     (map unreachable [65 .. 1088] <> [missing "_"])
 
@@ -180,7 +248,7 @@ testWildcardShadowing :: IO ()
 testWildcardShadowing =
   assertCoverage
     "wildcard shadowing"
-    SemanticInt
+    (SemanticNumeric NumericInt64)
     [arm wildcardPattern, arm (literalPattern (LInt 1))]
     [unreachable 2]
 
@@ -223,12 +291,27 @@ testTupleCoverage =
     ]
     []
 
+testRedundantTupleWitness :: IO ()
+testRedundantTupleWitness = do
+  let target = SemanticTuple [SemanticBool, SemanticBool]
+      arms =
+        [ arm (tuplePattern [wildcardPattern, literalPattern (LBool False)]),
+          arm (tuplePattern [literalPattern (LBool False), literalPattern (LBool False)])
+        ]
+      result = analyzePatternCoverage emptyConstructorInventory target arms
+  case result of
+    [UnreachablePatternArm 2, NonExhaustivePattern witness] -> do
+      let rendered = renderCoveragePattern witness
+      assertEqual "witness is uncovered" True (rendered `elem` ["(False, True)", "(True, True)"])
+      assertEqual "witness remains deterministic" result (analyzePatternCoverage emptyConstructorInventory target arms)
+    _ -> fail ("unexpected redundant tuple coverage: " <> show result)
+
 testListCoverage :: IO ()
 testListCoverage =
   assertCoverageWith
     emptyConstructorInventory
     "list"
-    (SemanticList SemanticInt)
+    (SemanticList (SemanticNumeric NumericInt64))
     [arm (listPattern []), arm (consListPattern wildcardPattern wildcardPattern)]
     []
 
@@ -237,7 +320,7 @@ testMissingListCons =
   assertCoverageWith
     emptyConstructorInventory
     "missing list cons"
-    (SemanticList SemanticInt)
+    (SemanticList (SemanticNumeric NumericInt64))
     [arm (listPattern [])]
     [missing "[_ | _]"]
 
@@ -266,7 +349,7 @@ testNestedAdtCoverage =
   assertCoverageWith
     maybeInventory
     "nested ADT"
-    (SemanticData (resolvedTypeName "Maybe") [SemanticBool])
+    (SemanticData (fixtureType "Maybe") [SemanticBool])
     [ arm (constructorPattern "Nothing" []),
       arm (constructorPattern "Just" [literalPattern (LBool False)])
     ]
@@ -380,7 +463,7 @@ testRepeatedDistinctNonTotalAlternatives = do
         ( UnreachablePatternArm 2
             `elem` analyzePatternCoverage
               emptyConstructorInventory
-              (SemanticTuple (replicate fieldCount SemanticInt))
+              (SemanticTuple (replicate fieldCount (SemanticNumeric NumericInt64)))
               [arm repeatedPattern, arm repeatedPattern]
         )
   assertEqual "repeated distinct non-total alternatives" (Just True) completed
@@ -398,7 +481,7 @@ testReorderedNonTotalAlternatives = do
         ( UnreachablePatternArm 2
             `elem` analyzePatternCoverage
               emptyConstructorInventory
-              (SemanticTuple (replicate fieldCount SemanticInt))
+              (SemanticTuple (replicate fieldCount (SemanticNumeric NumericInt64)))
               [arm firstPattern, arm reorderedPattern]
         )
   assertEqual "reordered non-total alternatives" (Just True) completed
@@ -420,7 +503,7 @@ testTypeScopedConstructorInventory = do
         ( and
             [ null
                 ( analyzePatternCoverage
-                    (constructorInventoryFromBindings dataTypes (fixtureTypes (environment siteIndex)))
+                    (constructorInventoryFromBindings (fixtureTypes (environment siteIndex)))
                     targetType
                     [arm (constructorPattern "Only" [])]
                 )
@@ -434,21 +517,36 @@ testTypeScopedConstructorInventory = do
 
     dataTypeCount :: Int
     dataTypeCount = 100000
-    targetType = SemanticData (resolvedTypeName "Target") []
+    targetType = SemanticData (dataTypes Map.! sourceTypeName "Target") []
     dataTypes =
-      Map.insert
-        (resolvedTypeName "Target")
-        (DataTypeBinding [] [[]])
-        ( Map.fromList
-            [ (resolvedTypeName ("Unused" <> Text.pack (show dataTypeIndex)), DataTypeBinding [] [[]])
-            | dataTypeIndex <- [1 .. dataTypeCount]
-            ]
-        )
+      nominalFixtures
+        [ (sourceTypeName owner, [], [(resolvedLocalName ConstructorNamespace (mkIdentifier "Only"), [])])
+        | owner <- "Target" : ["Unused" <> Text.pack (show index) | index <- [1 .. dataTypeCount]]
+        ]
     environment siteIndex =
       Map.insert
         (resolvedLocalName ValueNamespace (mkIdentifier ("value" <> Text.pack (show siteIndex))))
-        (PlainTypeBinding SemanticInt)
-        (Map.singleton (resolvedLocalName ConstructorNamespace (mkIdentifier "Only")) (ConstructorTypeBinding (resolvedTypeName "Target") [] []))
+        (SchemeTypeBinding (monomorphicScheme (SemanticNumeric NumericInt64)))
+        (Map.singleton (resolvedLocalName ConstructorNamespace (mkIdentifier "Only")) (ConstructorTypeBinding (constructorIn (dataTypes Map.! sourceTypeName "Target") (resolvedLocalName ConstructorNamespace "Only"))))
+
+testUnrelatedConstructorBuckets :: IO ()
+testUnrelatedConstructorBuckets =
+  assertEqual
+    "only the selected nominal constructor payload is demanded"
+    []
+    (analyzePatternCoverage inventory (SemanticData target []) [arm (constructorPattern "Only" [])])
+  where
+    target = fixtureType "Target"
+    inventory = constructorInventoryFromBindings (Map.fromList (map entry definitions))
+    definitions = [fixtureConstructor "Target" "Only", fixtureConstructor "Unused" "First", fixtureConstructor "Unused" "Second"]
+    entry definition =
+      ( declarationReference (constructorDeclaration definition),
+        ConstructorTypeBinding
+          ( if constructorOwner definition == target
+              then definition
+              else definition {constructorDeclaration = (constructorDeclaration definition) {declarationName = error "unrelated constructor spelling was demanded"}}
+          )
+      )
 
 testPartlyUsefulOrPattern :: IO ()
 testPartlyUsefulOrPattern =
@@ -477,16 +575,33 @@ testCompleteSourceMatch :: IO ()
 testCompleteSourceMatch = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | False -> 0 | True -> 1 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | False -> 0. | True -> 1. }."
   assertEqual "complete source diagnostics" [] (compileErrors result)
+
+testHigherKindedConstructorArgumentCoverage :: IO ()
+testHigherKindedConstructorArgumentCoverage = do
+  result <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      ( Text.unlines
+          [ "data Maybe a = Nothing | Just a.",
+            "data Wrapped f a = Wrapped f(a).",
+            "x = Wrapped (Just 1).",
+            "case x of { | Wrapped y -> y. }."
+          ]
+      )
+  assertEqual "higher-kinded coverage compiles" [] (compileErrors result)
 
 testIncompleteSourceMatch :: IO ()
 testIncompleteSourceMatch = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | True -> 1 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | True -> 1. }."
   assertEqual
     "incomplete source diagnostics"
     [("E2018", "non-exhaustive pattern match; missing pattern: False")]
@@ -496,8 +611,9 @@ testUnreachableSourceArm :: IO ()
 testUnreachableSourceArm = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | False -> 0 | False -> 1 | True -> 2 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | False -> 0. | False -> 1. | True -> 2. }."
   assertEqual
     "unreachable source diagnostics"
     [("E2019", "pattern arm 2 is unreachable because earlier unguarded arms cover it")]
@@ -507,25 +623,32 @@ testNestedSourceMatches :: IO ()
 testNestedSourceMatches = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | True -> case False { | False -> 0 } }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | True -> case False of { | False -> 0. }. }."
   assertEqual
     "nested source diagnostics"
-    [ ("E2018", "non-exhaustive pattern match; missing pattern: False"),
-      ("E2018", "non-exhaustive pattern match; missing pattern: True")
-    ]
+    [("E2018", "non-exhaustive pattern match; missing pattern: False")]
     (diagnosticIdentities (compileErrors result))
 
 testCoverageSuppression :: IO ()
-testCoverageSuppression = do
-  result <-
-    compileSource
-      defaultWarningSettings
-      "x = case True { | 0 -> 1 }."
-  assertEqual
-    "coverage suppression diagnostics"
-    ["E2011"]
-    (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
+testCoverageSuppression =
+  mapM_
+    check
+    [ ("x = case True of { | 0 -> 1 True. }.", ["E2011"]),
+      ("x = case True of { | _ | 0 -> 1. }.", ["E2011"]),
+      ("x = case True of { | True if 1 -> 1. }.", ["E2001"]),
+      ("x = case (1 True) of { | True -> 1. }.", ["E2006"]),
+      ("x = case True of { | True -> 1 True. }.", ["E2006"]),
+      ("x = case True of { | 0 -> 1. }. y = case True of { | True -> 1. }.", ["E2011"])
+    ]
+  where
+    check (source, codes) = do
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+      assertEqual
+        "matching validity and independent coverage"
+        codes
+        (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
 
 diagnosticIdentities :: [Diagnostic] -> [(Text, Text)]
 diagnosticIdentities =
@@ -540,13 +663,15 @@ testLocalAdtCoverage :: IO ()
 testLocalAdtCoverage = do
   completeResult <-
     compileSource
-      defaultWarningSettings
-      "data Maybe a = Nothing | Just a. x = case Just True { | Nothing -> 0 | Just False -> 1 | Just True -> 2 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "data Maybe a = Nothing | Just a. x = case Just True of { | Nothing -> 0. | Just False -> 1. | Just True -> 2. }."
   assertEqual "complete local ADT diagnostics" [] (compileErrors completeResult)
   incompleteResult <-
     compileSource
-      defaultWarningSettings
-      "data Maybe a = Nothing | Just a. x = case Just True { | Just item -> 1 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "data Maybe a = Nothing | Just a. x = case Just True of { | Just item -> 1. }."
   assertEqual
     "incomplete local ADT diagnostics"
     [("E2018", "non-exhaustive pattern match; missing pattern: Nothing")]
@@ -556,7 +681,8 @@ testPatternLambdaCoverage :: IO ()
 testPatternLambdaCoverage = do
   result <-
     compileSource
-      defaultWarningSettings
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
       "choose = \\(True) -> 1. x = choose True."
   assertEqual
     "pattern lambda diagnostics"
@@ -567,8 +693,9 @@ testGuardedSourceCoverage :: IO ()
 testGuardedSourceCoverage = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | False if True -> 0 | True -> 1 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | False if True -> 0. | True -> 1. }."
   assertEqual
     "guarded source diagnostics"
     [("E2018", "non-exhaustive pattern match; missing pattern: False")]
@@ -578,8 +705,9 @@ testRecursiveMatchRecordedOnce :: IO ()
 testRecursiveMatchRecordedOnce = do
   result <-
     compileSource
-      defaultWarningSettings
-      "f = \\(item) -> case item { | True -> if item then 1 else f item }. x = f True."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "f = \\(item) -> case item of { | True -> if item then 1 else f item. }. x = f True."
   assertEqual
     "recursive source diagnostics"
     [("E2018", "non-exhaustive pattern match; missing pattern: False")]
@@ -606,19 +734,17 @@ testImportedWitnessRendering =
   assertEqual
     "imported witness"
     "Only"
-    (renderCoveragePattern (firstMissing importedWitnessInventory (SemanticData (resolvedTypeName "Choice") []) []))
+    (renderCoveragePattern (firstMissing importedWitnessInventory (SemanticData choiceType []) []))
   where
     importedName =
       resolvedImportedName
         (mkModulePath (mkIdentifier "Lib" :| [mkIdentifier "Choice"]))
         ConstructorNamespace
         (mkIdentifier "Only")
-    sourceWitness = sourceName (mkIdentifier "Only")
+    choiceType = nominalFixtures [(sourceTypeName "Choice", [], [(importedName, [])])] Map.! sourceTypeName "Choice"
     importedWitnessInventory =
-      constructorInventoryFromBindingsWithWitnessNames
-        (Map.singleton importedName sourceWitness)
-        (Map.singleton (resolvedTypeName "Choice") (DataTypeBinding [] [[]]))
-        (fixtureTypes (Map.singleton importedName (ConstructorTypeBinding (resolvedTypeName "Choice") [] [])))
+      constructorInventoryFromBindings
+        (fixtureTypes (Map.fromList [(importedName, ConstructorTypeBinding member) | member <- nominalConstructors choiceType]))
 
 testStrictSourceReachability :: IO ()
 testStrictSourceReachability =
@@ -626,21 +752,21 @@ testStrictSourceReachability =
     assertUnreachableArm
     [ ( "constructor arm",
         2,
-        "data Maybe a = Nothing | Just a. x = case Just 1 { | Just _ -> 0 | Just item -> 1 | Nothing -> 2 }."
+        "data Maybe a = Nothing | Just a. x = case Just 1 of { | Just _ -> 0. | Just item -> 1. | Nothing -> 2. }."
       ),
       ( "exact list arm",
         3,
-        "x = case [1] { | [] -> 0 | [_ | _] -> 1 | [item] -> 2 }."
+        "x = case [1] of { | [] -> 0. | [_ | _] -> 1. | [item] -> 2. }."
       ),
       ( "guarded arm",
         2,
-        "x = case True { | _ -> 0 | True if False -> 1 }."
+        "x = case True of { | _ -> 0. | True if False -> 1. }."
       )
     ]
   where
     assertUnreachableArm :: (Text, Int, Text) -> IO ()
     assertUnreachableArm (label, armIndex, source) = do
-      result <- compileSource defaultWarningSettings source
+      result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions source
       assertEqual
         (label <> " diagnostics")
         [("E2019", "pattern arm " <> Text.pack (show armIndex) <> " is unreachable because earlier unguarded arms cover it")]
@@ -650,21 +776,23 @@ testRepeatedGuardedSourceArms :: IO ()
 testRepeatedGuardedSourceArms = do
   result <-
     compileSource
-      defaultWarningSettings
-      "x = case True { | True if False -> 0 | True if True -> 1 | _ -> 2 }."
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "x = case True of { | True if False -> 0. | True if True -> 1. | _ -> 2. }."
   assertEqual "repeated guarded diagnostics" [] (compileErrors result)
 
 testWarningsDoNotSuppressCoverage :: IO ()
 testWarningsDoNotSuppressCoverage = do
   result <-
     compileSource
-      unusedWarningSettings
-      "unused = 1. case True { | True -> 1 }."
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerWarnings = unusedWarningSettings})
+      "unused = 1. case True of { | True -> 1. }."
   assertEqual
     "coverage alongside warnings"
     ["E2018"]
     (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
-  assertEqual "warning remains present" False (null (compileWarnings result))
+  assertEqual "failed modules suppress warnings" True (null (compileWarnings result))
 
 unusedWarningSettings :: WarningSettings
 unusedWarningSettings =
@@ -675,40 +803,62 @@ unusedWarningSettings =
 testHiddenImportedConstructorCoverage :: IO ()
 testHiddenImportedConstructorCoverage = do
   result <-
-    inferExpressionWithInputs
-      hiddenConstructorInputs
-      (resolvedPatternCase (constructorPattern "Nothing" []))
+    evaluate $
+      checkResolvedModule
+        (emptyCompileInputs defaultWarningSettings)
+        False
+        hiddenConstructorEnvironment
+        ( moduleFromScope
+            (moduleIdentity standaloneModulePath standaloneSourceFile)
+            (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty)
+            (NodeId 0)
+            ( ResolvedScope
+                []
+                []
+                (Just (resolvedPatternCase (constructorPattern "Nothing" [])))
+                Map.empty
+                mempty
+                []
+                mempty
+            )
+            []
+            mempty
+        )
   assertEqual
     "hidden constructor pipeline diagnostics"
     [("E2018", "non-exhaustive pattern match; missing pattern: _")]
-    (diagnosticIdentities (filter isErrorDiagnostic (inferredDiagnostics result)))
+    (diagnosticIdentities (filter isErrorDiagnostic (checkDiagnostics result)))
 
-hiddenConstructorInputs :: InferenceInputs
-hiddenConstructorInputs =
-  InferenceInputs
-    { inferencePublicExports = Nothing,
-      inferencePublicNames = Map.empty,
-      inferenceWarningSettings = defaultWarningSettings,
-      inferenceExternalUses = Set.empty,
-      inferenceImportedTypes =
-        fixtureTypes $
-          Map.fromList
-            [ (resolvedLocalName ValueNamespace (mkIdentifier "subject"), PlainTypeBinding (SemanticData (resolvedTypeName "Maybe") [SemanticInt])),
-              (resolvedLocalName ConstructorNamespace (mkIdentifier "Nothing"), ConstructorTypeBinding (resolvedTypeName "Maybe") [resolvedLocalName TypeNamespace (mkIdentifier "a")] [])
-            ],
-      inferenceImportedDataTypes =
-        Map.singleton
-          (resolvedTypeName "Maybe")
-          ( DataTypeBinding
-              [resolvedLocalName TypeNamespace (mkIdentifier "a")]
-              [ [],
-                [ConstructorArgumentType (SemanticVariable "a")]
-              ]
-          ),
-      inferenceImportedConstructorWitnessNames = Map.empty,
-      inferenceImportedCapabilities = emptyScopeCapabilityFacts,
-      inferenceImportedClassNames = Set.empty
+hiddenConstructorEnvironment :: DeclarationEnvironment Void
+hiddenConstructorEnvironment =
+  DeclarationEnvironment
+    { declarationValues =
+        Map.fromList
+          [ (hiddenSubjectReference, SchemeTypeBinding (monomorphicScheme (SemanticData hiddenMaybeType [SemanticNumeric NumericInt64]))),
+            (declarationReference (constructorDeclaration importedNothing), ConstructorTypeBinding importedNothing)
+          ],
+      declarationDataTypes = Map.singleton (nominalName hiddenMaybeType) hiddenMaybeType,
+      declarationCapabilities = mempty
     }
+  where
+    importedNothing = constructorIn hiddenMaybeType (resolvedAmbientName ConstructorNamespace "Nothing")
+
+hiddenSubjectReference :: ResolvedReference
+hiddenSubjectReference = LexicalReference (BinderId (StandaloneSourceUnit standaloneModulePath, NodeId 2000))
+
+hiddenMaybeType :: NominalType
+hiddenMaybeType =
+  nominalFixtures
+    [ ( name,
+        [SchemeBinder maybeTypeParameter TypeKind Nothing],
+        [ (resolvedAmbientName ConstructorNamespace "Nothing", []),
+          (resolvedAmbientName ConstructorNamespace "Just", [SemanticVariable maybeTypeParameter])
+        ]
+      )
+    ]
+    Map.! name
+  where
+    name = resolvedAmbientName TypeNamespace "Maybe"
 
 data ExpectedCoverageFailure
   = ExpectedMissing Text
@@ -727,127 +877,127 @@ coverageFailureView failure =
     NonExhaustivePattern patternValue -> ExpectedMissing (renderCoveragePattern patternValue)
     UnreachablePatternArm armIndex -> ExpectedUnreachable armIndex
 
-assertCoverage :: Text -> ExpressionType -> [CaseArm 'Resolved] -> [ExpectedCoverageFailure] -> IO ()
+assertCoverage :: Text -> ExpressionType -> [CoverageArm] -> [ExpectedCoverageFailure] -> IO ()
 assertCoverage label expressionType arms expected =
   assertCoverageWith emptyConstructorInventory label expressionType arms expected
 
-assertCoverageWith :: ConstructorInventory -> Text -> ExpressionType -> [CaseArm 'Resolved] -> [ExpectedCoverageFailure] -> IO ()
+assertCoverageWith :: ConstructorInventory -> Text -> ExpressionType -> [CoverageArm] -> [ExpectedCoverageFailure] -> IO ()
 assertCoverageWith inventory label expressionType arms expected =
   assertEqual label expected (map coverageFailureView (analyzePatternCoverage inventory expressionType arms))
 
-arm :: Pattern 'Lowered -> CaseArm 'Resolved
-arm patternValue = resolveCaseArm patternValue Nothing
+arm :: CoveragePattern -> CoverageArm
+arm patternValue = CoverageArm patternValue False (pointSpan 1 1)
 
-guardedArm :: Pattern 'Lowered -> CaseArm 'Resolved
-guardedArm patternValue =
-  resolveCaseArm patternValue (Just (ELit loweredExpressionNode (LBool True)))
+guardedArm :: CoveragePattern -> CoverageArm
+guardedArm patternValue = CoverageArm patternValue True (pointSpan 1 1)
 
-resolveCaseArm :: Pattern 'Lowered -> Maybe (Expr 'Lowered) -> CaseArm 'Resolved
-resolveCaseArm patternValue maybeGuard =
-  case resolveExpression loweredCaseExpression of
-    EPatternCase _ _ [resolvedArm] -> resolvedArm
-    _ -> error "expected one resolved case arm"
+-- This one inference-boundary case supplies a deliberately partial import view.
+resolvedPatternCase :: CoveragePattern -> Expr 'Resolved
+resolvedPatternCase _ = ECase node Set.empty subject (MatchRow node (patternValue :| []) Nothing (ELit node (LInt 0)) :| [])
   where
-    loweredCaseExpression =
-      EPatternCase
-        loweredExpressionNode
-        (ELit loweredExpressionNode (LBool True))
-        [CaseArm loweredExpressionNode patternValue maybeGuard (ELit loweredExpressionNode (LInt 0))]
+    node = pointSpan 1 1
+    subjectName = resolvedAmbientName ValueNamespace (mkIdentifier "subject")
+    subjectReference = hiddenSubjectReference
+    subject = EVar node (SelectedOccurrence (Declaration subjectReference subjectName) Nothing Nothing)
+    declaration = constructorDeclaration (constructorIn hiddenMaybeType (resolvedAmbientName ConstructorNamespace "Nothing"))
+    patternValue = PConstructor (pointSpan 1 1) declaration []
 
-resolvedPatternCase :: Pattern 'Lowered -> Expr 'Resolved
-resolvedPatternCase patternValue =
-  case resolveExpression loweredCaseExpression of
-    resolved@EPatternCase {} -> resolved
-    _ -> error "expected resolved pattern case"
-  where
-    loweredCaseExpression =
-      EPatternCase
-        loweredExpressionNode
-        (EVar loweredExpressionNode (sourceName (mkIdentifier "subject")))
-        [CaseArm loweredExpressionNode patternValue Nothing (ELit loweredExpressionNode (LInt 0))]
+wildcardPattern :: CoveragePattern
+wildcardPattern = CoverageWildcard
 
-resolveExpression :: Expr 'Lowered -> Expr 'Resolved
-resolveExpression = resolveStandaloneExprNames (exportInventory [])
+literalPattern :: Literal -> CoveragePattern
+literalPattern = coverageLiteral . fixturePatternLiteral
 
-wildcardPattern :: Pattern 'Lowered
-wildcardPattern = PWildcard loweredPatternNode
+constructorPattern :: Text -> [CoveragePattern] -> CoveragePattern
+constructorPattern name = CoverageConstructor (CoverageData (NominalConstructor (resolvedLocalName ConstructorNamespace (mkIdentifier name)) True))
 
-literalPattern :: Literal -> Pattern 'Lowered
-literalPattern = PLiteral loweredPatternNode
+listPattern :: [CoveragePattern] -> CoveragePattern
+listPattern = coverageList
 
-constructorPattern :: Text -> [Pattern 'Lowered] -> Pattern 'Lowered
-constructorPattern name = PConstructor loweredPatternNode (sourceName (mkIdentifier name))
+consListPattern :: CoveragePattern -> CoveragePattern -> CoveragePattern
+consListPattern first rest = CoverageConstructor CoverageListCons [first, rest]
 
-listPattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-listPattern = PList loweredPatternNode
+tuplePattern :: [CoveragePattern] -> CoveragePattern
+tuplePattern [] = CoverageConstructor CoverageUnit []
+tuplePattern fields = CoverageConstructor (CoverageTuple (length fields)) fields
 
-consListPattern :: Pattern 'Lowered -> Pattern 'Lowered -> Pattern 'Lowered
-consListPattern = PConsList loweredPatternNode
+asPattern :: Text -> CoveragePattern -> CoveragePattern
+asPattern _ = id
 
-tuplePattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-tuplePattern = PTuple loweredPatternNode
+orPattern :: [CoveragePattern] -> CoveragePattern
+orPattern = CoverageOr
 
-asPattern :: Text -> Pattern 'Lowered -> Pattern 'Lowered
-asPattern name = PAs loweredPatternNode (sourceName (mkIdentifier name))
-
-orPattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-orPattern = POr loweredPatternNode
-
-loweredPatternNode :: CoreNode 'Lowered 'PatternSort
-loweredPatternNode = CoreNode (CoreNodeId 0) (SourceSpan 1 1) ()
-
-loweredExpressionNode :: CoreNode 'Lowered 'ExpressionSort
-loweredExpressionNode = CoreNode (CoreNodeId 1) (SourceSpan 1 1) ()
-
-firstMissing :: ConstructorInventory -> ExpressionType -> [CaseArm 'Resolved] -> CoveragePattern
+firstMissing :: ConstructorInventory -> ExpressionType -> [CoverageArm] -> CoveragePattern
 firstMissing inventory expressionType arms =
   case analyzePatternCoverage inventory expressionType arms of
     NonExhaustivePattern patternValue : _ -> patternValue
     failures -> error ("expected missing pattern, got " <> show failures)
 
 maybeIntType :: ExpressionType
-maybeIntType = SemanticData (resolvedTypeName "Maybe") [SemanticInt]
+maybeIntType = SemanticData (fixtureType "Maybe") [(SemanticNumeric NumericInt64)]
 
 maybeInventory :: ConstructorInventory
 maybeInventory =
   constructorInventoryFromBindings
-    ( Map.singleton
-        (resolvedTypeName "Maybe")
-        ( DataTypeBinding
-            [maybeTypeParameter]
-            [ [],
-              [ConstructorArgumentType (SemanticVariable "a")]
-            ]
-        )
-    )
     ( fixtureTypes $
         Map.fromList
-          [ (resolvedLocalName ConstructorNamespace (mkIdentifier "Nothing"), ConstructorTypeBinding (resolvedTypeName "Maybe") [maybeTypeParameter] []),
-            (resolvedLocalName ConstructorNamespace (mkIdentifier "Just"), ConstructorTypeBinding (resolvedTypeName "Maybe") [maybeTypeParameter] [ConstructorArgumentType (SemanticVariable "a")])
+          [ (resolvedLocalName ConstructorNamespace (mkIdentifier "Nothing"), ConstructorTypeBinding nothingConstructor),
+            (resolvedLocalName ConstructorNamespace (mkIdentifier "Just"), ConstructorTypeBinding justConstructor)
           ]
     )
 
 hiddenMaybeInventory :: ConstructorInventory
 hiddenMaybeInventory =
   constructorInventoryFromBindings
-    ( Map.singleton
-        (resolvedTypeName "Maybe")
-        ( DataTypeBinding
-            [maybeTypeParameter]
-            [ [],
-              [ConstructorArgumentType (SemanticVariable "a")]
-            ]
-        )
-    )
-    (fixtureTypes $ Map.singleton (resolvedLocalName ConstructorNamespace (mkIdentifier "Nothing")) (ConstructorTypeBinding (resolvedTypeName "Maybe") [maybeTypeParameter] []))
+    (fixtureTypes $ Map.singleton (resolvedLocalName ConstructorNamespace (mkIdentifier "Nothing")) (ConstructorTypeBinding nothingConstructor))
 
-maybeTypeParameter :: ResolvedName
-maybeTypeParameter = resolvedLocalName TypeNamespace (mkIdentifier "a")
+fixtureConstructor :: Text -> Text -> ConstructorDefinition
+fixtureConstructor owner name = constructorIn (fixtureType owner) (resolvedLocalName ConstructorNamespace (mkIdentifier name))
 
-resolvedTypeName :: Text -> ResolvedName
-resolvedTypeName = resolvedLocalName TypeNamespace . mkIdentifier
+constructorIn :: NominalType -> ResolvedName -> ConstructorDefinition
+constructorIn nominal name = case [member | member <- nominalConstructors nominal, constructorDefinitionName member == name] of
+  [member] -> member
+  _ -> error "missing constructor fixture"
+
+nothingConstructor :: ConstructorDefinition
+nothingConstructor = fixtureConstructor "Maybe" "Nothing"
+
+justConstructor :: ConstructorDefinition
+justConstructor = fixtureConstructor "Maybe" "Just"
+
+maybeTypeParameter :: SchemeBinderId
+maybeTypeParameter = 0
+
+sourceTypeName :: Text -> ResolvedName
+sourceTypeName = resolvedLocalName TypeNamespace . mkIdentifier
+
+fixtureType :: Text -> NominalType
+fixtureType name = definitions Map.! sourceTypeName name
+  where
+    definitions =
+      nominalFixtures
+        [ ( sourceTypeName "Maybe",
+            [SchemeBinder maybeTypeParameter TypeKind Nothing],
+            [(member "Nothing", []), (member "Just", [SemanticVariable maybeTypeParameter])]
+          ),
+          (sourceTypeName "Target", [], [(member "Only", [])]),
+          (sourceTypeName "Unused", [], [(member "First", []), (member "Second", [])])
+        ]
+    member = resolvedLocalName ConstructorNamespace . mkIdentifier
 
 -- These partial inference inputs intentionally have no defining source unit;
 -- the expected results are diagnostics, never a successful analyzed tree.
-fixtureTypes :: Map.Map ResolvedName (SemanticBinding variable) -> Map.Map TypeEnvKey (SemanticBinding variable)
-fixtureTypes = Map.mapKeys (\name -> TypeEnvKey (UnresolvedReference name) name)
+fixtureTypes :: Map.Map ResolvedName (SemanticBinding variable) -> Map.Map ResolvedReference (SemanticBinding variable)
+fixtureTypes bindings =
+  Map.fromList
+    [ (reference index binding, binding)
+    | (index, binding) <- zip [2000 ..] (Map.elems bindings)
+    ]
+  where
+    reference _ (ConstructorTypeBinding definition) = declarationReference (constructorDeclaration definition)
+    reference index _ = LexicalReference (BinderId (StandaloneSourceUnit standaloneModulePath, NodeId index))
+
+-- Low-level matrix fixtures bypass inference deliberately; source cases exercise
+-- construction of checked matching inputs and rejection of invalid matches.
+analyzePatternCoverage :: ConstructorInventory -> ExpressionType -> [CoverageArm] -> [PatternCoverageFailure]
+analyzePatternCoverage inventory target = map snd . Coverage.analyzePatternCoverage inventory target (pointSpan 1 1)

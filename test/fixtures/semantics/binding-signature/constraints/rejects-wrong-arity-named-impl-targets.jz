@@ -1,0 +1,4 @@
+data Box a = Box a.
+class Equatable(a) { }.
+impl Equatable(Box(Int, Bool)) { }.
+x = 1.

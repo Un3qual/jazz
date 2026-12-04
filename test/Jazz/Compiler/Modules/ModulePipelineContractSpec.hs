@@ -1,329 +1,391 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
+{-# LANGUAGE TypeApplications #-}
 
 module Main (main) where
 
-import qualified Data.Foldable as Foldable
-import Data.Functor.Identity (runIdentity)
+import Control.DeepSeq (force)
+import Control.Exception (evaluate, try)
+import Control.Monad (forM_, void, (<=<))
+import Control.Monad.Trans.State.Strict (State, evalState, execState)
 import Data.IORef
   ( IORef,
     modifyIORef',
     newIORef,
     readIORef,
   )
+import qualified Data.IntMap.Strict as IntMap
 import Data.List.NonEmpty (NonEmpty (..))
-import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Void (Void)
 import Jazz.Compiler.AST
-  ( CaseArm (..),
-    ClassMethodSignature (..),
-    CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (Analyzed, Resolved),
-    CoreSort (ExpressionSort, PatternSort, StatementSort),
-    DataConstructor (..),
+  ( BindingGroup (..),
+    Block (..),
     Expr (..),
-    ImplMethod (..),
+    FrontendPhase (Resolved),
     Literal (..),
-    Pattern (..),
-    Statement (..),
+    MatchRow (..),
+    NodeId (..),
+    ResolvedBinding (..),
+    ResolvedScope (scopeGroups),
+    ScopeAction (..),
+    expressionNode,
   )
-import Jazz.Compiler.BuiltinCatalog
-  ( BuiltinSymbol (BuiltinToInt8),
+import Jazz.Compiler.CheckedSyntax
+import qualified Jazz.Compiler.Checking as Inference
+import Jazz.Compiler.Checking.Result (CheckResult (..), checkDiagnostics)
+import Jazz.Compiler.Diagnostics
+  ( Diagnostic,
+    SourceSpan (..),
+    diagnosticCode,
+    diagnosticPrimarySpan,
+    diagnosticSubject,
+    diagnosticSummary,
+    isErrorDiagnostic,
   )
-import Jazz.Compiler.CoreIdentity (CapabilityId (..), CoreBinderId (..), ImplId (..), MethodId (..), ResolvedNodeFacts (..), ResolvedReference (..), ResolvedScopeFacts (..), emptyResolvedNodeFacts, resolvedNodeImportTarget)
-import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan (..), isErrorDiagnostic)
+import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings, resolveWarningSettings)
 import Jazz.Compiler.Driver
   ( CompileResult,
-    ResolvedPrelude (..),
+    CompilerOptions (..),
+    PreludeSource (..),
     RunExecution (..),
     RunResult,
-    buildAnalyzedSourceProgram,
+    buildModuleProgram,
+    buildSourceProgram,
+    compileDiagnostics,
     compileErrors,
-    compileModuleGraphWithPrelude,
+    compileModuleGraph,
     compileWarnings,
+    defaultCompilerOptions,
     runCompileErrors,
     runExecution,
     runExitStatus,
-    runModuleGraphWithPrelude,
-    runModuleGraphWithPreludeAndHost,
+    runModuleGraph,
     runOutput,
     runRuntimeErrors,
     runRuntimeValue,
-    runSourceWithPrelude,
-    runSourceWithPreludeAndHost,
+    runSource,
   )
-import Jazz.Compiler.ModuleAnalysis
-  ( analyzeModule,
-    dependencyImportInterface,
+import Jazz.Compiler.Identity (BinderId (..), CapabilityId (..), Declaration (..), ResolvedBinder (..), ResolvedReference (..), binderIdentity, selectedReference)
+import Jazz.Compiler.Invariant (CompilerInvariantViolation, invariantFailure)
+import Jazz.Compiler.Lowering
+import Jazz.Compiler.Modules.Compiler
+  ( BuildResult (..),
+    CompiledModule (..),
+    CompiledProgram,
+    buildDiagnostics,
+    compileResolvedModule,
   )
-import Jazz.Compiler.ModuleCompiler
-  ( analyzeProgram,
-  )
-import Jazz.Compiler.ModuleExports
+import Jazz.Compiler.Modules.Exports
   ( ModuleExport (..),
-    ModuleExportInventory,
-    exportInventory,
     exportInventoryEntries,
+    exportTable,
+    exportTargets,
   )
-import Jazz.Compiler.ModuleGraph
-  ( AnalyzedModuleFacts (..),
-    CoreModule,
-    CoreProgram,
-    ModuleImport (..),
-    PreludeArtifact (..),
-    ResolvedModuleFacts (..),
-    analyzedModuleDiagnostics,
-    analyzedProgramErrors,
-    coreModuleBodyNode,
-    coreModuleExpr,
-    coreModuleFacts,
-    coreModuleImports,
-    coreModulePath,
-    coreModuleStatements,
-    coreProgramModules,
-    coreProgramPrelude,
-    lookupCoreModule,
-  )
-import Jazz.Compiler.ModuleIdentity
+import Jazz.Compiler.Modules.Identity
   ( ModulePath,
     SourceUnitOwner (..),
     mkModulePath,
     mkSourceFile,
     moduleIdentity,
-    modulePathTextSegments,
     preludeModulePath,
     standaloneModulePath,
   )
-import Jazz.Compiler.ModuleInterface
-  ( ModuleInterface (..),
-    ModuleValueBinding (..),
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.ImportScope (dependencyImportInterface)
+import Jazz.Compiler.Modules.Interface
+  ( ModuleEntry (..),
+    ModuleInterface,
     emptyCompileInputs,
+    interfaceEnvironment,
+    interfaceNames,
+    moduleEntryName,
   )
-import Jazz.Compiler.ModuleResolver (ModuleResolutionConfig (..), resolveProgramWithAmbientExports)
-import Jazz.Compiler.ModuleRuntime
-  ( RuntimeExport (..),
-    RuntimeModule (runtimeModuleExports, runtimeModulePath),
-    RuntimeProgram (runtimeProgramModules, runtimeProgramOutput),
-    evaluateAnalyzedProgram,
-    interpretAnalyzedProgram,
-    lookupRuntimeModule,
+import Jazz.Compiler.Modules.Resolved
+  ( ResolvedModule,
+    ResolvedPrelude (..),
+    preludeNames,
+    resolvedModuleImportScope,
+    resolvedModuleNames,
+    resolvedModuleOwner,
+    resolvedModulePath,
+    resolvedModuleScope,
+  )
+import Jazz.Compiler.Modules.Resolver (ModuleResolutionConfig (..), resolveModule, resolveStandaloneModule)
+import Jazz.Compiler.Modules.Runtime
+  ( compiledExecutable,
+    evaluateCompiledProgram,
   )
 import Jazz.Compiler.Name
-  ( Name (..),
-    NameNamespace (CapabilityNamespace, ConstructorNamespace, TypeNamespace, ValueNamespace),
-    ResolvedNameOrigin (..),
-    ResolvedUserName (..),
+  ( NameNamespace (CapabilityNamespace, ConstructorNamespace, TypeNamespace, ValueNamespace),
     identifierText,
     mkIdentifier,
-    operatorBindingName,
+    resolvedAmbientName,
     resolvedImportedName,
+    resolvedLocalName,
+    resolvedNameMemberText,
   )
+import Jazz.Compiler.NominalFixtures (nominalSnapshot)
+import Jazz.Compiler.Prelude (preparePrelude)
 import Jazz.Compiler.Runtime
-  ( RuntimeCell,
-    evaluateRuntimeExpr,
+  ( RuntimeValue,
     renderRuntimeValue,
-    runtimeExprRequiresHost,
   )
-import Jazz.Compiler.Runtime.Observation
-  ( RuntimeObservationRequest (RuntimeObservationDisabled),
-    RuntimeObservationResult (runtimeObservationOutcome),
-  )
-import Jazz.Compiler.Runtime.Outcome (runtimeOutcomeAsDiagnosticResult)
-import Jazz.Compiler.RuntimeHost
+import qualified Jazz.Compiler.Runtime.Executable as Code
+import Jazz.Compiler.Runtime.Host
   ( RuntimeHost (..),
-    RuntimeHostExit (..),
     disabledRuntimeHost,
     productionRuntimeHost,
   )
-import Jazz.Compiler.SemanticFacts
-  ( AnalyzedNumericConstraint (..),
-    AnalyzedPrimitiveConstraint (..),
-    AnalyzedScheme (..),
-    EvidenceReference (..),
-    ExpressionFacts (..),
-    InstantiationTarget (..),
-    PatternConstructorFact (..),
-    PatternFacts (..),
-    PatternRefutability (..),
-    SemanticFactInvariantFailure (..),
-    SemanticInstantiation (..),
-    StatementDeclarationFact (..),
-    StatementFacts (..),
-  )
-import Jazz.Compiler.SourceProgram (parseAndLowerStandaloneSource)
-import Jazz.Compiler.TypeInference (CheckedExpr (..), InferenceInputs (..), inferExpressionWork)
-import Jazz.Compiler.TypeInference.Analyzed (draftExpressionNode, draftStatementNode, finalizeCheckedExpression)
-import Jazz.Compiler.TypeInference.Result (inferredDiagnostics)
-import Jazz.Compiler.TypeInference.Solver (freshIntegerLiteralType)
-import Jazz.Compiler.TypeInference.State
-  ( InferState (..),
-    initialInferState,
-  )
-import Jazz.Compiler.TypeInference.Types
-  ( ClassMethodType (..),
-    ConstructorArgumentType (..),
-    DataTypeBinding (..),
-    InferenceVariable (..),
-    IntegerLiteralRange (..),
-    NumericConstraint (..),
-    SchemePrimitiveConstraint (..),
-    ScopeCapabilityFacts (scopeClassMethodSignatures),
+import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
+import Jazz.Compiler.SemanticDeclarations
+  ( ClassDefinition (classMethods),
+    ClassMethodType (..),
+    ConstructorDefinition (..),
+    DeclarationEnvironment (..),
+    NominalType,
+    SchemeBinder (..),
+    SchemeConstraint (..),
+    SchemeVariable (..),
+    ScopeCapabilityFacts (scopeClassFacts),
     SemanticBinding (..),
     SemanticScheme (..),
-    SemanticType (..),
-    emptyScopeCapabilityFacts,
-    quantifiedVariablesFromPreferred,
+    linkNominalGroup,
+    monomorphicScheme,
+    nominalBinders,
+    nominalConstructors,
+  )
+import Jazz.Compiler.SemanticFacts (SemanticFactInvariantFailure (..))
+import Jazz.Compiler.SourceRead (SourceRead (..))
+import Jazz.Compiler.SourceUnit (SourceInput (..), prepareSource)
+import Jazz.Compiler.TypeInference.ModuleBindings (closeModuleBinding)
+import Jazz.Compiler.TypeInference.State
+  ( SolverState (..),
+    initialSolverState,
   )
 import Jazz.Compiler.TypeRepresentation
-  ( NumericType (NumericInt8),
-    SignaturePayload (..),
-    SignatureType (..),
+  ( Kind (TypeKind),
+    NumericType (NumericInt64),
+    SemanticType (..),
   )
-import Jazz.Compiler.WarningConfig (defaultWarningSettings)
+import Jazz.TestCore (SourceEntry (..), moduleReferences, resolveModuleFixture, sourceEntries)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     assertSingleDiagnosticCode,
+    noPreludeOptions,
     runTestSuite,
+    testModulePath,
   )
+import System.Mem (performGC)
+import System.Mem.Weak (Weak, deRefWeak, mkWeakPtr)
 
 main :: IO ()
 main = runTestSuite "ModulePipelineContract" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("facades preserve binding and abstract nominal definitions", testFacadeIdentity),
-    ("standalone source and prelude keep separate graph identities", testStandaloneProgramOwnership),
-    ("standalone prelude expressions retain effects and terminal values", testStandalonePreludeExecution),
-    ("single-module analysis consumes complete imported interfaces", testSingleModuleAnalysis),
-    ("exported scheme parameters are independent of private solver allocation", testExportedSchemeParameterIdentity),
-    ("imported monomorphic aliases retain declaration sharing", testImportedMonomorphicAliasSharing),
-    ("nominal types retain identity across their module boundary", testNominalTypeIdentity),
-    ("runtime consumes analyzed declarations after source types are erased", testRuntimeUsesAnalyzedDeclarations),
-    ("analyzed operators use ordinary calls and checked types", testAnalyzedOperatorFunctions),
-    ("analyzed expressions preserve literal-range constraints for numeric specialization", testAnalyzedLiteralRangeFacts),
-    ("checked subtrees own their facts before finalization", testCheckedSubtreeOwnership),
-    ("successful inference attaches complete analyzed facts", testAnalyzedProgramFactsAreComplete),
-    ("checked method schemes identify used and unused class parameters", testCheckedMethodParameterIdentity),
-    ("checked-tree finalization rejects incomplete semantic nodes", testAnalyzedFactInvariantFailures),
-    ("dependency expressions are checked but not executed", testDependencyExpressionContract),
-    ("analyzed interfaces expose only declared exports", testAnalyzedInterfacesExposeOnlyDeclaredExports),
-    ("runtime modules publish only declared exports", testRuntimeModulePublishesDeclaredExports),
-    ("analyzed modules retain private interfaces with public inventories", testAnalyzedModulePublishesOnlyPublicDeclarations),
-    ("runtime modules publish explicit value exports only", testRuntimeModulePublishesExplicitExportsOnly),
-    ("runtime modules publish methods only for public classes", testRuntimeModulePublishesPublicClassMethodsOnly),
-    ("module export identities distinguish shadowed values and constructors", testModuleExportIdentityPreservesNamespaces),
-    ("namespace-aware runtime exports publish selected value only", testNamespaceAwareRuntimeExportPublishesValueOnly),
-    ("namespace-aware runtime exports publish selected constructor only", testNamespaceAwareRuntimeExportPublishesConstructorOnly),
-    ("grouped exports publish selected constructors through interface and runtime inventories", testGroupedExportsPublishSelectedConstructor),
-    ("analyzed generic constructor fields remain module-stable", testAnalyzedGenericConstructorFieldsRemainModuleStable),
-    ("analyzed dependency terminal expressions are skipped", testAnalyzedDependencyTerminalExpressionIsSkipped),
-    ("host-free and host-capable module paths preserve observable results", testModuleRuntimePathParity),
-    ("scope storage preserves interleaved recursive definition sites", testScopeStorageDefinitionSites),
-    ("deferred cells memoize within each closure invocation", testScopeStorageInvocationIdentity),
-    ("run result projections distinguish all execution states", testRunResultProjectionInvariants),
-    ("module graph execution carries one host through dependency exports", testModuleGraphInjectsRuntimeHost),
-    ("alias imports stay qualified", testAliasIsolationContract),
-    ("transitive imports do not leak", testTransitiveVisibilityContract),
-    ("module diagnostics retain source paths", testSourcePathContract),
-    ("lexical binders shadow imported and builtin names", testLexicalBindersShadowImportedAndBuiltinNames),
-    ("explicit instantiations retain lexical binder identities through shadowing", testExplicitInstantiationBinderShadowing),
-    ("explicit operator instantiations retain their binder identity", testExplicitOperatorInstantiationBinder),
-    ("statement schemes are captured at each definition site", testStatementSchemesAreDefinitionSiteFacts),
-    ("builtin aliases retain complete statement schemes", testBuiltinAliasStatementScheme),
-    ("signed builtin aliases retain their authored schemes", testSignedBuiltinAliasStatementScheme)
-  ]
+  ("imports become visible at their source position in every namespace", testImportSourceOrder)
+    : [ ("resolution rejects unknown terms and strict initialization cycles", testResolutionOwnsSourceErrors),
+        ("imported marked occurrences use their instantiated type", testImportedMarkedOccurrences),
+        ("public exports root their private dependencies for unused warnings", testExportWarningRoots),
+        ("rejected ambient Prelude prevents unnecessary source loading", testRejectedPreludeStopsLoading),
+        ("module diagnostics preserve independent failures and block dependent diagnostics", testModuleFailureDiagnostics),
+        ("forward initialization is cached without reordering explicit effects", testForwardInitializationEffects),
+        ("recursive binding members preserve interleaved source effects", testInterleavedRecursiveEffects),
+        ("initializer actions discard their resolved binding bodies", testInitializerSourceOwnership),
+        ("structural dependency order preserves demand and definition environments", testStructuralDependencyEffects),
+        ("facades preserve binding and abstract nominal definitions", testFacadeIdentity),
+        ("valid renames and import paths preserve evidence and nominal values", testIntegrationTransformations),
+        ("standalone source and prelude keep separate graph identities", testStandaloneProgramOwnership),
+        ("standalone prelude expressions retain effects without replacing the entry result", testStandalonePreludeExecution),
+        ("ordinary Prelude entries do not execute ambient expressions", testPreludeEntryExecution),
+        ("single-module analysis consumes complete imported interfaces", testSingleModuleAnalysis),
+        ("exported scheme parameters are independent of private solver allocation", testExportedSchemeParameterIdentity),
+        ("module publication rejects free inference variables", testUnclosedExportScheme),
+        ("raw header rejections release rendered nominal payloads", testHeaderRejectionOwnership),
+        ("imported constructor aliases remain polymorphic", testImportedPolymorphicAliases),
+        ("nominal types retain identity across their module boundary", testNominalTypeIdentity),
+        ("nominal mismatch diagnostics distinguish local and imported names", testNominalTypeDiagnosticNames),
+        ("runtime consumes analyzed declarations after source types are erased", testRuntimeUsesAnalyzedDeclarations),
+        ("analyzed operators use ordinary calls and checked types", testAnalyzedOperatorFunctions),
+        ("checked subtrees own their facts before finalization", testCheckedSubtreeOwnership),
+        ("successful inference attaches complete analyzed facts", testAnalyzedProgramFactsAreComplete),
+        ("checked method schemes identify used and unused class parameters", testCheckedMethodParameterIdentity),
+        ("dependency expressions are checked but not executed", testDependencyExpressionContract),
+        ("analyzed interfaces expose only declared exports", testAnalyzedInterfacesExposeOnlyDeclaredExports),
+        ("declared module exports execute", testDeclaredExportsExecute),
+        ("analyzed modules retain private interfaces with public inventories", testAnalyzedModulePublishesOnlyPublicDeclarations),
+        ("explicit value exports keep private captures", testExplicitExportsKeepPrivateCaptures),
+        ("public class methods execute with private support", testPublicClassMethodsExecute),
+        ("module export identities distinguish shadowed values and constructors", testModuleExportIdentityPreservesNamespaces),
+        ("namespace-selected exported value executes", testNamespaceSelectedValueExecutes),
+        ("namespace-selected exported constructor executes", testNamespaceSelectedConstructorExecutes),
+        ("grouped exports select callable constructors", testGroupedConstructorSelectionExecutes),
+        ("analyzed generic constructor fields remain module-stable", testAnalyzedGenericConstructorFieldsRemainModuleStable),
+        ("analyzed dependency terminal expressions are skipped", testAnalyzedDependencyTerminalExpressionIsSkipped),
+        ("host-free and host-capable module paths preserve observable results", testModuleRuntimePathParity),
+        ("scope storage preserves the recursive group definition site", testScopeStorageDefinitionSites),
+        ("deferred cells memoize within each closure invocation", testScopeStorageInvocationIdentity),
+        ("run result projections distinguish all execution states", testRunResultProjectionInvariants),
+        ("module graph execution carries one host through dependency exports", testModuleGraphInjectsRuntimeHost),
+        ("alias imports stay qualified", testAliasIsolationContract),
+        ("transitive imports do not leak", testTransitiveVisibilityContract),
+        ("module diagnostics retain source paths", testSourcePathContract),
+        ("lexical binders shadow imported and builtin names", testLexicalBindersShadowImportedAndBuiltinNames),
+        ("explicit instantiations retain lexical binder identities through shadowing", testExplicitInstantiationBinderShadowing),
+        ("explicit operator instantiations retain their binder identity", testExplicitOperatorInstantiationBinder),
+        ("builtin aliases retain compact execution facts", testBuiltinAliasStatementScheme),
+        ("signed builtin aliases retain their authored schemes", testSignedBuiltinAliasStatementScheme)
+      ]
+
+testRejectedPreludeStopsLoading :: IO ()
+testRejectedPreludeStopsLoading = do
+  loaded <- newIORef []
+  result <-
+    compileModuleGraph
+      ( noPreludeOptions
+          { compilerPrelude =
+              PreludeExplicit
+                (mkSourceFile "invalid-prelude.jz")
+                "answer : Bool. answer = 1."
+          }
+      )
+      resolverConfig
+      (testModulePath "App::Main")
+      (\path -> modifyIORef' loaded (<> [path]) >> pure (SourceLoaded "module App::Main { 42. }"))
+  assertEqual "Prelude rejection" 1 (length (compileErrors result))
+  assertEqual "consumer sources are not loaded" [] =<< readIORef loaded
 
 -- Resolve real modules once, then check the entry from the public dependency
 -- interface alone. This covers nominal data, explicit binder instantiation and
 -- selected implementation evidence without giving the operation a program graph.
 testStandaloneProgramOwnership :: IO ()
 testStandaloneProgramOwnership = do
-  source <- either (fail . show) pure (parseAndLowerStandaloneSource "saved = make. saved.")
-  result <- buildAnalyzedSourceProgram defaultWarningSettings (PreludeExplicit "data Token = Token. make = Token.") source
+  let source = "saved = make. saved."
+      selectedPrelude = PreludeExplicit (mkSourceFile "<explicit-prelude>") "data Token = Token. make = Token."
+  prepared <- either (fail . show) pure (preparePrelude selectedPrelude)
+  unit <- either (fail . show) pure (prepareSource (StandaloneInput SourceIdentity.standaloneSourceFile) source)
+  entry <- either (fail . show) pure (resolveStandaloneModule (preludeNames prepared) unit)
+  assertEqual "standalone root owner" (StandaloneSourceUnit standaloneModulePath) (resolvedModuleOwner entry)
+  case prepared of
+    ResolvedPrelude False prelude -> do
+      assertEqual "prelude root owner" (PreludeSourceUnit preludeModulePath) (resolvedModuleOwner prelude)
+      let definitions =
+            [binder | SourceBinding (ResolvedBinding _ binder _ _) <- sourceEntries (resolvedModuleScope prelude)]
+      case (definitions, sourceEntries (resolvedModuleScope entry)) of
+        ([definition], SourceBinding (ResolvedBinding _ _ _ (EVar _ use)) : _) ->
+          assertEqual "source selects the prelude declaration" (Just (declarationReference (binderDeclaration definition))) (Just (selectedReference use))
+        _ -> fail "unexpected standalone identity fixture shape"
+    _ -> fail "expected an explicit prelude artifact"
+  result <- buildSourceProgram SourceIdentity.standaloneSourceFile defaultWarningSettings selectedPrelude source
   case result of
-    Right (resolved, [], Just analyzed) -> do
-      let entry = NonEmpty.last (coreProgramModules resolved)
-      assertEqual "standalone root owner" (StandaloneSourceUnit standaloneModulePath) (resolvedNodeOwner (coreNodeFacts (coreModuleBodyNode entry)))
-      case preludeModule (coreProgramPrelude resolved) of
-        Just prelude -> do
-          assertEqual "prelude root owner" (PreludeSourceUnit preludeModulePath) (resolvedNodeOwner (coreNodeFacts (coreModuleBodyNode prelude)))
-          assertEqual "independent root node spaces" (coreNodeId (coreModuleBodyNode prelude)) (coreNodeId (coreModuleBodyNode entry))
-          case ([node | SLet node _ _ <- coreModuleStatements prelude], coreModuleStatements entry) of
-            ([definition], SLet _ _ (EVar use _) : _) ->
-              assertEqual "source selects the prelude declaration" (LexicalReference <$> resolvedNodeBinder (coreNodeFacts definition)) (resolvedNodeReference (coreNodeFacts use))
-            _ -> fail "unexpected standalone identity fixture shape"
-        Nothing -> fail "missing independent prelude artifact"
-      runtime <- either (fail . show) pure (evaluateAnalyzedProgram analyzed)
-      assertEqual "standalone program result" (Just "Token") (renderRuntimeValue <$> runtimeProgramOutput runtime)
-    other -> fail ("standalone graph analysis failed: " <> show other)
+    BuildRejected diagnostics -> fail (show diagnostics)
+    BuildSucceeded checked -> do
+      assertEqual "standalone diagnostics" [] (buildDiagnostics result)
+      runtime <- executeFixtureProgram checked
+      assertEqual "standalone program result" (Just "Token") (renderRuntimeValue <$> runtime)
 
 testStandalonePreludeExecution :: IO ()
 testStandalonePreludeExecution = do
   calls <- newIORef []
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "__kernel_writeStdoutRaw! \"prelude\"."})
       (recordingHost calls)
-      defaultWarningSettings
-      (Just "__kernel_writeStdoutRaw! \"prelude\".")
       "__kernel_writeStdoutRaw! \"source\". 7."
   assertEqual "prelude/source compilation" [] (runCompileErrors result)
   assertEqual "prelude/source execution" [] (runRuntimeErrors result)
   assertEqual "prelude then source effects" ["prelude", "source"] =<< readIORef calls
   assertEqual "source terminal value" (Just "7") (runOutput result)
-  emptyResult <- runSourceWithPrelude defaultWarningSettings (Just "42.") ""
-  assertEqual "empty source retains prelude terminal value" (Just "42") (runOutput emptyResult)
-  bindingResult <- runSourceWithPrelude defaultWarningSettings (Just "42.") "value = 1."
-  assertEqual "source declaration clears prelude terminal value" Nothing (runOutput bindingResult)
+  emptyResult <- runSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "42."}) disabledRuntimeHost ""
+  assertEqual "empty source has no terminal value" Nothing (runOutput emptyResult)
+  mapM_
+    ( \source -> do
+        declarationResult <- runSource SourceIdentity.standaloneSourceFile (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "42."}) disabledRuntimeHost source
+        assertEqual "declaration compilation" [] (runCompileErrors declarationResult)
+        assertEqual "declaration execution" [] (runRuntimeErrors declarationResult)
+        assertEqual "source declaration clears prelude terminal value" Nothing (runOutput declarationResult)
+    )
+    ["item = 1.", "data Marker = Marker."]
+
+testPreludeEntryExecution :: IO ()
+testPreludeEntryExecution = do
+  calls <- newIORef []
+  let sources =
+        Map.singleton
+          "src/Prelude.jz"
+          "module Prelude { __kernel_writeStdoutRaw! \"entry\". 7. }"
+  result <-
+    runModuleGraph
+      (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") "__kernel_writeStdoutRaw! \"ambient\"."})
+      (recordingHost calls)
+      (ModuleResolutionConfig ["src"] ".jz")
+      preludeModulePath
+      (pure . maybe SourceMissing SourceLoaded . (`Map.lookup` sources))
+  assertEqual "Prelude entry compilation" [] (runCompileErrors result)
+  assertEqual "Prelude entry execution" [] (runRuntimeErrors result)
+  assertEqual "only the actual entry executes" ["entry"] =<< readIORef calls
+  assertEqual "entry terminal value" (Just "7") (runOutput result)
 
 testSingleModuleAnalysis :: IO ()
 testSingleModuleAnalysis = do
-  (resolved, analyzed) <- analyzeFixtureProgram sources
+  checkedArtifact <- buildFixtureProgram sources
   let inputs = emptyCompileInputs defaultWarningSettings
-      entryPath = nominalModulePath ("App" :| ["Main"])
-      interfaces = Map.fromList [(coreModulePath checked, analyzedModuleInterface facts) | checked <- NonEmpty.toList (coreProgramModules analyzed), let facts = coreModuleFacts checked]
-  entry <- maybe (fail "missing resolved entry") pure (lookupCoreModule entryPath resolved)
-  expected <- maybe (fail "missing analyzed entry") pure (lookupCoreModule entryPath analyzed)
-  let factsInterface = interfaces Map.! nominalModulePath ("Lib" :| ["Facts"])
+      (factsUnit, entryUnit) =
+        evalState
+          ( do
+              hidden <- inspectModule sources [] "Lib::Hidden"
+              facts <- inspectModule sources [hidden] "Lib::Facts"
+              entry <- inspectModule sources [facts] "App::Main"
+              pure (facts, entry)
+          )
+          initialLoweringState
+      factsInterface = compiledModuleInterface (snd factsUnit)
   assertEqual
     "dependency interface excludes private and transitive values"
     (Set.fromList [ModuleExport ValueNamespace "equals", ModuleExport ValueNamespace "identity", ModuleExport ConstructorNamespace "Box"])
-    (Map.keysSet (interfaceValueBindings factsInterface))
+    (Map.keysSet (publicBindings factsInterface))
   assertEqual
     "unreachable private type metadata remains module-owned"
     (Set.singleton (resolvedImportedName (nominalModulePath ("Lib" :| ["Facts"])) TypeNamespace (mkIdentifier "Box")))
-    (Map.keysSet (interfaceDataTypes factsInterface))
-  imports <- traverse (dependencyInterface (resolvedModuleImportScope (coreModuleFacts entry)) interfaces) (coreModuleImports entry)
-  (inference, actual) <- analyzeModule inputs False (mconcat imports) entry
-  assertEqual "single-module diagnostics" [] (inferredDiagnostics inference)
-  assertEqual "single-module facts, binders and evidence match program analysis" (Just expected) actual
-  runtime <- either (fail . show) pure (evaluateAnalyzedProgram analyzed)
-  assertEqual "aliased and selective imports retain every view" (Just "1") (renderRuntimeValue <$> runtimeProgramOutput runtime)
-  failing <- resolveFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { 1 True. }")
-  let failingEntry = NonEmpty.head (coreProgramModules failing)
-  (programDiagnostics, _) <- analyzeProgram inputs failing
-  (failedInference, failedModule) <- analyzeModule inputs False mempty failingEntry
-  assertEqual "failed module has no analyzed artifact" Nothing failedModule
-  assertEqual "single-module diagnostic order matches program analysis" programDiagnostics (inferredDiagnostics failedInference)
+    (Map.keysSet (nominalSnapshot [constructorOwner definition | (_, ConstructorTypeBinding definition) <- Map.elems (publicBindings factsInterface)]))
+  assertEqual
+    "single-module interface publishes the declared result"
+    (Set.singleton (ModuleExport ValueNamespace "result"))
+    (Map.keysSet (publicBindings (compiledModuleInterface (snd entryUnit))))
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual "aliased and selective imports retain every view" (Just "1") (renderRuntimeValue <$> runtime)
+  let failingSource = "module App::Main { 1 True. }"
+  failingEntry <-
+    either (fail . show) pure $
+      resolveModuleFixture (moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")) [] failingSource
+  programDiagnostics <- compileErrors <$> compileGraph (Map.singleton "src/App/Main.jz" failingSource)
+  failedInference <- evaluate $ evalState (compileResolvedModule inputs False mempty failingEntry) initialLoweringState
+  case failedInference of
+    CheckRejected _ -> pure ()
+    CheckComplete {} -> fail "rejected module published an artifact"
+  assertEqual "single-module diagnostics match real compilation" programDiagnostics (checkDiagnostics failedInference)
   where
     sources =
       Map.fromList
-        [ ("src/App/Main.jz", "module App::Main (result) { import Lib::Facts as Facts. import Lib::Facts (Box). result = Facts::identity @Int (case Facts::Box 1 { | Box item -> if Facts::Equatable::equals item 1 then item else 0 }). result. }"),
-          ("src/Lib/Facts.jz", "module Lib::Facts (identity, type Box(Box), Equatable) { import Lib::Hidden. privateHelper = \\(item) -> item. identity :: a -> a. identity = \\(item) -> privateHelper item. data Box a = Box a. data Unused = Unused. class Equatable(a) { equals :: a -> a -> Bool. }. impl Equatable(Int) { equals = \\(left, right) -> __kernel_equals left (__kernel_add right hiddenZero). }. }"),
+        [ ("src/App/Main.jz", "module App::Main (result) { import Lib::Facts as Facts. import Lib::Facts (Box). result = Facts::identity @(Int) (case Facts::Box 1 of { | Box item -> if Facts::Equatable::equals item 1 then item else 0. }). result. }"),
+          ("src/Lib/Facts.jz", "module Lib::Facts (identity, type Box(Box), Equatable) { import Lib::Hidden. privateHelper = \\(item) -> item. identity : a -> a. identity = \\(item) -> privateHelper item. data Box a = Box a. data Unused = Unused. class Equatable(a) { equals : a -> a -> Bool. }. impl Equatable(Int) { equals = \\(left, right) -> __kernel_equalsInt64 left (__kernel_addInt64 right hiddenZero). }. }"),
           ("src/Lib/Hidden.jz", "module Lib::Hidden { hiddenZero = 0. }")
         ]
-    dependencyInterface scope interfaces importDecl =
-      case Map.lookup (importedModule importDecl) interfaces of
-        Nothing -> fail "missing dependency interface"
-        Just interface -> pure (dependencyImportInterface scope (importedModule importDecl) interface)
 
 testExportedSchemeParameterIdentity :: IO ()
 testExportedSchemeParameterIdentity = do
@@ -332,604 +394,250 @@ testExportedSchemeParameterIdentity = do
   assertEqual "closed exported scheme is stable across private allocations" direct shifted
   where
     exportedPick prefix = do
-      (_, analyzed) <- analyzeFixtureProgram (Map.singleton "src/App/Main.jz" ("module App::Main { " <> prefix <> "pick :: a -> b -> a. pick = \\(left, right) -> left. }"))
-      let interface = analyzedInterface (NonEmpty.last (coreProgramModules analyzed))
-      case Map.lookup (ModuleExport ValueNamespace "pick") (interfaceValueBindings interface) of
-        Just binding -> pure (interfaceBindingType binding)
-        Nothing -> fail "missing exported pick scheme"
+      let sources = (Map.singleton "src/App/Main.jz" ("module App::Main { " <> prefix <> "pick : a -> b -> a. pick = \\(left, right) -> left. }"))
+          interface = inspectInterface sources "App::Main"
+      case Map.lookup (ModuleExport ValueNamespace "pick") (publicBindings interface) of
+        Just (_, SchemeTypeBinding scheme) ->
+          pure scheme {schemeBinders = [binder {schemeBinderSpan = Nothing} | binder <- schemeBinders scheme]}
+        _ -> fail "missing exported pick scheme"
 
-testImportedMonomorphicAliasSharing :: IO ()
-testImportedMonomorphicAliasSharing = do
-  resolved <- resolveFixtureProgram (sources "True")
-  (diagnostics, analyzed) <- analyzeProgram (emptyCompileInputs defaultWarningSettings) resolved
-  assertSingleDiagnosticCode "monomorphic aliases reject inconsistent uses" "E2006" (filter isErrorDiagnostic diagnostics)
-  assertEqual "inconsistent aliases have no analyzed program" Nothing analyzed
-  _ <- analyzeFixtureProgram (sources "2")
-  pure ()
+testHeaderRejectionOwnership :: IO ()
+testHeaderRejectionOwnership = forM_ [False, True] $ \keep -> do
+  (reports, retained, weak) <- makeRejectionRoot keep 512
+  performGC
+  performGC
+  collected <- isNothing <$> deRefWeak weak
+  assertEqual "only the explicit retention control keeps the nominal" (not keep) collected
+  void (evaluate (force reports))
+  assertEqual "the retained diagnostic is still usable" 1 (length reports)
+  case retained of
+    Nothing -> pure ()
+    Just nominal -> void (evaluate (length (nominalConstructors nominal)))
+
+makeRejectionRoot :: Bool -> Int -> IO ([Diagnostic], Maybe NominalType, Weak NominalType)
+makeRejectionRoot keep width = do
+  let name = resolvedAmbientName TypeNamespace "Discarded"
+      constructor = resolvedAmbientName ConstructorNamespace "Discarded"
+  discarded <- case linkNominalGroup Map.empty [(name, [], [(Declaration (LexicalReference (BinderId (PreludeSourceUnit preludeModulePath, NodeId 1))) constructor, replicate width SemanticBool)])] of
+    [nominal] -> evaluate nominal
+    _ -> fail "expected one nominal fixture"
+  weak <- mkWeakPtr discarded Nothing
+  let imported = mempty {declarationDataTypes = Map.singleton name discarded}
+      ambient = (exportTable (Map.singleton (ModuleExport TypeNamespace "Discarded") (ModuleNominal name)))
+      source =
+        "class Root(a) { root : a -> a. }. "
+          <> "class @{Root(a)}: Child(a) { child : a -> a. }. "
+          <> "impl Child(Discarded) { child = \\(item) -> item. }. 1."
+  unit <- either (fail . show) pure (prepareSource (StandaloneInput SourceIdentity.standaloneSourceFile) source)
+  resolved <- either (fail . show) pure (resolveStandaloneModule ambient unit)
+  reports <- case Inference.checkResolvedModule (emptyCompileInputs defaultWarningSettings) False imported resolved of
+    CheckRejected diagnostics -> evaluate diagnostics
+    CheckComplete {} -> fail "accepted a missing superclass implementation"
+  retained <- evaluate (if keep then Just discarded else Nothing)
+  pure (reports, retained, weak)
+{-# NOINLINE makeRejectionRoot #-}
+
+testUnclosedExportScheme :: IO ()
+testUnclosedExportScheme = do
+  mapM_
+    ( \scheme ->
+        assertEqual
+          "an unresolved variable cannot cross a module boundary"
+          (Left (UnclosedExportScheme reference))
+          (closeModuleBinding initialSolverState reference (SchemeTypeBinding scheme))
+    )
+    [ monomorphicScheme (SemanticVariable 0),
+      monomorphicScheme (SemanticTuple [SemanticBool, SemanticVariable 0]),
+      SemanticScheme [] [TypeSchemeConstraint capability (SemanticList (SemanticVariable (FreeVariable 0)))] SemanticBool
+    ]
+  let binders = [SchemeBinder 0 TypeKind Nothing]
+      scheme =
+        SemanticScheme
+          binders
+          []
+          (SemanticFunction (SemanticVariable (BoundVariable 0)) (SemanticVariable (FreeVariable 0)))
+      closed =
+        SemanticScheme
+          binders
+          []
+          (SemanticFunction (SemanticVariable (BoundVariable 0)) (SemanticTuple [SemanticBool, SemanticText]))
+      solved =
+        initialSolverState
+          { solverSubstitution = IntMap.fromList [(0, SemanticVariable 1), (1, SemanticTuple [SemanticBool, SemanticText])]
+          }
+  assertEqual
+    "closing linked compound captures preserves an overlapping bound identity"
+    (Right (SchemeTypeBinding closed))
+    (closeModuleBinding solved reference (SchemeTypeBinding scheme))
   where
-    sources second =
+    reference = LexicalReference (BinderId (StandaloneSourceUnit standaloneModulePath, NodeId 0))
+    capability = CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Promise"))
+
+testImportedPolymorphicAliases :: IO ()
+testImportedPolymorphicAliases = do
+  checkedArtifact <- buildFixtureProgram sources
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual
+    "independent imported alias instantiations"
+    (Just "(Box(1), Box(True), Box(2), Wrapped([False]))")
+    (renderRuntimeValue <$> runtime)
+  where
+    sources =
       Map.fromList
-        [ ("src/Lib/Box.jz", "module Lib::Box { data Box a = Box a. make = Box. other = make. }"),
+        [ ("src/Lib/Box.jz", "module Lib::Box { data Box a = Box a. data Wrapped f a = Wrapped f(a). make = Box. other = make. }"),
           ("src/Lib/Alias.jz", "module Lib::Alias { import Lib::Box. another = other. }"),
-          ("src/App/Main.jz", "module App::Main { import Lib::Box. import Lib::Alias. first = make 1. another " <> second <> ". }")
+          ("src/App/Main.jz", "module App::Main { import Lib::Box. import Lib::Alias. import Lib::Box as B. (make @Int 1, another @Bool True, (Box) @Int 2, B::Wrapped @List [False]). }")
         ]
 
 testNominalTypeIdentity :: IO ()
 testNominalTypeIdentity = do
-  (_, program) <-
-    analyzeFixtureProgram
-      ( Map.fromList
+  let sources =
+        Map.fromList
           [ ("src/Lib/Box.jz", "module Lib::Box { data Box = Box. boxed = Box. }"),
             ("src/App/Main.jz", "module App::Main { import Lib::Box. copy = boxed. }")
           ]
-      )
-  defining <- exportedType program (nominalModulePath ("Lib" :| ["Box"])) "boxed"
-  imported <- exportedType program (nominalModulePath ("App" :| ["Main"])) "copy"
-  assertEqual "the defining and importing views name the same type" defining imported
+      (defining, importing) =
+        evalState
+          ( do
+              box <- inspectModule sources [] "Lib::Box"
+              entry <- inspectModule sources [box] "App::Main"
+              pure (compiledModuleInterface (snd box), compiledModuleInterface (snd entry))
+          )
+          initialLoweringState
+      exportedType interface name = snd <$> Map.lookup (ModuleExport ValueNamespace name) (publicBindings interface)
+  assertEqual "defining export is present" True $
+    Map.member (ModuleExport ValueNamespace "boxed") (publicBindings defining)
+  assertEqual "the defining and importing views name the same type" (exportedType defining "boxed") (exportedType importing "copy")
+
+testNominalTypeDiagnosticNames :: IO ()
+testNominalTypeDiagnosticNames = do
+  result <- compileGraph sources
+  assertSingleDiagnosticCode "distinct owners reject the application" "E2006" (compileErrors result)
+  assertEqual
+    "local and imported types keep their contextual spelling in one diagnostic"
+    ["cannot apply function of type Lib::Base::T -> Int64 to argument of type T"]
+    (map diagnosticSummary (compileErrors result))
   where
-    exportedType program path name = do
-      checked <- maybe (fail "missing checked module") pure (lookupCoreModule path program)
-      binding <- maybe (fail "missing exported value") pure (Map.lookup (ModuleExport ValueNamespace name) (interfaceValueBindings (analyzedInterface checked)))
-      pure (interfaceBindingType binding)
+    sources =
+      Map.fromList
+        [ ( "src/Lib/Base.jz",
+            "module Lib::Base { data T = C. take : T -> Int. take = \\(x) -> 3. }"
+          ),
+          ( "src/App/Main.jz",
+            "module App::Main { import Lib::Base as B. data T = C. B::take C. }"
+          )
+        ]
 
 testAnalyzedOperatorFunctions :: IO ()
 testAnalyzedOperatorFunctions = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      (Map.singleton "src/App/Main.jz" "module App::Main { add = __kernel_add. equals = __kernel_equals. x :: Int8. x = 1. x == 2. x + 3. }")
-  coreModule <-
-    maybe
-      (fail "missing analyzed module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
-  case coreModuleExpr coreModule of
-    EBlock _ statements -> case [body | SExpr _ body <- statements] of
-      [EApply comparison (EApply _ (EVar _ equalityName) _) _, EApply addition (EApply _ (EVar _ additionName) _) _] -> do
-        assertEqual "comparison function" "equals" (identifierText equalityName)
-        assertEqual "arithmetic function" "add" (identifierText additionName)
-        assertEqual "comparison call result" SemanticBool (expressionSemanticType (coreNodeFacts comparison))
-        assertEqual "arithmetic call preserves numeric width" (SemanticNumeric NumericInt8) (expressionSemanticType (coreNodeFacts addition))
-      other -> fail ("expected ordinary calls: " <> show other)
-    other -> fail ("expected checked block: " <> show other)
-
-testAnalyzedLiteralRangeFacts :: IO ()
-testAnalyzedLiteralRangeFacts = do
-  let nodeId = CoreNodeId 17
-      expression = ELit (CoreNode nodeId (SourceSpan 1 1) (emptyResolvedNodeFacts (NamedSourceUnit (nominalModulePath ("App" :| ["Main"]))))) (LInt 255)
-      (literalType, literalState) = freshIntegerLiteralType (IntegerLiteralRange 0 255) initialInferState
-      checked = CheckedExpr (Just literalType) (ELit <$> draftExpressionNode (Just literalType) expression <*> pure (LInt 255))
-  case finalizeCheckedExpression literalState checked of
-    Right (ELit (CoreNode _ _ facts) _) -> do
-      assertEqual "uncommitted numeric representation" literalType (expressionSemanticType facts)
-      assertEqual
-        "analyzed facts retain the solver's complete literal range"
-        [AnalyzedIntegralLiteralNumericConstraint 0 255]
-        (Map.elems (expressionNumericConstraints facts))
-    result -> fail ("literal fact attachment failed: " <> show result)
+  checked <-
+    buildFixtureProgram
+      (Map.singleton "src/App/Main.jz" "module App::Main { add = __kernel_addInt8. equals = __kernel_equalsInt8. x : Int8. x = 1. x == 2. x + 3. }")
+  runtime <- executeFixtureProgram checked
+  assertEqual "ordinary checked operator calls" (Just "4") (renderRuntimeValue <$> runtime)
 
 testAnalyzedProgramFactsAreComplete :: IO ()
 testAnalyzedProgramFactsAreComplete = do
-  resolved <- resolveFixtureProgram factCompletenessSources
-  (diagnostics, maybeAnalyzed) <-
-    analyzeProgram
-      (emptyCompileInputs defaultWarningSettings)
-      resolved
-  assertEqual "analyzed diagnostics" [] diagnostics
-  case maybeAnalyzed of
-    Nothing -> fail "successful inference did not produce analyzed core"
-    Just analyzed -> assertAnalyzedProgramFacts resolved analyzed
-
-  failingResolved <- resolveFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { 1 True. }")
-  (failingDiagnostics, failingAnalyzed) <-
-    analyzeProgram (emptyCompileInputs defaultWarningSettings) failingResolved
-  assertEqual "failed inference produces no analyzed core" Nothing failingAnalyzed
-  assertEqual "failed inference emits one or more diagnostics" False (null failingDiagnostics)
-
-assertAnalyzedProgramFacts :: CoreProgram 'Resolved -> CoreProgram 'Analyzed -> IO ()
-assertAnalyzedProgramFacts resolvedProgram analyzedProgram = do
-  mapM_ assertModule (NonEmpty.toList (coreProgramModules resolvedProgram))
-  case foldMap (expressionEvidenceInventory . coreModuleExpr) (coreProgramModules analyzedProgram) of
-    [evidence@EvidenceReference {evidenceMethod = Just selectedMethod}] -> do
-      assertEqual "capability evidence target" SemanticInt (evidenceType evidence)
-      assertEqual
-        "capability evidence preserves the selected canonical identities"
-        (expectedEvidenceIdentities resolvedProgram)
-        [(evidenceCapability evidence, evidenceImplementation evidence, selectedMethod)]
-    evidence -> fail ("expected exactly one selected capability evidence fact, got " <> show evidence)
-  let analyzedBinders = foldMap moduleBinderIds (coreProgramModules analyzedProgram)
-      instantiations = foldMap (expressionInstantiationInventory . coreModuleExpr) (coreProgramModules analyzedProgram)
-      analyzedSchemes = foldMap moduleSchemes (coreProgramModules analyzedProgram)
-  case instantiations of
-    [SemanticInstantiation (LexicalInstantiation binder) (SemanticInt :| [])] ->
-      assertEqual "explicit instantiation references an analyzed declaration binder" True (binder `elem` analyzedBinders)
-    values -> fail ("expected one exact Int instantiation, got " <> show values)
-  assertEqual
-    "generalized schemes preserve quantified variables"
-    True
-    (any (not . null . analyzedSchemeVariables) analyzedSchemes)
-  where
-    assertModule resolvedModule =
-      case lookupCoreModule (coreModulePath resolvedModule) analyzedProgram of
-        Nothing -> fail "analyzed program lost a resolved module"
-        Just analyzedModule -> do
-          assertEqual
-            "node ids and source spans"
-            (moduleNodeIdentities resolvedModule)
-            (moduleNodeIdentities analyzedModule)
-          assertEqual
-            "authored export selector ordering"
-            (resolvedModuleExportSelectors (coreModuleFacts resolvedModule))
-            (analyzedModuleExportSelectors (coreModuleFacts analyzedModule))
-          assertEqual
-            "analyzed export inventory"
-            (resolvedModuleExports (coreModuleFacts resolvedModule))
-            (analyzedModuleExports (coreModuleFacts analyzedModule))
-          assertEqual
-            "analyzed module diagnostics"
-            []
-            (analyzedModuleDiagnostics (coreModuleFacts analyzedModule))
-          assertExprFacts (coreModuleExpr analyzedModule)
-          mapM_ assertImportFacts (coreModuleImports analyzedModule)
-
-    assertImportFacts importDecl =
-      case moduleImportNode importDecl of
-        CoreNode _ _ facts ->
-          case statementDeclarationFact facts of
-            ImportDeclaration target -> do
-              assertEqual "import target identity" (importedModule importDecl) target
-              assertEqual "import target survives checking" (Just target) (resolvedNodeImportTarget (statementResolution facts))
-            declarationFact -> fail ("unexpected analyzed import declaration fact: " <> show declarationFact)
+  let inspected =
+        evalState
+          ( do
+              facts <- inspectModule factCompletenessSources [] "Lib::Facts"
+              entry <- inspectModule factCompletenessSources [facts] "App::Main"
+              pure [facts, entry]
+          )
+          initialLoweringState
+  forM_ inspected $ \(source, artifact) ->
+    assertEqual
+      "public nominal/value identities survive emission"
+      (fmap moduleEntryName ((resolvedModuleNames source)))
+      (fmap moduleEntryName ((interfaceNames (compiledModuleInterface artifact))))
+  checked <- buildFixtureProgram factCompletenessSources
+  _ <- evaluate (force (compiledExecutable checked))
+  runtime <- executeFixtureProgram checked
+  assertEqual "complete emitted evidence and links execute" (Just "1") (renderRuntimeValue <$> runtime)
+  failing <- compileGraph (Map.singleton "src/App/Main.jz" "module App::Main { 1 True. }")
+  assertEqual "rejected compilation has diagnostics" False (null (compileErrors failing))
 
 testCheckedMethodParameterIdentity :: IO ()
 testCheckedMethodParameterIdentity = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      ( Map.singleton
-          "src/App/Main.jz"
-          "module App::Main { class Probe(a) { nested :: [a] -> [a]. constant :: Int -> Bool. }. 0. }"
-      )
-  let methods =
+  let sources =
+        ( Map.singleton
+            "src/App/Main.jz"
+            "module App::Main { class Probe(a) { nested : [a] -> [a]. constant : Int -> Bool. }. nestedAlias = Probe::nested. 0. }"
+        )
+      interface = inspectInterface sources "App::Main"
+      methods =
         Map.fromList
-          [ (identifierText name, signature)
-          | ((_, name), signature) <- Map.toList (scopeClassMethodSignatures (interfaceCapabilities (analyzedInterface (NonEmpty.head (coreProgramModules analyzed)))))
+          [ (identifierText name, (capability, signature))
+          | (capability, definition) <- Map.toList (scopeClassFacts ((declarationCapabilities . interfaceEnvironment) interface)),
+            (name, signature) <- Map.toList (classMethods definition)
           ]
   case (Map.lookup "nested" methods, Map.lookup "constant" methods) of
-    (Just nested, Just constant) -> do
-      let parameter = SemanticVariable (classMethodParameter nested)
+    (Just (capability, nested), Just (_, constant)) -> do
+      let parameter = SemanticVariable (BoundVariable (classMethodParameter nested))
+      assertEqual
+        "the published invocation scheme starts with its receiver"
+        [TypeSchemeConstraint capability parameter]
+        (schemeClassConstraints (classMethodScheme nested))
       assertEqual
         "nested occurrences refer to the explicit class parameter"
         (SemanticFunction (SemanticList parameter) (SemanticList parameter))
         (schemeResultType (classMethodScheme nested))
       assertEqual
         "a method can leave its class parameter unused"
-        (SemanticFunction SemanticInt SemanticBool)
+        (SemanticFunction (SemanticNumeric NumericInt64) SemanticBool)
         (schemeResultType (classMethodScheme constant))
     _ -> fail "missing analyzed Probe methods"
+  mapM_ (assertMethodBinding interface) ["nested", "constant"]
+  case Map.lookup (ModuleExport ValueNamespace "nestedAlias") (publicBindings interface) of
+    Just (LexicalReference {}, SchemeTypeBinding scheme) -> do
+      assertEqual
+        "ordinary method aliases retain independently quantified schemes"
+        True
+        (not (null (schemeBinders scheme)))
+      assertEqual
+        "ordinary method aliases retain evidence constraints"
+        True
+        (not (null (schemeClassConstraints scheme)))
+    _ -> fail "missing independently generalized method alias"
+  where
+    assertMethodBinding interface name =
+      case Map.lookup (ModuleExport ValueNamespace name) (publicBindings interface) of
+        Just (CapabilityMethodReference capability member, MethodTypeBinding key) ->
+          assertEqual "method exports retain their checked declaration identity" (capability, member) key
+        _ -> fail "method export copied or lost its checked declaration"
 
--- Finalization may read the solver, but the checker must already own the tree
--- and its decisions. Erasing all output facts must leave that tree intact.
+-- Checked syntax releases resolved source; emission also closes span contents.
+-- The emission control failed before code was forced outside the lazy State result.
 testCheckedSubtreeOwnership :: IO ()
 testCheckedSubtreeOwnership = do
-  let node number = CoreNode (CoreNodeId number) (SourceSpan 1 1) (emptyResolvedNodeFacts (NamedSourceUnit (nominalModulePath ("Draft" :| []))))
-      expression =
-        EIf
-          (node 1)
-          (ELit (node 2) (LBool True))
-          (ETuple (node 3) [EList (node 4) [ELit (node 5) (LInt 1)], EIf (node 11) (ELit (node 12) (LBool True)) (ELit (node 6) (LBool True)) (ELit (node 13) (LBool False))])
-          (ETuple (node 7) [EList (node 8) [ELit (node 9) (LInt 2)], ELit (node 10) (LBool False)])
-      inputs = InferenceInputs Nothing Map.empty defaultWarningSettings Set.empty Map.empty Map.empty Map.empty emptyScopeCapabilityFacts Set.empty
-      (checked, state, _) = inferExpressionWork inputs expression
-      erased = state {inferOutput = inferOutput initialInferState}
-  expected <- either (fail . show) pure (finalizeCheckedExpression state checked)
-  actual <- either (fail . show) pure (finalizeCheckedExpression erased checked)
-  assertEqual "owned checked subtree survives output erasure" expected actual
-  mapM_
-    (assertOwned inputs)
-    [ "(\\(x) -> x) (__kernel_add 1 2)",
-      "case (1, [2]) { | (item, [other]) | (other, [item]) if __kernel_greaterThan item 0 -> __kernel_add item other | _ -> 0 }"
+  let location = SourceSpan (invariantFailure "unforced source location") 1 Nothing Nothing
+      source = CheckedExpr location (CheckedLiteral (LInt 1))
+      emit = lowerScope IntMap.empty [] (CheckedScope [] [] (Just source))
+  result <- try @CompilerInvariantViolation (evaluate (execState emit initialLoweringState))
+  case result of
+    Left _ -> pure ()
+    Right _ -> fail "module emission advanced with a deferred source location"
+  forM_ [True, False] $ \keep -> do
+    (tree, retained, weak) <- makeCheckedExpressionRoot keep 512
+    performGC
+    performGC
+    collected <- isNothing <$> deRefWeak weak
+    assertEqual "only the explicit control keeps the checked expression's source" (not keep) collected
+    assertEqual "checked source location remains usable" 1 (spanLine (checkedLocation tree))
+    forM_ retained (evaluate . expressionNode)
+  forM_
+    [ "(\\(x) -> x) (__kernel_addInt64 1 2).",
+      "case (1, [2]) of { | (item, [other]) | (other, [item]) if __kernel_greaterThanInt64 item 0 -> __kernel_addInt64 item other. | _ -> 0. }.",
+      "identity : a -> a. identity = \\(item) -> item. first = identity @Int 1. nested = { identity = True. identity. }. (first, nested).",
+      "data Box a = Box a. class Equatable(a) { equals : a -> a -> Bool. }. impl Equatable(Int) { equals = __kernel_equalsInt64. }. result = case Box 1 of { | Box item -> Equatable::equals @Int item 1. }. result.",
+      "left = \\(item) -> if True then item else right item. right = \\(item) -> left item. after = left 1. (after, right True)."
     ]
-  mapM_
-    (assertOwnedBlock inputs)
-    [ "identity :: a -> a. identity = \\(item) -> item. first = identity @Int 1. identity = True. (first, identity).",
-      "data Box a = Box a. class Equatable(a) { equals :: a -> a -> Bool. }. impl Equatable(Int) { equals = __kernel_equals. }. result = case Box 1 { | Box item -> Equatable::equals @Int item 1 }. result.",
-      "left = \\(item) -> if True then item else right item. between = left 1. right = \\(item) -> left item. (between, right True)."
-    ]
-  where
-    assertOwned inputs source = do
-      resolved <- resolveFixtureProgram (Map.singleton "src/App/Main.jz" ("module App::Main { " <> source <> ". }"))
-      let entry = NonEmpty.last (coreProgramModules resolved)
-      case coreModuleStatements entry of
-        [SExpr _ expression] -> assertDraft inputs expression
-        statements -> fail ("unexpected ownership fixture: " <> show statements)
-    assertOwnedBlock inputs source = do
-      resolved <- resolveFixtureProgram (Map.singleton "src/App/Main.jz" ("module App::Main { " <> source <> " }"))
-      assertDraft inputs (coreModuleExpr (NonEmpty.last (coreProgramModules resolved)))
-    assertDraft inputs expression = do
-      let (checked, state, _) = inferExpressionWork inputs expression
-      owned <- either (fail . show) pure (finalizeCheckedExpression state checked)
-      independent <- either (fail . show) pure (finalizeCheckedExpression (state {inferOutput = inferOutput initialInferState}) checked)
-      assertEqual "checker retains each child and its decisions" owned independent
-      assertExprFacts owned
-
-testAnalyzedFactInvariantFailures :: IO ()
-testAnalyzedFactInvariantFailures = do
-  let modulePath = nominalModulePath ("Fact" :| [])
-      owner = NamedSourceUnit modulePath
-      node :: Int -> CoreNode 'Resolved 'ExpressionSort
-      node number = CoreNode (CoreNodeId number) (SourceSpan 1 1) (emptyResolvedNodeFacts owner)
-      expression = ELit (node 41) (LInt 1)
-      unchecked = CheckedExpr Nothing (ELit <$> draftExpressionNode Nothing expression <*> pure (LInt 1))
-  assertEqual "an incomplete checked node fails finalization" (Left (MissingExpressionFacts (CoreNodeId 41) :| [])) (finalizeCheckedExpression initialInferState unchecked)
-  let unknown = BuiltinName (mkIdentifier "unknown")
-      unresolvedNode = (node 42) {coreNodeFacts = (emptyResolvedNodeFacts owner) {resolvedNodeReference = Just (UnresolvedReference unknown)}}
-      unresolved = EVar unresolvedNode unknown
-      checkedUnresolved = CheckedExpr (Just SemanticInt) (EVar <$> draftExpressionNode (Just SemanticInt) unresolved <*> pure unknown)
-  assertEqual "an unresolved reference cannot become analyzed" (Left (UnresolvedExpressionReference (CoreNodeId 42) unknown :| [])) (finalizeCheckedExpression initialInferState checkedUnresolved)
-  let missingReference = EVar (node 43) unknown
-      missingBinder = ELambda (node 44) unknown expression
-      missingScope = EBlock (node 45) []
-      finalizeNode value = finalizeCheckedExpression initialInferState (CheckedExpr (Just SemanticInt) (ELit <$> draftExpressionNode (Just SemanticInt) value <*> pure (LInt 1)))
-  assertEqual "a missing reference cannot become analyzed" (Left (MissingExpressionFacts (CoreNodeId 43) :| [])) (finalizeNode missingReference)
-  assertEqual "a missing lambda binder cannot become analyzed" (Left (MissingExpressionFacts (CoreNodeId 44) :| [])) (finalizeNode missingBinder)
-  assertEqual "a missing lexical scope cannot become analyzed" (Left (MissingScopeFacts (CoreNodeId 45) :| [])) (finalizeNode missingScope)
-
-  let statementId = CoreNodeId 51
-      binder = CoreBinderId (owner, statementId)
-      name = BuiltinName (mkIdentifier "value")
-      statementNode = CoreNode statementId (SourceSpan 1 1) ((emptyResolvedNodeFacts owner) {resolvedNodeBinder = Just binder})
-      statement = SLet statementNode name expression
-      blockNode = (node 50) {coreNodeFacts = (emptyResolvedNodeFacts owner) {resolvedNodeScope = Just (ResolvedScopeFacts (Map.singleton 0 name) (Map.singleton 0 binder) Map.empty Map.empty Set.empty Set.empty)}}
-      block = EBlock blockNode [statement]
-      checkedValue = CheckedExpr (Just SemanticInt) (ELit <$> draftExpressionNode (Just SemanticInt) expression <*> pure (LInt 1))
-      finalizeBinding binding = finalizeCheckedExpression initialInferState (CheckedExpr (Just SemanticInt) (EBlock <$> draftExpressionNode (Just SemanticInt) block <*> sequenceA [SLet <$> draftStatementNode statementNode (Just binding) (ValueDeclaration name) <*> pure name <*> checkedExprTree checkedValue]))
-      aliasBinding = BuiltinAliasTypeBinding BuiltinToInt8
-  assertEqual "an unprojected binding cannot silently lose its scheme" (Left (MissingStatementScheme statementId binder :| [])) (finalizeBinding aliasBinding)
-
-  let variable = InferenceVariable 0
-      scheme =
-        SemanticScheme
-          { schemeQuantifiedVariables = quantifiedVariablesFromPreferred [variable] (Set.singleton variable),
-            schemeClassConstraints = [],
-            schemePrimitiveConstraints = [TypeSchemeNumericConstraint (IntegralLiteralNumericConstraint (IntegerLiteralRange 1 1)) (SemanticVariable variable)],
-            schemeResultType = SemanticVariable variable
-          }
-  case finalizeBinding (SchemeTypeBinding scheme) of
-    Right (EBlock _ [SLet (CoreNode _ _ facts) _ _]) ->
-      assertEqual "generalized schemes preserve integral literal ranges" True (any (schemeHasLiteralRange . snd) (statementBinding facts))
-    result -> fail ("failed to finalize literal-range scheme: " <> show result)
-
-type NodeIdentity = (CoreNodeId, SourceSpan)
-
-moduleNodeIdentities :: CoreModule phase -> [NodeIdentity]
-moduleNodeIdentities coreModule =
-  exprNodeIdentities (coreModuleExpr coreModule)
-    <> [nodeIdentity node | importDecl <- coreModuleImports coreModule, let node = moduleImportNode importDecl]
-
-nodeIdentity :: CoreNode phase sort -> NodeIdentity
-nodeIdentity node = (coreNodeId node, coreNodeSpan node)
-
-exprNodeIdentities :: Expr phase -> [NodeIdentity]
-exprNodeIdentities expression =
-  nodeIdentity (exprNode expression)
-    : case expression of
-      ELambda _ _ body -> exprNodeIdentities body
-      EList _ values -> foldMap exprNodeIdentities values
-      ETuple _ values -> foldMap exprNodeIdentities values
-      EApply _ function argument -> exprNodeIdentities function <> exprNodeIdentities argument
-      ETypeApplication _ function _ _ -> exprNodeIdentities function
-      EIf _ condition whenTrue whenFalse -> foldMap exprNodeIdentities [condition, whenTrue, whenFalse]
-      EPatternCase _ scrutinee arms -> exprNodeIdentities scrutinee <> foldMap caseArmNodeIdentities arms
-      EBinary _ _ left right -> exprNodeIdentities left <> exprNodeIdentities right
-      ESectionLeft _ left _ -> exprNodeIdentities left
-      ESectionRight _ _ right -> exprNodeIdentities right
-      EBlock _ statements -> foldMap statementNodeIdentities statements
-      _ -> []
-
-caseArmNodeIdentities :: CaseArm phase -> [NodeIdentity]
-caseArmNodeIdentities (CaseArm node patternValue guard body) =
-  nodeIdentity node
-    : patternNodeIdentities patternValue
-      <> foldMap exprNodeIdentities guard
-      <> exprNodeIdentities body
-
-patternNodeIdentities :: Pattern phase -> [NodeIdentity]
-patternNodeIdentities patternValue =
-  nodeIdentity (patternNode patternValue)
-    : case patternValue of
-      PConstructor _ _ patterns -> foldMap patternNodeIdentities patterns
-      PList _ patterns -> foldMap patternNodeIdentities patterns
-      PConsList _ headPattern tailPattern -> patternNodeIdentities headPattern <> patternNodeIdentities tailPattern
-      PTuple _ patterns -> foldMap patternNodeIdentities patterns
-      PAs _ _ nested -> patternNodeIdentities nested
-      POr _ alternatives -> foldMap patternNodeIdentities alternatives
-      _ -> []
-
-statementNodeIdentities :: Statement phase -> [NodeIdentity]
-statementNodeIdentities statement =
-  nodeIdentity (statementCoreNode statement)
-    : case statement of
-      SLet _ _ value -> exprNodeIdentities value
-      SData _ _ _ constructors ->
-        [nodeIdentity node | DataConstructor node _ _ <- constructors]
-      SClass _ _ _ methods _ _ ->
-        [nodeIdentity node | ClassMethodSignature node _ _ <- methods]
-      SImpl _ _ _ methods _ ->
-        foldMap (\(ImplMethod node _ body) -> nodeIdentity node : exprNodeIdentities body) methods
-      SExpr _ value -> exprNodeIdentities value
-      _ -> []
-
-assertExprFacts :: Expr 'Analyzed -> IO ()
-assertExprFacts expression = do
-  assertExpressionNodeFacts (exprNode expression)
-  case expression of
-    ELambda _ _ body -> assertExprFacts body
-    EList _ values -> mapM_ assertExprFacts values
-    ETuple _ values -> mapM_ assertExprFacts values
-    EApply _ function argument -> mapM_ assertExprFacts [function, argument]
-    ETypeApplication node function _ _ -> do
-      case node of
-        CoreNode _ _ facts -> assertEqual "explicit type application has one instantiation" 1 (length (expressionInstantiations facts))
-      assertExprFacts function
-    EIf _ condition whenTrue whenFalse -> mapM_ assertExprFacts [condition, whenTrue, whenFalse]
-    EPatternCase _ scrutinee arms -> assertExprFacts scrutinee >> mapM_ assertCaseArmFacts arms
-    EBinary _ _ left right -> mapM_ assertExprFacts [left, right]
-    ESectionLeft _ left _ -> assertExprFacts left
-    ESectionRight _ _ right -> assertExprFacts right
-    EBlock _ statements -> mapM_ assertStatementFacts statements
-    _ -> pure ()
-
-assertExpressionNodeFacts :: CoreNode 'Analyzed 'ExpressionSort -> IO ()
-assertExpressionNodeFacts (CoreNode _ _ facts) =
-  mapM_ (assertEqual "result representation is concrete" True . Foldable.null) (expressionResultRepresentation facts)
-
-expressionEvidenceInventory :: Expr 'Analyzed -> [EvidenceReference]
-expressionEvidenceInventory expression =
-  expressionNodeEvidence expression
-    <> case expression of
-      ELambda _ _ body -> expressionEvidenceInventory body
-      EList _ values -> foldMap expressionEvidenceInventory values
-      ETuple _ values -> foldMap expressionEvidenceInventory values
-      EApply _ function argument -> expressionEvidenceInventory function <> expressionEvidenceInventory argument
-      ETypeApplication _ function _ _ -> expressionEvidenceInventory function
-      EIf _ condition whenTrue whenFalse -> foldMap expressionEvidenceInventory [condition, whenTrue, whenFalse]
-      EPatternCase _ scrutinee arms -> expressionEvidenceInventory scrutinee <> foldMap armEvidence arms
-      EBinary _ _ left right -> expressionEvidenceInventory left <> expressionEvidenceInventory right
-      ESectionLeft _ left _ -> expressionEvidenceInventory left
-      ESectionRight _ _ right -> expressionEvidenceInventory right
-      EBlock _ statements -> foldMap statementEvidence statements
-      _ -> []
-  where
-    expressionNodeEvidence value =
-      case exprNode value of
-        CoreNode _ _ facts -> expressionEvidence facts
-    armEvidence (CaseArm (CoreNode _ _ facts) _ guard body) =
-      expressionEvidence facts <> foldMap expressionEvidenceInventory guard <> expressionEvidenceInventory body
-    statementEvidence statement =
-      case statement of
-        SLet _ _ value -> expressionEvidenceInventory value
-        SImpl _ _ _ methods _ -> foldMap (\(ImplMethod _ _ body) -> expressionEvidenceInventory body) methods
-        SExpr _ value -> expressionEvidenceInventory value
-        _ -> []
-
-expressionInstantiationInventory :: Expr 'Analyzed -> [SemanticInstantiation]
-expressionInstantiationInventory expression =
-  expressionNodeInstantiations expression
-    <> case expression of
-      ELambda _ _ body -> expressionInstantiationInventory body
-      EList _ values -> foldMap expressionInstantiationInventory values
-      ETuple _ values -> foldMap expressionInstantiationInventory values
-      EApply _ function argument -> expressionInstantiationInventory function <> expressionInstantiationInventory argument
-      ETypeApplication _ function _ _ -> expressionInstantiationInventory function
-      EIf _ condition whenTrue whenFalse -> foldMap expressionInstantiationInventory [condition, whenTrue, whenFalse]
-      EPatternCase _ scrutinee arms -> expressionInstantiationInventory scrutinee <> foldMap armInstantiations arms
-      EBinary _ _ left right -> expressionInstantiationInventory left <> expressionInstantiationInventory right
-      ESectionLeft _ left _ -> expressionInstantiationInventory left
-      ESectionRight _ _ right -> expressionInstantiationInventory right
-      EBlock _ statements -> foldMap statementInstantiations statements
-      _ -> []
-  where
-    expressionNodeInstantiations value =
-      case exprNode value of
-        CoreNode _ _ facts -> expressionInstantiations facts
-    armInstantiations (CaseArm (CoreNode _ _ facts) _ guard body) =
-      expressionInstantiations facts <> foldMap expressionInstantiationInventory guard <> expressionInstantiationInventory body
-    statementInstantiations statement =
-      case statement of
-        SLet _ _ value -> expressionInstantiationInventory value
-        SImpl _ _ _ methods _ -> foldMap (\(ImplMethod _ _ body) -> expressionInstantiationInventory body) methods
-        SExpr _ value -> expressionInstantiationInventory value
-        _ -> []
-
-moduleBinderIds :: CoreModule 'Analyzed -> [CoreBinderId]
-moduleBinderIds = foldMap statementBinderInventory . moduleStatements
-  where
-    moduleStatements coreModule =
-      case coreModuleExpr coreModule of
-        EBlock _ statements -> statements
-        _ -> []
-    statementBinderInventory statement =
-      nodeBinders (statementCoreNode statement)
-        <> case statement of
-          SData _ _ _ constructors -> foldMap (\(DataConstructor node _ _) -> nodeBinders node) constructors
-          SClass _ _ _ methods _ _ -> foldMap (\(ClassMethodSignature node _ _) -> nodeBinders node) methods
-          SImpl _ _ _ methods _ -> foldMap (\(ImplMethod node _ _) -> nodeBinders node) methods
-          _ -> []
-    nodeBinders (CoreNode _ _ facts) = foldMap (\(binder, _) -> [binder]) (statementBinding facts)
-
-moduleSchemes :: CoreModule 'Analyzed -> [AnalyzedScheme]
-moduleSchemes = foldMap statementSchemes . moduleStatements
-  where
-    moduleStatements coreModule =
-      case coreModuleExpr coreModule of
-        EBlock _ statements -> statements
-        _ -> []
-    statementSchemes statement =
-      nodeSchemes (statementCoreNode statement)
-        <> case statement of
-          SData _ _ _ constructors -> foldMap (\(DataConstructor node _ _) -> nodeSchemes node) constructors
-          SClass _ _ _ methods _ _ -> foldMap (\(ClassMethodSignature node _ _) -> nodeSchemes node) methods
-          SImpl _ _ _ methods _ -> foldMap (\(ImplMethod node _ _) -> nodeSchemes node) methods
-          _ -> []
-    nodeSchemes (CoreNode _ _ facts) = foldMap (\(_, scheme) -> [scheme]) (statementBinding facts)
-
-schemeHasLiteralRange :: AnalyzedScheme -> Bool
-schemeHasLiteralRange scheme =
-  any isLiteralRange (analyzedSchemePrimitiveConstraints scheme)
-  where
-    isLiteralRange constraint =
-      case constraint of
-        AnalyzedNumericPrimitiveConstraint (AnalyzedIntegralLiteralNumericConstraint 1 1) _ -> True
-        _ -> False
-
-expectedEvidenceIdentities :: CoreProgram 'Resolved -> [(CapabilityId, ImplId, MethodId)]
-expectedEvidenceIdentities program =
-  [ ( CapabilityId
-        ( UserName
-            ( ResolvedUserName
-                (ImportedModule (coreModulePath coreModule))
-                CapabilityNamespace
-                (mkIdentifier (identifierText capabilityName))
-            )
-        ),
-      implementationId,
-      MethodId (implementationId, mkIdentifier (identifierText methodName))
-    )
-  | coreModule <- NonEmpty.toList (coreProgramModules program),
-    statement <- moduleStatements coreModule,
-    SImpl implementationNode capabilityName [_] methods _ <- [statement],
-    let implementationId = ImplId (NamedSourceUnit (coreModulePath coreModule), coreNodeId implementationNode),
-    ImplMethod _ methodName _ <- methods,
-    identifierText methodName == "equals"
-  ]
-  where
-    moduleStatements coreModule =
-      case coreModuleExpr coreModule of
-        EBlock _ statements -> statements
-        _ -> []
-
-assertCaseArmFacts :: CaseArm 'Analyzed -> IO ()
-assertCaseArmFacts (CaseArm node patternValue guard body) = do
-  assertExpressionNodeFacts node
-  assertPatternFacts patternValue
-  mapM_ assertExprFacts guard
-  assertExprFacts body
-
-assertPatternFacts :: Pattern 'Analyzed -> IO ()
-assertPatternFacts patternValue = do
-  case patternNode patternValue of
-    CoreNode _ _ facts -> do
-      assertEqual "pattern refutability" (expectedRefutability patternValue) (patternRefutability facts)
-      case patternValue of
-        PVariable _ name -> assertEqual "pattern variable has a resolved type" True (Map.member name (patternBindingTypes facts))
-        PConstructor _ name _ -> assertEqual "pattern constructor identity" (PatternConstructor name) (patternConstructorFact facts)
-        _ -> pure ()
-  case patternValue of
-    PConstructor _ _ patterns -> mapM_ assertPatternFacts patterns
-    PList _ patterns -> mapM_ assertPatternFacts patterns
-    PConsList _ headPattern tailPattern -> mapM_ assertPatternFacts [headPattern, tailPattern]
-    PTuple _ patterns -> mapM_ assertPatternFacts patterns
-    PAs _ name nested -> do
-      case patternNode patternValue of
-        CoreNode _ _ facts -> assertEqual "as-pattern binder has a resolved type" True (Map.member name (patternBindingTypes facts))
-      assertPatternFacts nested
-    POr _ alternatives -> mapM_ assertPatternFacts alternatives
-    _ -> pure ()
-
-expectedRefutability :: Pattern phase -> PatternRefutability
-expectedRefutability patternValue =
-  case patternValue of
-    PWildcard {} -> IrrefutablePattern
-    PVariable {} -> IrrefutablePattern
-    PAs _ _ nested -> expectedRefutability nested
-    PTuple _ patterns
-      | all ((== IrrefutablePattern) . expectedRefutability) patterns -> IrrefutablePattern
-    _ -> RefutablePattern
-
-assertStatementFacts :: Statement 'Analyzed -> IO ()
-assertStatementFacts statement = do
-  case statementCoreNode statement of
-    CoreNode _ _ facts ->
-      case statement of
-        SLet _ name _ -> assertBindingStatement (ValueDeclaration name) facts
-        SSignature _ name _ -> assertBindingStatement (SignatureDeclaration name) facts
-        SData _ name _ constructors -> do
-          assertEqual "data declaration fact" (DataDeclaration name [constructorName | DataConstructor _ constructorName _ <- constructors]) (statementDeclarationFact facts)
-          mapM_ assertConstructorFacts constructors
-        SClass _ name parameters methods _ _ -> do
-          assertEqual "capability declaration fact" (CapabilityDeclaration name parameters) (statementDeclarationFact facts)
-          mapM_ assertClassMethodFacts methods
-        SImpl _ name _ methods _ -> do
-          case statementDeclarationFact facts of
-            ImplementationDeclaration factName -> assertEqual "implementation declaration identity" name factName
-            other -> fail ("missing checked implementation declaration: " <> show other)
-          mapM_ assertImplMethodFacts methods
-        SModule _ path -> case statementDeclarationFact facts of
-          ModuleDeclaration target -> assertEqual "module declaration fact" path (NonEmpty.toList (modulePathTextSegments target))
-          _ -> fail "missing module declaration fact"
-        SImport _ path _ _ -> case statementDeclarationFact facts of
-          ImportDeclaration target -> assertEqual "import declaration fact" path (NonEmpty.toList (modulePathTextSegments target))
-          _ -> fail "missing import declaration fact"
-        SExpr _ value -> assertEqual "expression declaration fact" ExpressionDeclaration (statementDeclarationFact facts) >> assertExprFacts value
-  case statement of
-    SLet _ _ value -> assertExprFacts value
-    _ -> pure ()
-  where
-    assertBindingStatement expected facts = do
-      assertEqual "statement declaration identity" expected (statementDeclarationFact facts)
-      case statementBinding facts of
-        Just (binder, _) -> assertEqual "statement binding agrees with resolution" (Just binder) (resolvedNodeBinder (statementResolution facts))
-        Nothing -> fail "statement is missing its analyzed binding"
-    assertConstructorFacts (DataConstructor (CoreNode _ _ facts) name _) = assertBindingStatement (ValueDeclaration name) facts
-    assertClassMethodFacts (ClassMethodSignature (CoreNode _ _ facts) name _) =
-      case statementDeclarationFact facts of
-        MethodDeclaration factName -> assertEqual "class method declaration identity" name factName
-        other -> fail ("missing checked method declaration: " <> show other)
-    assertImplMethodFacts (ImplMethod (CoreNode _ _ facts) name body) = do
-      assertEqual "impl method declaration fact" (ValueDeclaration name) (statementDeclarationFact facts)
-      assertExprFacts body
-
-exprNode :: Expr phase -> CoreNode phase 'ExpressionSort
-exprNode expression =
-  case expression of
-    ELit node _ -> node
-    EVar node _ -> node
-    ELambda node _ _ -> node
-    EOperatorValue node _ -> node
-    EList node _ -> node
-    ETuple node _ -> node
-    EApply node _ _ -> node
-    ETypeApplication node _ _ _ -> node
-    EIf node _ _ _ -> node
-    EPatternCase node _ _ -> node
-    EBinary node _ _ _ -> node
-    ESectionLeft node _ _ -> node
-    ESectionRight node _ _ -> node
-    EBlock node _ -> node
-
-patternNode :: Pattern phase -> CoreNode phase 'PatternSort
-patternNode patternValue =
-  case patternValue of
-    PWildcard node -> node
-    PVariable node _ -> node
-    PLiteral node _ -> node
-    PConstructor node _ _ -> node
-    PList node _ -> node
-    PConsList node _ _ -> node
-    PTuple node _ -> node
-    PAs node _ _ -> node
-    POr node _ -> node
-
-statementCoreNode :: Statement phase -> CoreNode phase 'StatementSort
-statementCoreNode statement =
-  case statement of
-    SLet node _ _ -> node
-    SSignature node _ _ -> node
-    SData node _ _ _ -> node
-    SClass node _ _ _ _ _ -> node
-    SImpl node _ _ _ _ -> node
-    SModule node _ -> node
-    SImport node _ _ _ -> node
-    SExpr node _ -> node
+    $ \sourceText -> do
+      checked <- buildFixtureProgram (Map.singleton "src/App/Main.jz" ("module App::Main { " <> sourceText <> " }"))
+      _ <- evaluate (force (compiledExecutable checked))
+      _ <- executeFixtureProgram checked
+      pure ()
 
 factCompletenessSources :: Map.Map FilePath Text
 factCompletenessSources =
@@ -938,7 +646,7 @@ factCompletenessSources =
         """
         module App::Main (result) {
         import Lib::Facts.
-        result = identity @Int (case Box 1 { | Box item -> if Equatable::equals item 1 then item else 0 }).
+        result = identity @(Int) (case Box 1 of { | Box item -> if Equatable::equals item 1 then item else 0. }).
         result.
         }
         """
@@ -946,14 +654,14 @@ factCompletenessSources =
       ( "src/Lib/Facts.jz",
         """
         module Lib::Facts (identity, countdown, increment, type Box(Box), Equatable) {
-        identity :: a -> a.
+        identity : a -> a.
         identity = \\(item) -> item.
-        countdown :: Int -> Int.
-        countdown = \\(number) -> if __kernel_equals number 0 then 0 else countdown (__kernel_subtract number 1).
-        increment = \\(number) -> __kernel_add number 1.
+        countdown : Int -> Int.
+        countdown = \\(number) -> if __kernel_equalsInt64 number 0 then 0 else countdown (__kernel_subtractInt64 number 1).
+        increment = \\(number) -> __kernel_addInt64 number 1.
         data Box a = Box a.
-        class Equatable(a) { equals :: a -> a -> Bool. }.
-        impl Equatable(Int) { equals = __kernel_equals. }.
+        class Equatable(a) { equals : a -> a -> Bool. }.
+        impl Equatable(Int) { equals = __kernel_equalsInt64. }.
         }
         """
       )
@@ -961,26 +669,28 @@ factCompletenessSources =
 
 testAnalyzedGenericConstructorFieldsRemainModuleStable :: IO ()
 testAnalyzedGenericConstructorFieldsRemainModuleStable = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  case lookupCoreModule (nominalModulePath ("Lib" :| ["Box"])) analyzed of
-    Nothing -> fail "missing analyzed Lib::Box module"
-    Just boxModule ->
-      case Map.lookup (resolvedImportedName (coreModulePath boxModule) TypeNamespace (mkIdentifier "Box")) (interfaceDataTypes (analyzedInterface boxModule)) of
-        Just
-          ( DataTypeBinding
-              [_]
-              [[ConstructorArgumentType (SemanticList (SemanticVariable parameterName))]]
-            ) ->
-            assertEqual "stable constructor parameter name" "a" parameterName
-        binding ->
-          fail ("unexpected analyzed Box constructor metadata: " <> show binding)
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      assertEqual
-        "cross-module structured constructor output"
-        (Just "Box([1])")
-        (renderRuntimeValue <$> runtimeProgramOutput runtime)
+  checkedArtifact <- buildFixtureProgram sources
+  let boxModule = inspectInterface sources "Lib::Box"
+  let boxName = resolvedImportedName (nominalModulePath ("Lib" :| ["Box"])) TypeNamespace (mkIdentifier "Box")
+  case Map.lookup boxName (declarationDataTypes (interfaceEnvironment boxModule)) of
+    Just nominal
+      | [_] <- nominalBinders nominal,
+        [definition] <- nominalConstructors nominal -> do
+          case constructorFields definition of
+            [SemanticList (SemanticVariable parameterName)] ->
+              assertEqual "stable constructor parameter identity" 0 parameterName
+            _ -> fail "unexpected checked Box fields"
+          case Map.lookup (ModuleExport ConstructorNamespace "Box") (publicBindings boxModule) of
+            Just (_, ConstructorTypeBinding exportedDefinition) ->
+              assertEqual "constructor export uses the nominal definition" definition exportedDefinition
+            _ -> fail "missing exported Box definition"
+    binding ->
+      fail ("unexpected checkedArtifact Box constructor metadata: " <> show binding)
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual
+    "cross-module structured constructor output"
+    (Just "Box([1])")
+    (renderRuntimeValue <$> runtime)
   where
     sources =
       Map.fromList
@@ -990,34 +700,23 @@ testAnalyzedGenericConstructorFieldsRemainModuleStable = do
 
 testRuntimeUsesAnalyzedDeclarations :: IO ()
 testRuntimeUsesAnalyzedDeclarations = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      (Map.singleton "src/App/Main.jz" "module App::Main { data Box a = Box a. class Echo(a) { echo :: a -> a. }. impl Echo(Int) { echo = \\(item) -> item. }. result = Echo::echo 7. (Box result, result). }")
-  let expression = coreModuleExpr (NonEmpty.head (coreProgramModules analyzed))
-      rendered = fmap (fmap renderRuntimeValue) . evaluateRuntimeExpr
-  assertEqual "analyzed declarations evaluate" (Right (Just "(Box(7), 7)")) (rendered expression)
-  assertEqual "source type erasure does not change execution" (rendered expression) (rendered (erase expression))
-  where
-    erase (EBlock node statements) = EBlock node (map eraseStatement statements)
-    erase expression = expression
-    eraseStatement statement = case statement of
-      SData node name parameters constructors ->
-        SData node name parameters [DataConstructor child constructorName [] | DataConstructor child constructorName _ <- constructors]
-      SClass node name parameters methods prerequisites defaults ->
-        SClass node name parameters [ClassMethodSignature child methodName (SignatureType TypeBool) | ClassMethodSignature child methodName _ <- methods] prerequisites defaults
-      SImpl node name _ methods prerequisites -> SImpl node name [] methods prerequisites
-      _ -> statement
+  checked <-
+    buildFixtureProgram
+      (Map.singleton "src/App/Main.jz" "module App::Main { data Box a = Box a. class Echo(a) { echo : a -> a. }. impl Echo(Int) { echo = \\(item) -> item. }. result = Echo::echo 7. (Box result, result). }")
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "analyzed declarations evaluate after source payload erasure"
+    (Just "(Box(7), 7)")
+    (renderRuntimeValue <$> runtime)
 
 testLexicalBindersShadowImportedAndBuiltinNames :: IO ()
 testLexicalBindersShadowImportedAndBuiltinNames = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      assertEqual
-        "lexical shadowing output"
-        (Just "(1, 2, 3, 4)")
-        (renderRuntimeValue <$> runtimeProgramOutput runtime)
+  checkedArtifact <- buildFixtureProgram sources
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual
+    "lexical shadowing output"
+    (Just "(1, 2, 3, 4)")
+    (renderRuntimeValue <$> runtime)
   where
     sources =
       Map.fromList
@@ -1025,7 +724,7 @@ testLexicalBindersShadowImportedAndBuiltinNames = do
             """
             module App::Main {
               import Lib::Value.
-              ((\\(x) -> x) 1, case 2 { | x -> x }, { x = 3. x. }, (\\(map) -> map) 4).
+              ((\\(x) -> x) 1, case 2 of { | x -> x. }, { x = 3. x. }, (\\(map) -> map) 4).
             }
             """
           ),
@@ -1040,23 +739,17 @@ testLexicalBindersShadowImportedAndBuiltinNames = do
 
 testExplicitInstantiationBinderShadowing :: IO ()
 testExplicitInstantiationBinderShadowing = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  coreModule <-
-    maybe
-      (fail "missing analyzed App::Main module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
-  let identityBinderIds = identityDefinitionBinderIds (coreModuleExpr coreModule)
-      instantiations = expressionInstantiationInventory (coreModuleExpr coreModule)
-      instantiatedBinderTypes =
-        [ (binder, instantiatedType)
-        | SemanticInstantiation (LexicalInstantiation binder) (instantiatedType :| []) <- instantiations
-        ]
+  resolvedModule <-
+    either (fail . show) pure $
+      resolveModuleFixture (moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")) [] ((sources :: Map.Map FilePath Text) Map.! "src/App/Main.jz")
+  let identityBinderIds = scopeIdentityBinderIds (resolvedModuleScope resolvedModule)
+      instantiations = map snd (moduleReferences resolvedModule)
+      instantiatedBinders = [binder | LexicalReference binder <- instantiations, binder `elem` identityBinderIds]
   assertEqual "two lexical identity definitions" 2 (length identityBinderIds)
   assertEqual
     "explicit applications reference their lexical definition-node binders"
-    (Set.fromList [(identityBinderIds !! 0, SemanticInt), (identityBinderIds !! 1, SemanticBool)])
-    (Set.fromList instantiatedBinderTypes)
+    (Set.fromList identityBinderIds)
+    (Set.fromList instantiatedBinders)
   where
     sources =
       Map.singleton
@@ -1075,224 +768,134 @@ testExplicitInstantiationBinderShadowing = do
 
 testExplicitOperatorInstantiationBinder :: IO ()
 testExplicitOperatorInstantiationBinder = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      ( Map.singleton
-          "src/App/Main.jz"
-          """
-          module App::Main {
-            operator %% tier 2.
-            (%%) :: a -> a -> a.
-            (%%) = \\(left, right) -> left.
-            result = (%%) @Int 1 2.
-            result.
-          }
-          """
-      )
-  coreModule <-
-    maybe
-      (fail "missing analyzed App::Main module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
+  let sources =
+        ( Map.singleton
+            "src/App/Main.jz"
+            """
+            module App::Main {
+              operator %% tier 2.
+              (%%) : a -> a -> a.
+              (%%) = \\(left, right) -> left.
+              result = (%%) @Int 1 2.
+              result.
+            }
+            """
+        )
+  resolvedModule <-
+    either (fail . show) pure $
+      resolveModuleFixture (moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")) [] ((sources :: Map.Map FilePath Text) Map.! "src/App/Main.jz")
   let operatorBinders =
         [ binder
-        | SLet (CoreNode _ _ facts) name _ <- moduleStatements (coreModuleExpr coreModule),
-          name == operatorBindingName "%%",
-          Just (binder, _) <- [statementBinding facts]
+        | SourceBinding (ResolvedBinding _ binding _ _) <- sourceEntries (resolvedModuleScope resolvedModule),
+          resolvedNameMemberText (declarationName (binderDeclaration binding)) == "%%",
+          let binder = binderIdentity binding
         ]
       instantiatedBinders =
         [ binder
-        | SemanticInstantiation (LexicalInstantiation binder) _ <- expressionInstantiationInventory (coreModuleExpr coreModule)
+        | LexicalReference binder <- map snd (moduleReferences resolvedModule),
+          binder `elem` operatorBinders
         ]
   assertEqual "one operator definition binder" 1 (length operatorBinders)
-  assertEqual "explicit operator application references its definition binder" operatorBinders instantiatedBinders
-  where
-    moduleStatements expression =
-      case expression of
-        EBlock _ statements -> statements
-        _ -> []
-
-testStatementSchemesAreDefinitionSiteFacts :: IO ()
-testStatementSchemesAreDefinitionSiteFacts = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      (Map.singleton "src/App/Main.jz" "module App::Main { x = 1. x = True. x. }")
-  coreModule <-
-    maybe
-      (fail "missing analyzed App::Main module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
-  case namedLetSchemes "x" (coreModuleExpr coreModule) of
-    [firstScheme, secondScheme] -> do
-      assertEqual "first rebinding scheme is numeric" True (isNumericType (analyzedSchemeType firstScheme))
-      assertEqual "second rebinding scheme is Bool" SemanticBool (analyzedSchemeType secondScheme)
-    schemes -> fail ("expected two definition-site x schemes, got " <> show schemes)
-  where
-    isNumericType expressionType =
-      case expressionType of
-        SemanticInt -> True
-        SemanticNumeric _ -> True
-        _ -> False
+  assertEqual "explicit operator application references its definition binder" (Set.fromList operatorBinders) (Set.fromList instantiatedBinders)
 
 testBuiltinAliasStatementScheme :: IO ()
 testBuiltinAliasStatementScheme = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      (Map.singleton "src/App/Main.jz" "module App::Main { alias = __kernel_toInt8. alias. }")
-  coreModule <-
-    maybe
-      (fail "missing analyzed App::Main module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
-  case namedLetSchemes "alias" (coreModuleExpr coreModule) of
-    [scheme] -> do
-      case (analyzedSchemeVariables scheme, analyzedSchemePrimitiveConstraints scheme, analyzedSchemeType scheme) of
-        ( [variable],
-          [AnalyzedNumericPrimitiveConstraint AnalyzedAnyNumericConstraint (SemanticVariable constrainedVariable)],
-          SemanticFunction (SemanticVariable sourceVariable) (SemanticNumeric NumericInt8)
-          ) ->
-            assertEqual
-              "builtin alias quantifies the exact numeric source variable"
-              (variable, variable)
-              (constrainedVariable, sourceVariable)
-        facts -> fail ("builtin alias did not retain its full conversion scheme: " <> show facts)
-      assertEqual "builtin alias has no class constraints" [] (analyzedSchemeConstraints scheme)
-    schemes -> assertEqual "builtin alias owns exactly one meaningful scheme" 1 (length schemes)
+  checked <- buildFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { alias = __kernel_convertInt64ToInt8. alias. }")
+  let executable = compiledExecutable checked
+      bindings = Code.scopeBindings (Code.executableScope executable)
+  assertEqual "concrete aliases need no dictionaries" True (all ((== Nothing) . Code.bindingDictionaries . snd) bindings)
 
 testSignedBuiltinAliasStatementScheme :: IO ()
 testSignedBuiltinAliasStatementScheme = do
-  (_, analyzed) <-
-    analyzeFixtureProgram
-      ( Map.singleton
-          "src/App/Main.jz"
-          "module App::Main { prepend :: a -> [a] -> [a]. prepend = __kernel_listPrependRaw. prepend. }"
-      )
-  coreModule <-
-    maybe
-      (fail "missing analyzed App::Main module")
-      pure
-      (lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed)
-  case namedLetSchemes "prepend" (coreModuleExpr coreModule) of
-    [scheme] ->
-      case (analyzedSchemeVariables scheme, analyzedSchemePrimitiveConstraints scheme, analyzedSchemeType scheme) of
-        ( [variable],
-          [],
-          SemanticFunction
-            (SemanticVariable argumentVariable)
-            (SemanticFunction (SemanticList (SemanticVariable listVariable)) (SemanticList (SemanticVariable resultVariable)))
-          ) ->
-            assertEqual
-              "signed builtin alias preserves one authored type variable"
-              (variable, variable, variable)
-              (argumentVariable, listVariable, resultVariable)
-        facts -> fail ("signed builtin alias did not retain its authored scheme: " <> show facts)
-    schemes -> assertEqual "signed builtin alias owns exactly one meaningful scheme" 1 (length schemes)
+  checkedArtifact <- buildFixtureProgram (sources "a -> [a] -> [a]" "prepend @Int 1 []")
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual
+    "exported generic alias accepts explicit application"
+    (Just "[1]")
+    (renderRuntimeValue <$> runtime)
+  diagnostics <- compileErrors <$> compileGraph (sources "Int -> [Int] -> [Int]" "prepend True []")
+  assertSingleDiagnosticCode
+    "exported alias enforces its authored signature"
+    "E2006"
+    (filter isErrorDiagnostic diagnostics)
+  where
+    sources signature call =
+      Map.fromList
+        [ ("src/Lib/Prepend.jz", "module Lib::Prepend { prepend : " <> signature <> ". prepend = __kernel_listPrependRaw. }"),
+          ("src/App/Main.jz", "module App::Main { import Lib::Prepend. " <> call <> ". }")
+        ]
 
-identityDefinitionBinderIds :: Expr 'Analyzed -> [CoreBinderId]
+identityDefinitionBinderIds :: Expr 'Resolved -> [BinderId]
 identityDefinitionBinderIds expression =
   case expression of
-    ELambda _ _ body -> identityDefinitionBinderIds body
+    EFunction _ _ _ rows -> foldMap armIds rows
     EList _ values -> foldMap identityDefinitionBinderIds values
     ETuple _ values -> foldMap identityDefinitionBinderIds values
     EApply _ function argument -> identityDefinitionBinderIds function <> identityDefinitionBinderIds argument
     ETypeApplication _ function _ _ -> identityDefinitionBinderIds function
     EIf _ condition whenTrue whenFalse -> foldMap identityDefinitionBinderIds [condition, whenTrue, whenFalse]
-    EPatternCase _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
-    EBinary _ _ left right -> identityDefinitionBinderIds left <> identityDefinitionBinderIds right
-    ESectionLeft _ left _ -> identityDefinitionBinderIds left
-    ESectionRight _ _ right -> identityDefinitionBinderIds right
-    EBlock _ statements -> foldMap statementIds statements
+    ECase _ _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
+    EBlock _ (ResolvedBlock scope) -> scopeIdentityBinderIds scope
     _ -> []
   where
-    armIds (CaseArm _ _ guard body) = foldMap identityDefinitionBinderIds guard <> identityDefinitionBinderIds body
+    armIds (MatchRow _ _ guard body) = foldMap identityDefinitionBinderIds guard <> identityDefinitionBinderIds body
+
+scopeIdentityBinderIds :: ResolvedScope -> [BinderId]
+scopeIdentityBinderIds = foldMap statementIds . sourceEntries
+  where
     statementIds statement =
       case statement of
-        SLet (CoreNode _ _ facts) name value ->
-          [binder | identifierText name == "identity", Just (binder, _) <- [statementBinding facts]]
+        SourceBinding (ResolvedBinding _ binding _ value) ->
+          [binderIdentity binding | resolvedNameMemberText (declarationName (binderDeclaration binding)) == "identity"]
             <> identityDefinitionBinderIds value
-        SImpl _ _ _ methods _ -> foldMap (\(ImplMethod _ _ body) -> identityDefinitionBinderIds body) methods
-        SExpr _ value -> identityDefinitionBinderIds value
-        _ -> []
+        SourceExpression value -> identityDefinitionBinderIds value
 
-namedLetSchemes :: Text -> Expr 'Analyzed -> [AnalyzedScheme]
-namedLetSchemes expectedName expression =
-  case expression of
-    EBlock _ statements -> foldMap statementSchemes statements
-    _ -> []
-  where
-    statementSchemes :: Statement 'Analyzed -> [AnalyzedScheme]
-    statementSchemes statement =
-      case statement of
-        SLet (CoreNode _ _ facts) name _
-          | identifierText name == expectedName -> foldMap (\(_, scheme) -> [scheme]) (statementBinding facts)
-        _ -> []
-
-testRuntimeModulePublishesDeclaredExports :: IO ()
-testRuntimeModulePublishesDeclaredExports = do
-  (_, analyzed) <- analyzeFixtureProgram simpleSources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Value"] runtime of
-        Nothing -> fail "missing runtime Lib::Value module"
-        Just runtimeModule ->
-          assertEqual
-            "export names"
-            (Set.fromList [RuntimeBindingExport (ModuleExport ValueNamespace "answer")])
-            (Map.keysSet (runtimeModuleExports runtimeModule))
+testDeclaredExportsExecute :: IO ()
+testDeclaredExportsExecute = do
+  checked <- buildFixtureProgram simpleSources
+  assertPublicBindings
+    (inspectInterface simpleSources "Lib::Value")
+    (Set.singleton (ModuleExport ValueNamespace "answer"))
+  runtime <- executeFixtureProgram checked
+  assertEqual "imported declared value" (Just "1") (renderRuntimeValue <$> runtime)
 
 testAnalyzedModulePublishesOnlyPublicDeclarations :: IO ()
 testAnalyzedModulePublishesOnlyPublicDeclarations = do
-  (_, analyzed) <- analyzeFixtureProgram explicitExportSources
-  case lookupCoreModule (nominalModulePath ("Lib" :| ["Value"])) analyzed of
-    Nothing -> fail "missing analyzed Lib::Value module"
-    Just valueModule -> do
-      assertEqual
-        "public analyzed interface"
-        (Set.singleton (ModuleExport ValueNamespace "answer"))
-        (Map.keysSet (interfaceValueBindings (analyzedInterface valueModule)))
-      assertEqual
-        "public analyzed inventory"
-        (Set.singleton (ModuleExport ValueNamespace "answer"))
-        ( exportInventoryEntries
-            (analyzedExportInventory valueModule)
-        )
+  let valueModule = inspectInterface explicitExportSources "Lib::Value"
+  assertEqual
+    "public analyzed interface"
+    (Set.singleton (ModuleExport ValueNamespace "answer"))
+    (Map.keysSet (publicBindings valueModule))
+  assertEqual
+    "public analyzed inventory"
+    (Set.singleton (ModuleExport ValueNamespace "answer"))
+    ( exportInventoryEntries
+        (void ((interfaceNames) valueModule))
+    )
 
-testRuntimeModulePublishesExplicitExportsOnly :: IO ()
-testRuntimeModulePublishesExplicitExportsOnly = do
-  (_, analyzed) <- analyzeFixtureProgram explicitExportSources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail (Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Value"] runtime of
-        Nothing -> fail "missing runtime Lib::Value module"
-        Just runtimeModule ->
-          assertEqual
-            "public runtime exports"
-            (Set.singleton (RuntimeBindingExport (ModuleExport ValueNamespace "answer")))
-            (Map.keysSet (runtimeModuleExports runtimeModule))
+testExplicitExportsKeepPrivateCaptures :: IO ()
+testExplicitExportsKeepPrivateCaptures = do
+  checked <- buildFixtureProgram explicitExportSources
+  assertPublicBindings
+    (inspectInterface explicitExportSources "Lib::Value")
+    (Set.singleton (ModuleExport ValueNamespace "answer"))
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "exported closure still calls its private helper"
+    (Just "42")
+    (renderRuntimeValue <$> runtime)
 
-testRuntimeModulePublishesPublicClassMethodsOnly :: IO ()
-testRuntimeModulePublishesPublicClassMethodsOnly = do
-  (_, analyzed) <- analyzeFixtureProgram explicitCapabilitySources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail (Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Facts"] runtime of
-        Nothing -> fail "missing runtime Lib::Facts module"
-        Just runtimeModule -> do
-          let exports = Map.keysSet (runtimeModuleExports runtimeModule)
-              publicExport RuntimeImplementationMethodExport {} = False
-              publicExport RuntimeDefaultMethodExport {} = False
-              publicExport _ = True
-          assertEqual
-            "public class includes its ordinary method, without private method names"
-            (Set.singleton (RuntimeBindingExport (ModuleExport ValueNamespace "equals")))
-            (Set.filter publicExport exports)
-          assertEqual
-            "both implementation cells survive name selection"
-            2
-            (length [() | RuntimeImplementationMethodExport {} <- Set.toList exports])
+testPublicClassMethodsExecute :: IO ()
+testPublicClassMethodsExecute = do
+  checked <- buildFixtureProgram explicitCapabilitySources
+  assertPublicBindings
+    (inspectInterface explicitCapabilitySources "Lib::Facts")
+    (Set.singleton (ModuleExport ValueNamespace "equals"))
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "public method uses private implementation support"
+    (Just "True")
+    (renderRuntimeValue <$> runtime)
 
 explicitExportSources :: Map.Map FilePath Text
 explicitExportSources =
@@ -1308,7 +911,7 @@ explicitExportSources =
       ( "src/Lib/Value.jz",
         """
         module Lib::Value (answer) {
-        helper = \\(x) -> __kernel_add x 1.
+        helper = \\(x) -> __kernel_addInt64 x 1.
         answer = \\(x) -> helper x.
         }
         """
@@ -1330,10 +933,10 @@ explicitCapabilitySources =
         """
         module Lib::Facts (Equatable) {
         class Equatable(a) {
-        equals :: a -> a -> Bool.
+        equals : a -> a -> Bool.
         }.
         class Hidden(a) {
-        secret :: a -> Bool.
+        secret : a -> Bool.
         }.
         impl Equatable(Int) {
         equals = \\(left, right) -> True.
@@ -1347,137 +950,72 @@ explicitCapabilitySources =
     ]
 
 testModuleExportIdentityPreservesNamespaces :: IO ()
-testModuleExportIdentityPreservesNamespaces = do
-  (_, analyzed) <- analyzeFixtureProgram shadowingSources
-  case lookupCoreModule (nominalModulePath ("Lib" :| ["Maybe"])) analyzed of
-    Nothing -> fail "missing analyzed Lib::Maybe module"
-    Just maybeModule -> do
-      let bindings = Map.filterWithKey (\moduleExport _ -> moduleExportName moduleExport == "Just") (interfaceValueBindings (analyzedInterface maybeModule))
-          binder namespace = interfaceBindingReference <$> Map.lookup (ModuleExport namespace "Just") bindings
-      assertEqual "analyzed shadowed export identities" expectedExports (Map.keysSet bindings)
-      case coreModuleStatements maybeModule of
-        [SData _ _ _ [DataConstructor constructorNode _ _], SLet valueNode _ _] -> do
-          assertEqual
-            "constructor interface retains its declaration ID"
-            (LexicalReference <$> resolvedNodeBinder (statementResolution (coreNodeFacts constructorNode)))
-            (binder ConstructorNamespace)
-          assertEqual
-            "value interface retains its distinct declaration ID"
-            (LexicalReference <$> resolvedNodeBinder (statementResolution (coreNodeFacts valueNode)))
-            (binder ValueNamespace)
-        _ -> fail "unexpected constructor/value declaration fixture"
-      case lookupCoreModule (nominalModulePath ("App" :| ["Main"])) analyzed of
-        Just entry
-          | [SExpr _ (EVar node _)] <- coreModuleStatements entry ->
-              assertEqual
-                "imported use retains the interface declaration ID"
-                (binder ValueNamespace)
-                (resolvedNodeReference (expressionResolution (coreNodeFacts node)))
-        _ -> fail "unexpected imported value fixture"
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Maybe"] runtime of
-        Nothing -> fail "missing runtime Lib::Maybe module"
-        Just runtimeModule ->
-          assertEqual
-            "runtime shadowed export identities"
-            expectedRuntimeExports
-            ( Map.keysSet
-                ( Map.filterWithKey
-                    ( \runtimeExport _ ->
-                        case runtimeExport of
-                          RuntimeBindingExport moduleExport -> moduleExportName moduleExport == "Just"
-                          RuntimeImplementationMethodExport {} -> False
-                          RuntimeDefaultMethodExport {} -> False
-                    )
-                    (runtimeModuleExports runtimeModule)
-                )
-            )
-  where
-    expectedExports =
-      Set.fromList
-        [ ModuleExport ValueNamespace "Just",
-          ModuleExport ConstructorNamespace "Just"
-        ]
-    expectedRuntimeExports = Set.map RuntimeBindingExport expectedExports
-    shadowingSources =
-      Map.fromList
-        [ ("src/App/Main.jz", "module App::Main { import Lib::Maybe (Just). Just. }"),
-          ("src/Lib/Maybe.jz", "module Lib::Maybe { data Maybe a = Just a. Just = 1. }")
-        ]
+testModuleExportIdentityPreservesNamespaces =
+  forM_
+    [ "data Maybe a = Just a. Just = 1.",
+      "Just = 1. data Maybe a = Just a.",
+      "data First = Make. data Second = Make.",
+      "answer = 1. class C(a) { answer : a -> a. }.",
+      "class C(a) { answer : a -> a. }. answer = 1."
+    ]
+    $ \declarations -> do
+      result <-
+        compileGraph
+          ( Map.fromList
+              [("src/App/Main.jz", "module App::Main {\nimport Lib. 1.\n}"), ("src/Lib.jz", "module Lib { " <> declarations <> " }")]
+          )
+      assertContains "shared value namespace" "duplicate value declaration" (renderFirstCompileError result)
 
-testNamespaceAwareRuntimeExportPublishesValueOnly :: IO ()
-testNamespaceAwareRuntimeExportPublishesValueOnly = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Maybe"] runtime of
-        Nothing -> fail "missing runtime Lib::Maybe module"
-        Just runtimeModule ->
-          assertEqual
-            "namespace-selected runtime exports"
-            (Set.singleton (RuntimeBindingExport (ModuleExport ValueNamespace "Just")))
-            (Map.keysSet (runtimeModuleExports runtimeModule))
+testNamespaceSelectedValueExecutes :: IO ()
+testNamespaceSelectedValueExecutes = do
+  checked <- buildFixtureProgram sources
+  assertPublicBindings
+    (inspectInterface sources "Lib::Maybe")
+    (Set.singleton (ModuleExport ValueNamespace "Just"))
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "namespace-selected value executes"
+    (Just "1")
+    (renderRuntimeValue <$> runtime)
   where
     sources =
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main { import Lib::Maybe (Just). Just. }"),
-          ("src/Lib/Maybe.jz", "module Lib::Maybe (value Just) { data Maybe a = Just a. Just = 1. }")
+          ("src/Lib/Maybe.jz", "module Lib::Maybe (value Just) { data Maybe a = MakeJust a. Just = 1. }")
         ]
 
-testNamespaceAwareRuntimeExportPublishesConstructorOnly :: IO ()
-testNamespaceAwareRuntimeExportPublishesConstructorOnly = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Maybe"] runtime of
-        Nothing -> fail "missing runtime Lib::Maybe module"
-        Just runtimeModule ->
-          assertEqual
-            "namespace-selected constructor runtime export"
-            (Set.singleton (RuntimeBindingExport (ModuleExport ConstructorNamespace "Just")))
-            (Map.keysSet (runtimeModuleExports runtimeModule))
+testNamespaceSelectedConstructorExecutes :: IO ()
+testNamespaceSelectedConstructorExecutes = do
+  checked <- buildFixtureProgram sources
+  assertPublicBindings
+    (inspectInterface sources "Lib::Maybe")
+    (Set.singleton (ModuleExport ConstructorNamespace "Just"))
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "namespace-selected constructor executes"
+    (Just "Just(7)")
+    (renderRuntimeValue <$> runtime)
   where
     sources =
       Map.fromList
-        [ ("src/App/Main.jz", "module App::Main { import Lib::Maybe (Just). Just. }"),
-          ("src/Lib/Maybe.jz", "module Lib::Maybe (constructor Just) { data Maybe a = Just a. Just = 1. }")
+        [ ("src/App/Main.jz", "module App::Main { import Lib::Maybe (Just). Just 7. }"),
+          ("src/Lib/Maybe.jz", "module Lib::Maybe (constructor Just) { data Maybe a = Just a. answer = 1. }")
         ]
 
-testGroupedExportsPublishSelectedConstructor :: IO ()
-testGroupedExportsPublishSelectedConstructor = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  case lookupCoreModule (nominalModulePath ("Lib" :| ["Choice"])) analyzed of
-    Nothing -> fail "missing analyzed Lib::Choice module"
-    Just choiceModule ->
-      do
-        assertEqual
-          "public grouped analyzed interface"
-          (Set.singleton (ModuleExport ConstructorNamespace "First"))
-          (Map.keysSet (interfaceValueBindings (analyzedInterface choiceModule)))
-        assertEqual
-          "grouped public inventory"
-          ( Set.fromList
-              [ ModuleExport ConstructorNamespace "First",
-                ModuleExport TypeNamespace "Choice"
-              ]
-          )
-          ( exportInventoryEntries
-              (analyzedExportInventory choiceModule)
-          )
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      case lookupRuntimeModule ["Lib", "Choice"] runtime of
-        Nothing -> fail "missing runtime Lib::Choice module"
-        Just runtimeModule ->
-          assertEqual
-            "grouped runtime export inventory"
-            (Set.singleton (RuntimeBindingExport (ModuleExport ConstructorNamespace "First")))
-            (Map.keysSet (runtimeModuleExports runtimeModule))
+testGroupedConstructorSelectionExecutes :: IO ()
+testGroupedConstructorSelectionExecutes = do
+  checked <- buildFixtureProgram sources
+  let choiceModule = inspectInterface sources "Lib::Choice"
+  assertPublicBindings choiceModule (Set.singleton (ModuleExport ConstructorNamespace "First"))
+  assertEqual
+    "grouped public inventory"
+    (Set.fromList [ModuleExport ConstructorNamespace "First", ModuleExport TypeNamespace "Choice"])
+    (exportInventoryEntries (void ((interfaceNames) choiceModule)))
+  runtime <- executeFixtureProgram checked
+  assertEqual
+    "selected grouped constructor executes"
+    (Just "First(1)")
+    (renderRuntimeValue <$> runtime)
   where
     sources =
       Map.fromList
@@ -1487,69 +1025,50 @@ testGroupedExportsPublishSelectedConstructor = do
 
 testAnalyzedDependencyTerminalExpressionIsSkipped :: IO ()
 testAnalyzedDependencyTerminalExpressionIsSkipped = do
-  (_, analyzed) <- analyzeFixtureProgram dependencyExpressionSources
-  case evaluateAnalyzedProgram analyzed of
-    Left diagnostic -> fail ("runtime program failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right runtime ->
-      assertEqual
-        "entry output"
-        (Just "1")
-        (renderRuntimeValue <$> runtimeProgramOutput runtime)
+  checkedArtifact <- buildFixtureProgram dependencyExpressionSources
+  runtime <- executeFixtureProgram checkedArtifact
+  assertEqual
+    "entry output"
+    (Just "1")
+    (renderRuntimeValue <$> runtime)
 
 testModuleRuntimePathParity :: IO ()
 testModuleRuntimePathParity = do
-  hostFreeProgram@(_, hostFreeAnalyzed) <- analyzeFixtureProgram hostFreeParitySources
-  hostCapableProgram@(_, hostCapableAnalyzed) <- analyzeFixtureProgram hostCapableParitySources
-  assertAbsentPrelude "host-free program" hostFreeProgram
-  assertAbsentPrelude "host-capable program" hostCapableProgram
-  assertEqual
-    "host-free module requirements select the pure path"
-    [False, False]
-    (map (runtimeExprRequiresHost . coreModuleExpr) (NonEmpty.toList (coreProgramModules hostFreeAnalyzed)))
-  assertEqual
-    "unselected host call selects the host-capable path"
-    [False, True]
-    (map (runtimeExprRequiresHost . coreModuleExpr) (NonEmpty.toList (coreProgramModules hostCapableAnalyzed)))
-  case (evaluateFixtureProgram hostFreeProgram, evaluateFixtureProgram hostCapableProgram) of
-    (Right hostFreeRuntime, Right hostCapableRuntime) -> do
-      let hostFreeProjection = observableRuntimeProgram hostFreeRuntime
-          hostCapableProjection = observableRuntimeProgram hostCapableRuntime
-          expectedProjection =
-            ( ["Lib::Value", "App::Main"],
-              [ ( "Lib::Value",
-                  [ (RuntimeBindingExport (ModuleExport ConstructorNamespace "Other"), "Other"),
-                    (RuntimeBindingExport (ModuleExport ConstructorNamespace "Shared"), "Shared")
-                  ]
-                ),
-                ("App::Main", [])
-              ],
-              Just "(Shared, Other)"
-            )
-      assertEqual "host-free observable module result" expectedProjection hostFreeProjection
-      assertEqual "host-capable observable module result" expectedProjection hostCapableProjection
-      assertEqual "pure and host-capable observable module parity" hostFreeProjection hostCapableProjection
-    (Left diagnostic, _) -> fail ("host-free runtime failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    (_, Left diagnostic) -> fail ("host-capable runtime failed: " <> Text.unpack (renderDiagnostic diagnostic))
+  forM_ [hostFreeParitySources, hostCapableParitySources] $ \sources -> do
+    calls <- newIORef []
+    result <-
+      runModuleGraph
+        noPreludeOptions
+        (recordingHost calls)
+        resolverConfig
+        (testModulePath "App::Main")
+        (\path -> pure (maybe SourceMissing SourceLoaded (Map.lookup path sources)))
+    assertEqual "module path compile errors" [] (runCompileErrors result)
+    assertEqual "module path runtime errors" [] (runRuntimeErrors result)
+    assertEqual "module path result" (Just "(Shared, Other)") (runOutput result)
+    assertEqual "unselected host branch stays inactive" [] =<< readIORef calls
 
 testScopeStorageDefinitionSites :: IO ()
 testScopeStorageDefinitionSites = do
   let source =
         Text.unlines
           [ "offset = 1.",
-            "first = \\(n) -> if __kernel_equals n 0 then offset else second (__kernel_subtract n 1).",
-            "offset = 9.",
-            "second = \\(n) -> if __kernel_equals n 0 then offset else first (__kernel_subtract n 1).",
+            "",
+            "first = \\(n) -> if __kernel_equalsInt64 n 0 then offset else second (__kernel_subtractInt64 n 1).",
+            "second = \\(n) -> if __kernel_equalsInt64 n 0 then offset else first (__kernel_subtractInt64 n 1).",
+            "",
+            "nested = { offset = 9. offset. }.",
             "(first 1, second 1)."
           ]
       hostSource = "if False then __kernel_writeStdoutRaw! \"unused\" else (True, \"\", \"\", \"\"). " <> source
   calls <- newIORef []
-  pureResult <- runSourceWithPrelude defaultWarningSettings Nothing source
-  hostResult <- runSourceWithPreludeAndHost (recordingHost calls) defaultWarningSettings Nothing hostSource
+  pureResult <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost source
+  hostResult <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions (recordingHost calls) hostSource
   mapM_
     ( \result -> do
         assertEqual "recursive definition-site compile errors" [] (runCompileErrors result)
         assertEqual "recursive definition-site runtime errors" [] (runRuntimeErrors result)
-        assertEqual "recursive definition-site output" (Just "(9, 1)") (runOutput result)
+        assertEqual "recursive definition-site output" (Just "(1, 1)") (runOutput result)
     )
     [pureResult, hostResult]
   assertEqual "unselected host branch" [] =<< readIORef calls
@@ -1558,10 +1077,10 @@ testScopeStorageInvocationIdentity :: IO ()
 testScopeStorageInvocationIdentity = do
   calls <- newIORef []
   result <-
-    runSourceWithPreludeAndHost
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
       (recordingHost calls)
-      defaultWarningSettings
-      Nothing
       "emit! = \\(text) -> { receipt! = __kernel_writeStdoutRaw! text. receipt!. receipt!. }. emit! \"first\". emit! \"second\"."
   assertEqual "invocation compile errors" [] (runCompileErrors result)
   assertEqual "invocation runtime errors" [] (runRuntimeErrors result)
@@ -1581,7 +1100,7 @@ testRunResultProjectionInvariants =
           ("not-executed", Nothing, Nothing, Nothing)
         ),
         ( "runtime failed",
-          runProjectionFixture disabledRuntimeHost "module App::Main { __kernel_divide 1 0. }",
+          runProjectionFixture disabledRuntimeHost "module App::Main { __kernel_divideInt64 1 0. }",
           ("runtime-failed", Nothing, Nothing, Nothing)
         ),
         ( "explicit exit",
@@ -1614,45 +1133,32 @@ runExecutionTag execution =
     RunExited _ -> "exited"
     RunCompleted _ -> "completed"
 
-runProjectionFixture :: RuntimeHost IO -> Text -> IO RunResult
+runProjectionFixture :: RuntimeHost -> Text -> IO RunResult
 runProjectionFixture host source =
-  runModuleGraphWithPreludeAndHost
+  runModuleGraph
+    noPreludeOptions
     host
-    defaultWarningSettings
-    Nothing
     resolverConfig
-    ["App", "Main"]
-    (\path -> pure (Map.lookup path sources))
+    (testModulePath "App::Main")
+    (\path -> pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources))
   where
     sources = Map.singleton "src/App/Main.jz" source
 
-assertAbsentPrelude :: String -> (CoreProgram 'Resolved, CoreProgram 'Analyzed) -> IO ()
-assertAbsentPrelude label (resolvedProgram, _) =
-  case preludeModule (coreProgramPrelude resolvedProgram) of
-    Nothing -> pure ()
-    Just _ -> fail (label <> " unexpectedly contains a prelude")
-
-observableRuntimeProgram :: RuntimeProgram -> ([Text], [(Text, [(RuntimeExport, Text)])], Maybe Text)
-observableRuntimeProgram runtimeProgram =
-  ( map (renderModulePath . runtimeModulePath) runtimeModules,
-    map renderModuleExports runtimeModules,
-    renderRuntimeValue <$> runtimeProgramOutput runtimeProgram
-  )
+-- Inspect public spellings through their original identities; the production
+-- environment is keyed by references; checked types retain their nominal support.
+publicBindings :: ModuleInterface -> Map.Map ModuleExport (ResolvedReference, SemanticBinding Void)
+publicBindings interface =
+  Map.mapMaybe selected (exportTargets (interfaceNames interface))
   where
-    runtimeModules = runtimeProgramModules runtimeProgram
-    renderModuleExports runtimeModule =
-      ( renderModulePath (runtimeModulePath runtimeModule),
-        [(runtimeExport, renderRuntimeCell cell) | (runtimeExport, cell) <- Map.toAscList (runtimeModuleExports runtimeModule)]
-      )
+    values = declarationValues (interfaceEnvironment interface)
+    selected (ModuleTerm key _) =
+      let reference = declarationReference key
+       in (reference,) <$> Map.lookup reference values
+    selected ModuleNominal {} = Nothing
 
-renderModulePath :: [Text] -> Text
-renderModulePath = Text.intercalate "::"
-
-renderRuntimeCell :: RuntimeCell -> Text
-renderRuntimeCell cell =
-  case cell of
-    Left diagnostic -> renderDiagnostic diagnostic
-    Right value -> renderRuntimeValue value
+assertPublicBindings :: ModuleInterface -> Set.Set ModuleExport -> IO ()
+assertPublicBindings interface expectedExports =
+  assertEqual "public interface names and namespaces" expectedExports (Map.keysSet (publicBindings interface))
 
 hostFreeParitySources :: Map.Map FilePath Text
 hostFreeParitySources = moduleRuntimeParitySources "(Shared, Other)"
@@ -1673,13 +1179,12 @@ testModuleGraphInjectsRuntimeHost :: IO ()
 testModuleGraphInjectsRuntimeHost = do
   callsRef <- newIORef []
   result <-
-    runModuleGraphWithPreludeAndHost
+    runModuleGraph
+      noPreludeOptions
       (recordingHost callsRef)
-      defaultWarningSettings
-      Nothing
       resolverConfig
-      ["App", "Main"]
-      (\path -> pure (Map.lookup path sources))
+      (testModulePath "App::Main")
+      (\path -> pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources))
   calls <- readIORef callsRef
   assertEqual "host module compile errors" [] (runCompileErrors result)
   assertEqual "host module runtime errors" [] (runRuntimeErrors result)
@@ -1696,7 +1201,7 @@ testModuleGraphInjectsRuntimeHost = do
           )
         ]
 
-recordingHost :: IORef [Text] -> RuntimeHost IO
+recordingHost :: IORef [Text] -> RuntimeHost
 recordingHost callsRef =
   RuntimeHost
     { runtimeHostReadText = \_ -> pure (error "unexpected readText host call"),
@@ -1707,42 +1212,71 @@ recordingHost callsRef =
         pure (Right ()),
       runtimeHostWriteStderr = \_ -> pure (error "unexpected writeStderr host call"),
       runtimeHostArguments = pure [],
-      runtimeHostExit = \_ -> pure (Right RuntimeHostExitReturned)
+      runtimeHostExit = \_ -> pure (Right ())
     }
 
-analyzeFixtureProgram :: Map.Map FilePath Text -> IO (CoreProgram 'Resolved, CoreProgram 'Analyzed)
-analyzeFixtureProgram sources = do
-  resolved <- resolveFixtureProgram sources
-  (diagnostics, maybeAnalyzed) <- analyzeProgram (emptyCompileInputs defaultWarningSettings) resolved
-  case maybeAnalyzed of
-    Nothing -> fail ("analysis failed: " <> show (map renderDiagnostic diagnostics))
-    Just analyzed -> pure (resolved, analyzed)
+-- Integration uses the real coordinator. Semantic inspection checks one unit
+-- against explicitly supplied dependencies, with emission state shared by callers.
+type ModuleInspection = (ResolvedModule, CompiledModule)
 
-evaluateFixtureProgram :: (CoreProgram 'Resolved, CoreProgram 'Analyzed) -> Either Diagnostic RuntimeProgram
-evaluateFixtureProgram (_, analyzed) =
-  runtimeOutcomeAsDiagnosticResult
-    ( runtimeObservationOutcome
-        (runIdentity (interpretAnalyzedProgram RuntimeObservationDisabled disabledRuntimeHost analyzed))
-    )
+inspectModule ::
+  Map.Map FilePath Text -> [ModuleInspection] -> Text -> State ProgramLoweringState ModuleInspection
+inspectModule sources dependencies name = do
+  let path = testModulePath name
+      file = "src/" <> SourceIdentity.modulePathRelativeFile ".jz" path
+      identity = moduleIdentity path (mkSourceFile file)
+      resolved =
+        either
+          (error . show)
+          id
+          ( do
+              unit <- prepareSource (ModuleInput identity) (sources Map.! file)
+              resolveModule
+                mempty
+                ( Map.fromList
+                    [ (resolvedModulePath dependency, interfaceNames (compiledModuleInterface artifact))
+                    | (dependency, artifact) <- dependencies
+                    ]
+                )
+                unit
+          )
+      imported =
+        foldMap
+          ( \(dependency, artifact) ->
+              dependencyImportInterface
+                (resolvedModuleImportScope resolved)
+                (resolvedModulePath dependency)
+                (compiledModuleInterface artifact)
+          )
+          dependencies
+  result <- compileResolvedModule (emptyCompileInputs defaultWarningSettings) False imported resolved
+  case result of
+    CheckComplete _ artifact -> pure (resolved, artifact)
+    CheckRejected diagnostics -> error ("inspection fixture rejected: " <> show diagnostics)
 
-analyzedInterface :: CoreModule 'Analyzed -> ModuleInterface
-analyzedInterface = analyzedModuleInterface . coreModuleFacts
+inspectInterface :: Map.Map FilePath Text -> Text -> ModuleInterface
+inspectInterface sources name =
+  compiledModuleInterface . snd $ evalState (inspectModule sources [] name) initialLoweringState
 
-analyzedExportInventory :: CoreModule 'Analyzed -> ModuleExportInventory
-analyzedExportInventory = analyzedModuleExports . coreModuleFacts
-
-resolveFixtureProgram :: Map.Map FilePath Text -> IO (CoreProgram 'Resolved)
-resolveFixtureProgram sources = do
-  resolvedResult <-
-    resolveProgramWithAmbientExports
+buildFixtureProgram :: Map.Map FilePath Text -> IO CompiledProgram
+buildFixtureProgram sources = do
+  result <-
+    buildModuleProgram
+      defaultWarningSettings
+      PreludeAbsent
       resolverConfig
-      testPrelude
-      (exportInventory [])
-      (\path -> pure (Map.lookup path sources))
-      ["App", "Main"]
-  case resolvedResult of
-    Left diagnostic -> fail ("resolution failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right resolved -> pure resolved
+      (testModulePath "App::Main")
+      (\path -> pure (maybe SourceMissing SourceLoaded (Map.lookup path sources)))
+  case result of
+    BuildRejected diagnostics -> fail ("compilation failed: " <> show (map renderDiagnostic diagnostics))
+    BuildSucceeded checked -> pure checked
+
+executeFixtureProgram :: CompiledProgram -> IO (Maybe RuntimeValue)
+executeFixtureProgram checked = do
+  evaluateCompiledProgram checked >>= \case
+    RuntimeOutcomeCompleted runtime -> pure runtime
+    RuntimeOutcomeFailed diagnostic -> fail (Text.unpack (renderDiagnostic diagnostic))
+    RuntimeOutcomeExited status -> fail ("unexpected runtime exit: " <> show status)
 
 simpleSources :: Map.Map FilePath Text
 simpleSources =
@@ -1755,39 +1289,22 @@ dependencyExpressionSources :: Map.Map FilePath Text
 dependencyExpressionSources =
   Map.fromList
     [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-      ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divide 1 0. }")
+      ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
     ]
 
 testAnalyzedInterfacesExposeOnlyDeclaredExports :: IO ()
 testAnalyzedInterfacesExposeOnlyDeclaredExports = do
-  resolvedResult <-
-    resolveProgramWithAmbientExports
-      resolverConfig
-      testPrelude
-      (exportInventory [])
-      lookupSource
-      ["App", "Main"]
-  case resolvedResult of
-    Left diagnostic -> fail ("resolution failed: " <> Text.unpack (renderDiagnostic diagnostic))
-    Right resolved -> do
-      (diagnostics, maybeAnalyzed) <- analyzeProgram (emptyCompileInputs defaultWarningSettings) resolved
-      analyzed <- maybe (fail "successful program did not produce analyzed core") pure maybeAnalyzed
-      case lookupCoreModule (nominalModulePath ("Lib" :| ["Value"])) analyzed of
-        Nothing -> fail "missing analyzed Lib::Value module"
-        Just valueModule ->
-          assertEqual
-            "exported values"
-            (Set.fromList [ModuleExport ValueNamespace "answer"])
-            (Map.keysSet (interfaceValueBindings (analyzedInterface valueModule)))
-      assertEqual "no compile errors" [] (analyzedProgramErrors analyzed)
-      assertEqual "no diagnostics" [] diagnostics
+  checked <- buildFixtureProgram sources
+  let interface = inspectInterface sources "Lib::Value"
+  assertEqual "exported values" (Set.singleton (ModuleExport ValueNamespace "answer")) $
+    Map.keysSet (publicBindings interface)
+  assertEqual "no diagnostics" [] (buildDiagnostics (BuildSucceeded checked))
   where
     sources =
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main { import Lib::Value. answer. }"),
           ("src/Lib/Value.jz", "module Lib::Value { answer = 1. }")
         ]
-    lookupSource path = pure (Map.lookup path sources)
 
 testDependencyExpressionContract :: IO ()
 testDependencyExpressionContract = do
@@ -1799,7 +1316,7 @@ testDependencyExpressionContract = do
     localDependencyExpressionSources =
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-          ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divide 1 0. }")
+          ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
         ]
 
 testAliasIsolationContract :: IO ()
@@ -1832,17 +1349,21 @@ testTransitiveVisibilityContract = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import App::UsesMath.
             subtract.
+            }
             """
           ),
           ( "src/App/UsesMath.jz",
             """
+            module App::UsesMath {
             import Lib::Math as Math.
             use = 0.
+            }
             """
           ),
-          ("src/Lib/Math.jz", "subtract = 2.")
+          ("src/Lib/Math.jz", "module Lib::Math {\nsubtract = 2.\n}")
         ]
 
 testSourcePathContract :: IO ()
@@ -1851,40 +1372,92 @@ testSourcePathContract = do
   assertEqual "error count" 1 (length (compileErrors result))
   assertContains
     "dependency primary source path"
-    "src/Lib/Bad.jz:1:1"
+    "E2005 src/Lib/Bad.jz:3:5"
     (renderFirstCompileError result)
   assertContains
     "dependency related source path"
-    "related src/Lib/Bad.jz:2:1"
+    "declared signature src/Lib/Bad.jz:2:1"
     (renderFirstCompileError result)
   where
     sources =
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Bad (x).
             x.
+            }
             """
           ),
           ( "src/Lib/Bad.jz",
             """
-            x :: Int.
+            module Lib::Bad {
+            x : Int.
             x = True.
+            }
             """
           )
         ]
 
+testImportSourceOrder :: IO ()
+testImportSourceOrder = do
+  let library =
+        Text.unlines
+          [ "module Lib (value answer, type Box(..), class C, (%%)) {",
+            "operator %% tier 2. (%%) = \\(a,b) -> __kernel_addInt64 a b.",
+            "data Box = Box Int.",
+            "class C(a) { c : a -> Int. }.",
+            "impl C(Int) { c = \\(x) -> x. }.",
+            "answer = 42.",
+            "}"
+          ]
+      sources body = Map.fromList [("src/Lib.jz", library), ("src/App/Main.jz", body)]
+      earlyUses =
+        [ "answer. import Lib.",
+          "get = \\() -> answer. import Lib. get ().",
+          "M::answer. import Lib as M.",
+          "get = \\() -> M::answer. import Lib as M. get ().",
+          "x : Box. x = Box 1. import Lib.",
+          "unbox = \\(Box x) -> x. import Lib. unbox (Box 1).",
+          "impl C(Bool) { c = \\(x) -> 1. }. import Lib.",
+          "f : @{C(a)}: a -> Int. f = \\(x) -> 1. import Lib.",
+          "1 %% 2. import Lib.",
+          "f : M::Box -> M::Box. import Lib as M. f = \\(x) -> x.",
+          "f = M::answer. import Lib as M. f : Int."
+        ]
+  forM_ earlyUses $ \body -> do
+    result <- compileGraph (sources body)
+    assertEqual ("use before import: " <> body) False (null (compileErrors result))
+  result <-
+    compileGraph
+      ( sources
+          ( Text.unlines
+              [ "local = 1. import Lib.",
+                "box : Box. box = Box answer.",
+                "unbox = \\(Box x) -> c x.",
+                "unbox box %% answer."
+              ]
+          )
+      )
+  assertSingleDiagnosticCode "interspersed import" "E4004" (compileErrors result)
+  laterSignature <-
+    compileGraph
+      ( sources
+          "f = \\(x) -> x. import Lib as M. f : M::Box -> M::Box. f (M::Box 1)."
+      )
+  assertSingleDiagnosticCode "late import before signature" "E4004" (compileErrors laterSignature)
+
 runGraph :: Map.Map FilePath Text -> IO RunResult
 runGraph sources =
-  runModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] lookupSource
+  runModuleGraph noPreludeOptions disabledRuntimeHost resolverConfig (testModulePath "App::Main") lookupSource
   where
-    lookupSource path = pure (Map.lookup path sources)
+    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 compileGraph :: Map.Map FilePath Text -> IO CompileResult
 compileGraph sources =
-  compileModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] lookupSource
+  compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") lookupSource
   where
-    lookupSource path = pure (Map.lookup path sources)
+    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 renderFirstCompileError :: CompileResult -> Text
 renderFirstCompileError result =
@@ -1895,35 +1468,312 @@ renderFirstCompileError result =
 resolverConfig :: ModuleResolutionConfig
 resolverConfig = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
 
-testPrelude :: PreludeArtifact 'Resolved
-testPrelude =
-  PreludeArtifact
-    { preludeIdentity =
-        moduleIdentity
-          (nominalModulePath ("Prelude" :| []))
-          (mkSourceFile "<module-pipeline-test-prelude>"),
-      preludeModule = Nothing
-    }
+testImportedMarkedOccurrences :: IO ()
+testImportedMarkedOccurrences =
+  forM_
+    [ ("scalar : Int. scalar = value!.", []),
+      ("scalar : Int. scalar = value!. callable : Int -> Int. callable = value!.", ["E1010"]),
+      ("callable : Int -> Int. callable = value!. scalar : Int. scalar = value!.", ["E1010"]),
+      ("scalar = value! @Int. callable = value! @(Int -> Int).", ["E1010"]),
+      ("saved! = emit!. pure = \\(item) -> item. emit! 1.", [])
+    ]
+    $ \(body, expected) -> do
+      result <-
+        compileGraph $
+          Map.fromList
+            [ ("src/App/Main.jz", "module App::Main { import Lib::Effects (value!, emit!). " <> body <> " }"),
+              ("src/Lib/Effects.jz", "module Lib::Effects (value!, emit!) { loop = \\(item) -> loop item. value! = loop (). emit! = \\(item) -> item. }")
+            ]
+      assertEqual "per-occurrence imported marker rule" expected (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
+
+testResolutionOwnsSourceErrors :: IO ()
+testResolutionOwnsSourceErrors =
+  forM_
+    [ ("missing.", "E1001"),
+      ("first = second. second = first. first.", "E2021")
+    ]
+    $ \(body, expected) ->
+      case resolveModuleFixture identity [] ("module App::Main { " <> body <> " }") of
+        Left diagnostic -> assertEqual "resolution-owned error" expected (diagnosticCodeText (diagnosticCode diagnostic))
+        Right _ -> fail "resolution accepted a known source error"
+  where
+    identity = moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")
+
+testExportWarningRoots :: IO ()
+testExportWarningRoots = do
+  warnings <- either (fail . show) pure (resolveWarningSettings ["-Wunused-binding"] Nothing Nothing Nothing)
+  let source = "module App::Main (public) { helper = \\(x) -> x. public = \\(x) -> helper x. dead = \\(x) -> dead x. }"
+  result <-
+    compileModuleGraph
+      (noPreludeOptions {compilerWarnings = warnings})
+      resolverConfig
+      (testModulePath "App::Main")
+      (\_ -> pure (SourceLoaded source))
+  assertEqual "export roots compile" [] (compileErrors result)
+  assertEqual "only private dead function warns" [Just "dead"] (map diagnosticSubject (compileWarnings result))
+
+testModuleFailureDiagnostics :: IO ()
+testModuleFailureDiagnostics = do
+  forM_ ["-Wunused-binding", "-Werror=unused-binding"] $ \flag -> do
+    warnings <- either (fail . show) pure (resolveWarningSettings [flag] Nothing Nothing Nothing)
+    checkedLoads <- newIORef []
+    builtLoads <- newIORef []
+    let entry = testModulePath "App::Main"
+        load trace path = do
+          modifyIORef' trace (path :)
+          pure (maybe SourceMissing SourceLoaded (Map.lookup path sources))
+    checked <- compileModuleGraph (noPreludeOptions {compilerWarnings = warnings}) resolverConfig entry (load checkedLoads)
+    result <-
+      buildModuleProgram
+        warnings
+        PreludeAbsent
+        resolverConfig
+        entry
+        (load builtLoads)
+    assertEqual "both outputs report the same diagnostics" (buildDiagnostics result) (compileDiagnostics checked)
+    fullTrace <- readIORef builtLoads
+    assertEqual "both outputs load the same sources in order" fullTrace =<< readIORef checkedLoads
+    case result of
+      BuildSucceeded {} -> fail "failed modules published a checked program"
+      BuildRejected diagnostics -> do
+        assertEqual
+          "independent failures and warning survive, blocked modules report nothing"
+          ( Map.fromList
+              [ (Just "src/A/Bad.jz", True),
+                (Just "src/B/Other.jz", True),
+                (Just "src/Z/Good.jz", flag == "-Werror=unused-binding")
+              ]
+          )
+          ( Map.fromList
+              [ (spanSourcePath <=< diagnosticPrimarySpan $ diagnostic, isErrorDiagnostic diagnostic)
+              | diagnostic <- diagnostics
+              ]
+          )
+        assertEqual
+          "successful-module warning survives"
+          [Just "dead"]
+          [diagnosticSubject diagnostic | diagnostic <- diagnostics, (spanSourcePath <=< diagnosticPrimarySpan) diagnostic == Just "src/Z/Good.jz"]
+        assertEqual "all three independent reports remain" 3 (length diagnostics)
+  where
+    sources =
+      Map.fromList
+        [ ("src/App/Main.jz", "module App::Main { import Z::Good. import A::Blocked. import B::Other. 7. }"),
+          ("src/Z/Good.jz", "module Z::Good (answer) { answer = 1. dead = \\(x) -> x. }"),
+          ("src/A/Bad.jz", "module A::Bad (answer) { answer : Bool. answer = 1. }"),
+          ( "src/A/Blocked.jz",
+            "module A::Blocked (answer2) { import A::Bad (answer). answer2 = answer. 1 True. }"
+          ),
+          ("src/B/Other.jz", "module B::Other { other = 1 True. }")
+        ]
 
 nominalModulePath :: NonEmpty Text -> ModulePath
 nominalModulePath = mkModulePath . fmap mkIdentifier
 
 testFacadeIdentity :: IO ()
 testFacadeIdentity = do
-  (_, analyzed) <- analyzeFixtureProgram sources
-  original <- lookupInterface analyzed "Original"
-  facade <- lookupInterface analyzed "API"
-  assertEqual "same reference and scheme" (interfaceValueBindings original) (interfaceValueBindings facade)
-  assertEqual "abstract definition retains parameter kind" (interfaceDataTypes original) (interfaceDataTypes facade)
-  assertEqual "same original published names" (interfacePublicNames original) (interfacePublicNames facade)
-  assertEqual "no constructor leaks" Set.empty (Set.filter ((== ConstructorNamespace) . moduleExportNamespace) (exportInventoryEntries (interfacePublicExports facade)))
+  _ <- buildFixtureProgram sources
+  let (originalInterface, facadeInterface) =
+        evalState
+          ( do
+              original <- inspectModule sources [] "Lib::Original"
+              facade <- inspectModule sources [original] "Lib::API"
+              pure (compiledModuleInterface (snd original), compiledModuleInterface (snd facade))
+          )
+          initialLoweringState
+  assertEqual "same reference and scheme" (publicBindings originalInterface) (publicBindings facadeInterface)
+  assertEqual
+    "abstract definition retains parameter kind"
+    (nominalSnapshot (Map.elems (declarationDataTypes (interfaceEnvironment originalInterface))))
+    (nominalSnapshot (Map.elems (declarationDataTypes (interfaceEnvironment facadeInterface))))
+  assertEqual
+    "same original published names"
+    (exportTargets ((interfaceNames originalInterface)))
+    (exportTargets ((interfaceNames facadeInterface)))
+  assertEqual "no constructor leaks" Set.empty $
+    Set.filter ((== ConstructorNamespace) . moduleExportNamespace) $
+      exportInventoryEntries ((interfaceNames facadeInterface))
   where
-    lookupInterface program name = case lookupCoreModule (nominalModulePath ("Lib" :| [name])) program of
-      Just coreModule -> pure (analyzedInterface coreModule)
-      Nothing -> fail "missing facade fixture module"
     sources =
       Map.fromList
         [ ("src/Lib/Original.jz", "module Lib::Original (value answer, type Box) { data Box a = Box a. answer = 42. }"),
           ("src/Lib/API.jz", "module Lib::API (value A::answer, type A::Box) { import Lib::Original as A. }"),
-          ("src/App/Main.jz", "module App::Main { import Lib::API as API. identity :: API::Box(Int) -> API::Box(Int). identity = \\(x) -> x. API::answer. }")
+          ("src/App/Main.jz", "module App::Main { import Lib::API as API. identity : API::Box(Int) -> API::Box(Int). identity = \\(x) -> x. API::answer. }")
         ]
+
+testStructuralDependencyEffects :: IO ()
+testStructuralDependencyEffects = do
+  calls <- newIORef []
+  result <-
+    runModuleGraph
+      noPreludeOptions
+      (recordingHost calls)
+      resolverConfig
+      (testModulePath "App::Main")
+      (\path -> pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources))
+  assertEqual "structural dependency compile errors" [] (runCompileErrors result)
+  assertEqual "structural dependency runtime errors" [] (runRuntimeErrors result)
+  assertEqual "closures retain each dependency's private definition" (Just "(1, 2)") (runOutput result)
+  assertEqual "demand order, one initialization and no dependency expressions" ["A1", "A::B"] =<< readIORef calls
+  where
+    sources =
+      Map.fromList
+        [ ( "src/App/Main.jz",
+            "module App::Main { import A1 as Z. import A::B as A. "
+              <> "Z::ready!. A::ready!. Z::ready!. (A::read (), Z::read ()). }"
+          ),
+          ( "src/A/B.jz",
+            "module A::B (read, ready!) { secret = 1. read = \\(x) -> secret. "
+              <> "ready! = __kernel_writeStdoutRaw! \"A::B\". __kernel_writeStdoutRaw! \"ignored A::B\". }"
+          ),
+          ( "src/A1.jz",
+            "module A1 (read, ready!) { secret = 2. read = \\(x) -> secret. "
+              <> "ready! = __kernel_writeStdoutRaw! \"A1\". __kernel_writeStdoutRaw! \"ignored A1\". }"
+          )
+        ]
+
+testForwardInitializationEffects :: IO ()
+testForwardInitializationEffects = do
+  calls <- newIORef []
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      (recordingHost calls)
+      "first! = later!. __kernel_writeStdoutRaw! \"middle\". later! = __kernel_writeStdoutRaw! \"init\". later!."
+  assertEqual "forward initialization compile errors" [] (runCompileErrors result)
+  assertEqual "forward initialization runtime errors" [] (runRuntimeErrors result)
+  assertEqual "initialization runs once before the demanded use" ["init", "middle"] =<< readIORef calls
+
+testInterleavedRecursiveEffects :: IO ()
+testInterleavedRecursiveEffects = do
+  calls <- newIORef []
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      (recordingHost calls)
+      """
+      first! = if True then __kernel_writeStdoutRaw! "first" else second!.
+      __kernel_writeStdoutRaw! "middle".
+      second! = if True then __kernel_writeStdoutRaw! "second" else first!.
+      second!.
+      """
+  assertEqual "interleaved recursion compile errors" [] (runCompileErrors result)
+  assertEqual "interleaved recursion runtime errors" [] (runRuntimeErrors result)
+  assertEqual "SCC members do not move across actions" ["first", "middle", "second"] =<< readIORef calls
+
+testInitializerSourceOwnership :: IO ()
+testInitializerSourceOwnership = forM_ [False, True] $ \keep -> do
+  (actions, retained, weak) <- makeInitializerRoot keep 512
+  performGC
+  performGC
+  collected <- isNothing <$> deRefWeak weak
+  assertEqual "only the explicit control keeps resolved source" (not keep) collected
+  assertEqual "retained actions remain usable" 2 (length actions)
+  forM_ actions $ \case
+    InitializeBinding binder -> void (evaluate binder)
+    Evaluate body -> void (evaluate (checkedForm body))
+  case retained of
+    Nothing -> pure ()
+    Just body -> void (evaluate (expressionNode body))
+
+makeInitializerRoot :: Bool -> Int -> IO ([CheckedAction], Maybe (Expr 'Resolved), Weak (Expr 'Resolved))
+makeInitializerRoot keep width = do
+  (body, checked) <- makeCheckedBodyFixture width
+  weak <- mkWeakPtr body Nothing
+  actions <- evaluate (checkedActions (Inference.checkedModuleScope checked))
+  retained <- evaluate (if keep then Just body else Nothing)
+  pure (actions, retained, weak)
+{-# NOINLINE makeInitializerRoot #-}
+
+makeCheckedExpressionRoot :: Bool -> Int -> IO (CheckedExpr, Maybe (Expr 'Resolved), Weak (Expr 'Resolved))
+makeCheckedExpressionRoot keep width = do
+  (body, checked) <- makeCheckedBodyFixture width
+  weak <- mkWeakPtr body Nothing
+  tree <- evaluate $ case checkedBindings (Inference.checkedModuleScope checked) of
+    binding : _ -> checkedBindingBody binding
+    _ -> invariantFailure "missing checked binding fixture"
+  retained <- evaluate (if keep then Just body else Nothing)
+  pure (tree, retained, weak)
+{-# NOINLINE makeCheckedExpressionRoot #-}
+
+makeCheckedBodyFixture :: Int -> IO (Expr 'Resolved, Inference.CheckedModule)
+makeCheckedBodyFixture width = do
+  let source = "payload = [" <> Text.intercalate "," (replicate width "True") <> "]. True. False."
+  unit <- either (fail . show) pure (prepareSource (StandaloneInput SourceIdentity.standaloneSourceFile) source)
+  resolved <- either (fail . show) pure (resolveStandaloneModule mempty unit)
+  body <- evaluate $ case [binding | BindingGroup _ (binding :| []) <- scopeGroups (resolvedModuleScope resolved)] of
+    binding : _ -> resolvedBindingExpression binding
+    _ -> invariantFailure "missing source binding fixture"
+  checked <- case Inference.checkResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved of
+    CheckRejected reports -> fail (show reports)
+    CheckComplete _ value -> evaluate value
+  pure (body, checked)
+{-# NOINLINE makeCheckedBodyFixture #-}
+
+-- Perturb source names and graph shape together. All variants pass through
+-- resolution, checked certification, preparation and a fresh execution.
+testIntegrationTransformations :: IO ()
+testIntegrationTransformations =
+  mapM_
+    checkVariant
+    [(depth, alias, renamed, extra) | depth <- [0, 1, 3], alias <- ["A", "Renamed"], renamed <- [False, True], extra <- [False, True]]
+  where
+    checkVariant (depth, alias, renamed, extra) = do
+      let callable = if renamed then "project!" else "call!"
+          parameter = if renamed then "candidate" else "item"
+          moduleName 0 = "Original"
+          moduleName level = "Facade" <> Text.pack (show (level :: Int))
+          original =
+            "module Original { data Box a = Box a. class Extract(a) { extract : a -> Int. }. "
+              <> "impl Extract(Box(Int)) { extract = \\(box) -> case box of { | Box x -> x. }. }. "
+              <> callable
+              <> " : @{Extract(a)}: a -> Int. "
+              <> callable
+              <> " = \\("
+              <> parameter
+              <> ") -> Extract::extract "
+              <> parameter
+              <> ". }"
+          facade level =
+            "module "
+              <> moduleName level
+              <> " (class Up::Extract, type Up::Box(..), value Up::"
+              <> callable
+              <> ") { import "
+              <> moduleName (level - 1)
+              <> " as Up. }"
+          entry =
+            "module App::Main { import "
+              <> moduleName depth
+              <> " as "
+              <> alias
+              <> ". "
+              <> (if extra then "import Unrelated. " else "")
+              <> "invoke! = "
+              <> alias
+              <> "::"
+              <> callable
+              <> ". case "
+              <> alias
+              <> "::Box 7 of { | "
+              <> alias
+              <> "::Box "
+              <> parameter
+              <> " -> invoke! ("
+              <> alias
+              <> "::Box "
+              <> parameter
+              <> "). }. }"
+          sources =
+            Map.fromList $
+              [ ("src/Original.jz", original),
+                ("src/App/Main.jz", entry),
+                ("src/Unrelated.jz", "module Unrelated { class Other(a) { other : a -> a. }. impl Other(Bool) { other = \\(x) -> x. }. }")
+              ]
+                <> [("src/" <> Text.unpack (moduleName level) <> ".jz", facade level) | level <- [1 .. depth]]
+          label = Text.pack (show (depth, alias, renamed, extra))
+      result <- runGraph sources
+      assertEqual (label <> " compile") [] (runCompileErrors result)
+      assertEqual (label <> " runtime") [] (runRuntimeErrors result)
+      assertEqual (label <> " output") (Just "7") (runOutput result)

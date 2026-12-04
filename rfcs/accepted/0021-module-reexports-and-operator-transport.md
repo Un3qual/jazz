@@ -144,30 +144,23 @@ remain for operators that do not conflict with imports.
 
 ### Module discovery and diagnostics
 
-Imports remain module-scoped, including imports written after a use. The compiler
-discovers module headers and imports before parsing expression bodies, resolves
-dependencies, then parses each body once with its imported operator environment.
-Local operator declarations continue updating that environment in source order.
-This does not require imports to move to the beginning of existing source files.
-
-Discovery reads the token stream and uses the same header/import grammar as the
-full parser. Its import result also supplies parser alias visibility, including
-aliases imported after use, replacing the separate alias pre-scan. It does not
-group expressions with provisional precedence. Full parsing owns body syntax,
-binding IDs, and local operator declarations. Import discovery never follows an
-import-looking token inside a nested expression,
-string, character literal, or comment.
+The accepted parse-first amendment requires imports to form a prefix before
+other module statements. Imported names remain module-scoped. The compiler
+parses each module once, including its body, before following its parsed
+imports. Expression syntax preserves operator chains for resolution, where
+imported fixities apply throughout the module and local declarations update
+the operator environment in source order. See the
+[module resolution reference](../../docs/reference/module-resolution.md).
 
 The dependency graph remains acyclic, traversed deterministically by module
 name. A cycle through a facade is still an ordinary module cycle. Export
 resolution occurs after dependencies are available, so no export fixpoint or
 separate re-export graph is required.
 
-Error selection follows the new dependency boundary: source loading/tokenizing
-and header/import syntax precede dependency discovery; dependency failures
-precede body parsing; public-export validation follows body/name discovery.
-This can report a dependency failure before an unrelated importer-body syntax
-error. Within each phase retain existing source order and structured spans.
+Source loading and full module syntax precede dependency discovery. An
+importer's body syntax error takes precedence over a missing dependency.
+Public-export validation follows body and name resolution. Within each phase
+retain existing source order and structured spans.
 
 Use the existing diagnostic families: `E4003` for cycles, `E4004` for module
 syntax, current import collision/visibility codes for imported operators and
@@ -261,4 +254,4 @@ operator characters, package resolution, cyclic modules, and effect-system
 changes require separate contracts.
 
 Implementation ownership, Haskell feature research, test cases, and execution
-steps live in the [implementation plan](../../.codex/plans/2026-09-15-module-reexports-and-operator-transport.md).
+steps are indexed in the [integration record](../../.codex/plans/compiler-integration.md#module-apis-and-operators).

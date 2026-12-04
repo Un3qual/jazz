@@ -1,96 +1,41 @@
-{-# LANGUAGE DerivingStrategies #-}
-
 -- | Internal type model shared by inference subsystems.
 module Jazz.Compiler.TypeInference.Types
-  ( ClassMethodType (..),
-    ClassDefinition (..),
-    ConstructorArgumentType (..),
-    DataTypeBinding (..),
-    ExpressionType,
-    ImplementationTemplate (..),
-    implementationTarget,
-    InferenceVariable (..),
-    IntegerLiteralRange (..),
-    NumericConstraint (..),
-    QuantifiedVariables,
-    ScopeCapabilityFacts (..),
-    SemanticType (..),
+  ( ExpressionType,
     TypeBinding,
-    SemanticBinding (..),
-    TypeEnv,
-    TypeEnvKey (..),
-    typeEnvBindingKey,
-    typeEnvReferenceKey,
     TypeScheme,
-    SemanticScheme (..),
     TypeSchemeConstraint,
-    SchemeConstraint (..),
-    TypeSchemePrimitiveConstraint,
-    SchemePrimitiveConstraint (..),
-    emptyScopeCapabilityFacts,
-    instantiateDeclarationType,
-    quantifiedVariablesFromPreferred,
-    quantifiedVariablesMembershipSet,
-    quantifiedVariablesOrderedList,
+    TypeEnv,
+    insertResolvedTypeBinding,
   )
 where
 
 import Data.Map.Strict (Map)
-import Jazz.Compiler.CoreIdentity (ResolvedNodeFacts, ResolvedReference, resolvedBinderReference, resolvedValueReference)
-import Jazz.Compiler.Name
-  ( ResolvedName,
-  )
+import qualified Data.Map.Strict as Map
+import Jazz.Compiler.Identity (Declaration (..), ResolvedBinder (..), ResolvedReference)
 import Jazz.Compiler.SemanticDeclarations
-  ( ClassDefinition (..),
-    ClassMethodType (..),
-    ConstructorArgumentType (..),
-    DataTypeBinding (..),
-    ImplementationTemplate (..),
-    IntegerLiteralRange (..),
-    NumericConstraint (..),
-    QuantifiedVariables,
-    SchemeConstraint (..),
-    SchemePrimitiveConstraint (..),
-    ScopeCapabilityFacts (..),
-    SemanticBinding (..),
-    SemanticScheme (..),
-    emptyScopeCapabilityFacts,
-    implementationTarget,
-    instantiateDeclarationType,
-    quantifiedVariablesFromPreferred,
-    quantifiedVariablesMembershipSet,
-    quantifiedVariablesOrderedList,
+  ( NominalType,
+    SchemeConstraint,
+    SemanticBinding (ConstructorTypeBinding),
+    SemanticScheme,
   )
-import Jazz.Compiler.TypeRepresentation (InferenceVariable (..), SemanticType (..))
+import Jazz.Compiler.TypeRepresentation (InferenceVariable, SemanticType)
 
-type ExpressionType = SemanticType ResolvedName InferenceVariable
+type ExpressionType = SemanticType NominalType InferenceVariable
 
 type TypeBinding = SemanticBinding InferenceVariable
 
 type TypeScheme = SemanticScheme InferenceVariable
 
-type TypeSchemePrimitiveConstraint = SchemePrimitiveConstraint ExpressionType
-
 type TypeSchemeConstraint = SchemeConstraint ExpressionType
 
--- The spelling is retained for diagnostic and public-interface projection.
--- Environment equality and ordering use only the selected reference identity.
-data TypeEnvKey = TypeEnvKey
-  { typeEnvReference :: ResolvedReference,
-    typeEnvName :: ResolvedName
-  }
-  deriving stock (Show)
+type TypeEnv = Map ResolvedReference TypeBinding
 
-instance Eq TypeEnvKey where
-  left == right = typeEnvReference left == typeEnvReference right
-
-instance Ord TypeEnvKey where
-  compare left right = compare (typeEnvReference left) (typeEnvReference right)
-
-type TypeEnv = Map TypeEnvKey TypeBinding
-
-typeEnvBindingKey :: ResolvedNodeFacts -> ResolvedName -> TypeEnvKey
-typeEnvBindingKey facts name = TypeEnvKey (resolvedBinderReference facts name) name
-
-typeEnvReferenceKey :: ResolvedNodeFacts -> ResolvedName -> TypeEnvKey
-typeEnvReferenceKey facts name = TypeEnvKey (resolvedValueReference facts name) name
+-- Shadowed values leave the type environment. A constructor can still be named
+-- by a pattern even when a nested value shadows its expression name.
+insertResolvedTypeBinding :: ResolvedBinder -> TypeBinding -> TypeEnv -> TypeEnv
+insertResolvedTypeBinding binder binding =
+  Map.insert (declarationReference (binderDeclaration binder)) binding
+    . maybe id (Map.update retainConstructor) (binderShadowedReference binder)
+  where
+    retainConstructor constructor@ConstructorTypeBinding {} = Just constructor
+    retainConstructor _ = Nothing

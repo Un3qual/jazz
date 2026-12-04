@@ -7,9 +7,9 @@ module Stdlib::LinearCollections::Queue {
   firstVersion = Queue::enqueue empty "a".
   secondVersion = Queue::enqueue firstVersion "b".
   all = Queue::enqueueAll firstVersion ["b", "c"].
-  dequeueView = \(result) -> case result {
-    | Nothing -> Nothing
-    | Just (item, remaining) -> Just (item, Queue::toList remaining)
+  dequeueView = \(result) -> case result of {
+    | Nothing -> Nothing.
+    | Just (item, remaining) -> Just (item, Queue::toList remaining).
   }.
   pairs = Queue::fromList [(1, "x"), (2, "y")].
   (Queue::toList empty, Queue::size empty, Queue::isEmpty empty,

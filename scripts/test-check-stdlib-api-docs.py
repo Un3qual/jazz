@@ -40,7 +40,7 @@ class StandardLibraryApiDocsTests(unittest.TestCase):
     def test_accepts_documented_public_value_with_exact_signature(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: (a -> b) -> Sample(a) -> Sample(b).
+  sampleMap : (a -> b) -> Sample(a) -> Sample(b).
   sampleMap = transform.
 }
 """,
@@ -49,7 +49,7 @@ class StandardLibraryApiDocsTests(unittest.TestCase):
 ## `sampleMap`
 
 ```jazz title="API \\"quoted jazz-signature\\" sample" jazz-signature
-sampleMap :: (a -> b) -> Sample(a) -> Sample(b).
+sampleMap : (a -> b) -> Sample(a) -> Sample(b).
 ```
 
 Transforms the contained value.
@@ -60,14 +60,14 @@ Transforms the contained value.
     def test_reports_missing_value_heading(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
             """# Sample
 
 ```jazz jazz-signature
-sampleMap :: a -> a.
+sampleMap : a -> a.
 ```
 """,
         )
@@ -76,7 +76,7 @@ sampleMap :: a -> a.
     def test_reports_missing_signature_fence(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -92,7 +92,7 @@ Transforms a value.
     def test_reports_stale_signature(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -101,7 +101,7 @@ Transforms a value.
 ## `sampleMap`
 
 ```jazz jazz-signature
-sampleMap :: a -> Bool.
+sampleMap : a -> Bool.
 ```
 """,
         )
@@ -140,9 +140,9 @@ sampleMap :: a -> Bool.
     def test_ignores_private_helpers(self) -> None:
         violations = self.check(
             """module Sample (value publicValue) {
-  privateHelper :: a -> a.
+  privateHelper : a -> a.
   privateHelper = value.
-  publicValue :: a -> a.
+  publicValue : a -> a.
   publicValue = privateHelper.
 }
 """,
@@ -151,7 +151,7 @@ sampleMap :: a -> Bool.
 ## `publicValue`
 
 ```jazz jazz-signature
-publicValue :: a -> a.
+publicValue : a -> a.
 ```
 """,
         )
@@ -160,7 +160,7 @@ publicValue :: a -> a.
     def test_rejects_exact_signature_in_an_ordinary_jazz_fence(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -169,7 +169,7 @@ publicValue :: a -> a.
 ## `sampleMap`
 
 ```jazz
-sampleMap :: a -> a.
+sampleMap : a -> a.
 ```
 """,
         )
@@ -178,7 +178,7 @@ sampleMap :: a -> a.
     def test_rejects_near_match_signature_metadata(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -187,7 +187,7 @@ sampleMap :: a -> a.
 ## `sampleMap`
 
 ```jazz not-jazz-signature
-sampleMap :: a -> a.
+sampleMap : a -> a.
 ```
 """,
         )
@@ -196,7 +196,7 @@ sampleMap :: a -> a.
     def test_rejects_signature_marker_text_inside_a_quoted_value(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -205,7 +205,7 @@ sampleMap :: a -> a.
 ## `sampleMap`
 
 ```jazz title="ordinary jazz-signature sample"
-sampleMap :: a -> a.
+sampleMap : a -> a.
 ```
 ''',
         )
@@ -214,7 +214,7 @@ sampleMap :: a -> a.
     def test_rejects_uppercase_signature_marker(self) -> None:
         violations = self.check(
             """module Sample (value sampleMap) {
-  sampleMap :: a -> a.
+  sampleMap : a -> a.
   sampleMap = value.
 }
 """,
@@ -223,7 +223,7 @@ sampleMap :: a -> a.
 ## `sampleMap`
 
 ```jazz JAZZ-SIGNATURE
-sampleMap :: a -> a.
+sampleMap : a -> a.
 ```
 """,
         )
@@ -253,7 +253,7 @@ sampleMap :: a -> a.
                 "\n".join(
                     [f"## `{name}`" for name in checker.PRELUDE_HEADINGS]
                     + [
-                        f"\n```jazz jazz-signature\n{name} :: {signature}.\n```"
+                        f"\n```jazz jazz-signature\n{name} : {signature}.\n```"
                         for name, signature in checker.PRELUDE_SIGNATURES.items()
                     ]
                 ),

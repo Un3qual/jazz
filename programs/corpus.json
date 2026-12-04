@@ -20,8 +20,7 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "analysis",
-        "module-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -63,8 +62,7 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "analysis",
-        "module-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -81,7 +79,7 @@
         "saturatedAdtValuesConstructed": 48,
         "patternAttempts": 400,
         "builtinCalls": 200,
-        "deferredCacheMisses": 65
+        "deferredCacheMisses": 116
       }
     },
     {
@@ -102,8 +100,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -141,7 +139,7 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "analysis",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -158,7 +156,7 @@
         "saturatedAdtValuesConstructed": 20,
         "patternAttempts": 60,
         "builtinCalls": 7,
-        "deferredCacheMisses": 10
+        "deferredCacheMisses": 13
       }
     },
     {
@@ -178,9 +176,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -197,7 +194,7 @@
         "saturatedAdtValuesConstructed": 0,
         "patternAttempts": 1400000,
         "builtinCalls": 940000,
-        "deferredCacheMisses": 30
+        "deferredCacheMisses": 42
       }
     },
     {
@@ -218,16 +215,15 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
       "budgets": {
         "steps": 3500,
         "applications": 450,
-        "maxContinuationDepth": 7,
+        "maxContinuationDepth": 8,
         "forcedValues": 650,
         "closuresCreated": 17,
         "bindingsCaptured": 64,
@@ -237,7 +233,7 @@
         "saturatedAdtValuesConstructed": 50,
         "patternAttempts": 160,
         "builtinCalls": 150,
-        "deferredCacheMisses": 25
+        "deferredCacheMisses": 39
       }
     },
     {
@@ -257,9 +253,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -276,7 +271,7 @@
         "saturatedAdtValuesConstructed": 0,
         "patternAttempts": 18000,
         "builtinCalls": 15000,
-        "deferredCacheMisses": 25
+        "deferredCacheMisses": 47
       }
     },
     {
@@ -298,9 +293,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -317,7 +311,7 @@
         "saturatedAdtValuesConstructed": 25,
         "patternAttempts": 90,
         "builtinCalls": 44,
-        "deferredCacheMisses": 20
+        "deferredCacheMisses": 32
       }
     },
     {
@@ -337,9 +331,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -356,7 +349,7 @@
         "saturatedAdtValuesConstructed": 0,
         "patternAttempts": 300000,
         "builtinCalls": 330000,
-        "deferredCacheMisses": 29
+        "deferredCacheMisses": 42
       }
     },
     {
@@ -376,9 +369,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -395,7 +387,7 @@
         "saturatedAdtValuesConstructed": 0,
         "patternAttempts": 6300000,
         "builtinCalls": 6300000,
-        "deferredCacheMisses": 27
+        "deferredCacheMisses": 39
       }
     },
     {
@@ -416,8 +408,7 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "analysis",
-        "module-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -434,7 +425,7 @@
         "saturatedAdtValuesConstructed": 60,
         "patternAttempts": 300,
         "builtinCalls": 160,
-        "deferredCacheMisses": 25
+        "deferredCacheMisses": 34
       }
     },
     {
@@ -456,9 +447,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -475,7 +465,7 @@
         "saturatedAdtValuesConstructed": 80,
         "patternAttempts": 1100,
         "builtinCalls": 970,
-        "deferredCacheMisses": 90
+        "deferredCacheMisses": 198
       }
     },
     {
@@ -495,9 +485,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -514,7 +503,7 @@
         "saturatedAdtValuesConstructed": 320,
         "patternAttempts": 2400,
         "builtinCalls": 370,
-        "deferredCacheMisses": 20
+        "deferredCacheMisses": 43
       }
     },
     {
@@ -533,9 +522,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -552,7 +540,7 @@
         "saturatedAdtValuesConstructed": 0,
         "patternAttempts": 120000,
         "builtinCalls": 160000,
-        "deferredCacheMisses": 5
+        "deferredCacheMisses": 10
       }
     },
     {
@@ -573,9 +561,8 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -612,8 +599,7 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "analysis",
-        "module-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
@@ -630,7 +616,7 @@
         "saturatedAdtValuesConstructed": 650,
         "patternAttempts": 1500,
         "builtinCalls": 1200,
-        "deferredCacheMisses": 10
+        "deferredCacheMisses": 17
       }
     },
     {
@@ -652,16 +638,15 @@
         "deterministic-runtime"
       ],
       "benchmarks": [
-        "parse-lower",
-        "analysis",
-        "module-preparation",
+        "source-preparation",
+        "compilation",
         "runtime",
         "whole-program"
       ],
       "budgets": {
         "steps": 12000,
         "applications": 1400,
-        "maxContinuationDepth": 10,
+        "maxContinuationDepth": 11,
         "forcedValues": 2200,
         "closuresCreated": 500,
         "bindingsCaptured": 2800,

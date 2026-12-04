@@ -10,7 +10,7 @@ This report examines the compiler's representations, phase boundaries, and movem
 
 The findings come from the current implementation and its call sites. Previous audits, architecture documents, roadmaps, and design decisions were not used as evidence. The report explains structural causes visible in the code; it does not establish when those choices were introduced or attribute them to particular contributors.
 
-No compiler behavior was changed during the audit. Runtime and performance observations below describe code paths, not measured execution results. Relative source links below are live checkout links, with line numbers measured at the revision above; they are not immutable citations and may move as the implementation changes. Use the [pinned source tree](https://github.com/Un3qual/jazz/tree/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler) for the archival snapshot.
+No compiler behavior was changed during the audit. Runtime and performance observations below describe code paths, not measured execution results. Source links below are pinned to the revision above so their line numbers and original paths remain stable as the implementation changes. Use the [pinned source tree](https://github.com/Un3qual/jazz/tree/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler) for the archival snapshot.
 
 ## Assessment
 
@@ -99,7 +99,7 @@ Multiple passes are not inherently a problem. A compiler can have many simple pa
 
 ### Declaration identity evidence
 
-[`ResolvedUserName`](../../src/Jazz/Compiler/Name.hs#L134) contains an origin, namespace, and identifier:
+[`ResolvedUserName`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Name.hs#L134) contains an origin, namespace, and identifier:
 
 ```haskell
 data ResolvedUserName =
@@ -108,11 +108,11 @@ data ResolvedUserName =
 
 There is no local declaration identity in that representation. Two local declarations with the same spelling have the same resolved name. Their occurrences remain distinguishable only through the environment reconstructed at each point in the program.
 
-The resolver's main traversal constructs `Right (resolveExpr ...)`. Its unqualified-name fallback assigns `CurrentModule` even when lookup has not established an existing binding. Unbound-variable diagnostics belong to the later analyzer. See [`resolveExprNames`](../../src/Jazz/Compiler/ModuleResolver/Names.hs#L100) and [`collectExprDiagnostics`](../../src/Jazz/Compiler/Analyzer.hs#L291).
+The resolver's main traversal constructs `Right (resolveExpr ...)`. Its unqualified-name fallback assigns `CurrentModule` even when lookup has not established an existing binding. Unbound-variable diagnostics belong to the later analyzer. See [`resolveExprNames`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/ModuleResolver/Names.hs#L100) and [`collectExprDiagnostics`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Analyzer.hs#L291).
 
-`CoreBinderId` exists, but ordinary variable references do not carry it. Binder IDs are reconstructed during semantic attachment for uses such as explicit-instantiation metadata. [`statementEnvironmentsByPath`](../../src/Jazz/Compiler/TypeInference/Analyzed.hs#L597) rebuilds visible binder environments and computes recursive groups during attachment.
+`CoreBinderId` exists, but ordinary variable references do not carry it. Binder IDs are reconstructed during semantic attachment for uses such as explicit-instantiation metadata. [`statementEnvironmentsByPath`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Analyzed.hs#L597) rebuilds visible binder environments and computes recursive groups during attachment.
 
-The runtime environment remains [`Map ResolvedName RuntimeCell`](../../src/Jazz/Compiler/Runtime/Types.hs#L392).
+The runtime environment remains [`Map ResolvedName RuntimeCell`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Types.hs#L392).
 
 ### Cost of rediscovering declarations
 
@@ -142,7 +142,7 @@ This is the broadest simplification opportunity because it affects inference, di
 
 ### Preserved surface forms
 
-The surface/core split performs useful transformations. Multiple lambda parameters and pattern lambdas become simpler forms. However, [`Expr`](../../src/Jazz/Compiler/AST.hs#L147) and [`Statement`](../../src/Jazz/Compiler/AST.hs#L184) preserve many source-level distinctions through the analyzed phase:
+The surface/core split performs useful transformations. Multiple lambda parameters and pattern lambdas become simpler forms. However, [`Expr`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/AST.hs#L147) and [`Statement`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/AST.hs#L184) preserve many source-level distinctions through the analyzed phase:
 
 - Operator values and textual binary operators.
 - Left and right sections.
@@ -151,7 +151,7 @@ The surface/core split performs useful transformations. Multiple lambda paramete
 - Class and implementation declarations.
 - Module/import statements in the standalone path.
 
-The lowerer converts infix `$` to application, but otherwise directly preserves binary operators and sections. See [`lowerSurfaceExprWithoutCostCentre`](../../src/Jazz/Compiler/Parser/Lower.hs#L430).
+The lowerer converts infix `$` to application, but otherwise directly preserves binary operators and sections. See [`lowerSurfaceExprWithoutCostCentre`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Parser/Lower.hs#L430).
 
 Expression inference recognizes ordinary applications, builtin operator application spines, operator aliases, section application fallbacks, and qualified-method applications. Runtime values and continuation frames retain corresponding distinctions.
 
@@ -175,11 +175,11 @@ This could be achieved by strengthening the existing analyzed representation. Ad
 
 ### Static and runtime selection evidence
 
-[`selectQualifiedMethodCandidate`](../../src/Jazz/Compiler/TypeInference/Capabilities.hs#L1256) tries implementations, computes compatible matches, prefers exact matches, and records selected evidence.
+[`selectQualifiedMethodCandidate`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Capabilities.hs#L1256) tries implementations, computes compatible matches, prefers exact matches, and records selected evidence.
 
-Exact matching can depend on the argument expression as well as its inferred type. The helpers beginning around [`scalarApplicationRuntimeHint`](../../src/Jazz/Compiler/TypeInference/Capabilities.hs#L1395) inspect applications, lists, constructors, conditionals, cases, and blocks. They maintain local hints and associate signatures with bindings to predict runtime representation.
+Exact matching can depend on the argument expression as well as its inferred type. The helpers beginning around [`scalarApplicationRuntimeHint`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Capabilities.hs#L1395) inspect applications, lists, constructors, conditionals, cases, and blocks. They maintain local hints and associate signatures with bindings to predict runtime representation.
 
-Runtime qualified-method values retain a method signature, a class type variable, candidate implementations, and captured arguments. [`preferredRuntimeMethodCandidates`](../../src/Jazz/Compiler/Runtime/Semantics.hs#L1178) independently filters compatible candidates and prefers exact candidates. [`applyQualifiedMethodWithHost`](../../src/Jazz/Compiler/Runtime/Engine.hs#L2573) can report no matching body or ambiguous bodies.
+Runtime qualified-method values retain a method signature, a class type variable, candidate implementations, and captured arguments. [`preferredRuntimeMethodCandidates`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Semantics.hs#L1178) independently filters compatible candidates and prefers exact candidates. [`applyQualifiedMethodWithHost`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L2573) can report no matching body or ambiguous bodies.
 
 Compiler-selected evidence is used: runtime `SupplyEvidence` filters the candidate collection. The issue is therefore an incomplete handoff, not a complete absence of static information.
 
@@ -203,7 +203,7 @@ Do not assume dictionary elaboration automatically preserves all current behavio
 
 ### Fact publication and attachment evidence
 
-[`InferenceOutput`](../../src/Jazz/Compiler/TypeInference/State.hs#L128) contains six semantic side tables keyed by node identity:
+[`InferenceOutput`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/State.hs#L128) contains six semantic side tables keyed by node identity:
 
 1. Expression types.
 2. Binary operation selections.
@@ -214,9 +214,9 @@ Do not assume dictionary elaboration automatically preserves all current behavio
 
 It also contains invariant failures, diagnostics, deferred constraints, and coverage sites.
 
-The 650-line [`TypeInference/Analyzed.hs`](../../src/Jazz/Compiler/TypeInference/Analyzed.hs#L178) traverses the expression again, looks up facts, resolves types, reconstructs binder environments, projects schemes, and builds runtime obligations. It detects missing and inconsistent entries through a dedicated attachment result type and semantic-invariant failure vocabulary.
+The 650-line [`TypeInference/Analyzed.hs`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Analyzed.hs#L178) traverses the expression again, looks up facts, resolves types, reconstructs binder environments, projects schemes, and builds runtime obligations. It detects missing and inconsistent entries through a dedicated attachment result type and semantic-invariant failure vocabulary.
 
-[`ExpressionFacts`](../../src/Jazz/Compiler/SemanticFacts.hs#L121) carries the semantic type, binary operation information, numeric constraints, instantiations, evidence, and a runtime plan.
+[`ExpressionFacts`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/SemanticFacts.hs#L121) carries the semantic type, binary operation information, numeric constraints, instantiations, evidence, and a runtime plan.
 
 Production-consumer searches in `src/` and `app/` found the runtime reading `expressionRuntimePlan`, while several other expression fact fields had no separate field reads outside their construction machinery. Pattern facts are also attached without driving runtime pattern matching. This observation concerns direct field consumers; it does not exclude generic `Show`, equality, forcing, or test use.
 
@@ -235,7 +235,7 @@ SpecializeNumericLiteral
 ConstrainResult
 ```
 
-Runtime code splits callable preparation from result obligations, wraps values in annotations, propagates type hints, and accumulates return obligations. See [`RuntimeObligation`](../../src/Jazz/Compiler/SemanticFacts.hs#L95) and [`applyExpressionRuntimePlan`](../../src/Jazz/Compiler/Runtime/Engine.hs#L2096).
+Runtime code splits callable preparation from result obligations, wraps values in annotations, propagates type hints, and accumulates return obligations. See [`RuntimeObligation`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/SemanticFacts.hs#L95) and [`applyExpressionRuntimePlan`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L2096).
 
 Execution therefore depends on both an expression tree and an ordered annotation protocol. The invariants between them are a significant maintenance burden.
 
@@ -251,15 +251,15 @@ Do not delete fact validation merely because it is lengthy. First change the rep
 
 ### Repeated recursive scope discovery
 
-[`inferRecursiveGroupsOrderedInternal`](../../src/Jazz/Compiler/RecursiveBindings.hs#L456) does substantially more than pass a graph to `stronglyConnComp`. Dependencies depend on earlier rebindings, outer bindings, forward references, alias-shaped initializers, and whether an expression can produce a function.
+[`inferRecursiveGroupsOrderedInternal`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/RecursiveBindings.hs#L456) does substantially more than pass a graph to `stronglyConnComp`. Dependencies depend on earlier rebindings, outer bindings, forward references, alias-shaped initializers, and whether an expression can produce a function.
 
 Other helpers distinguish syntactic self-reference from references that should own a recursive runtime cell. `RecursiveBindings.hs` also maintains lexical contexts for inspecting expressions through bindings and aliases.
 
-Scope inference adds support for recursive groups whose definitions are interleaved with other bindings. It maintains group intervals, sweep positions, group-start states, and a preview cache. See [`ScopeWalkState`](../../src/Jazz/Compiler/TypeInference/Scope.hs#L433) and [`exposeVisibleRecursiveGroupSchemes`](../../src/Jazz/Compiler/TypeInference/Scope.hs#L1317).
+Scope inference adds support for recursive groups whose definitions are interleaved with other bindings. It maintains group intervals, sweep positions, group-start states, and a preview cache. See [`ScopeWalkState`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Scope.hs#L433) and [`exposeVisibleRecursiveGroupSchemes`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Scope.hs#L1317).
 
-[`previewRecursiveGroupState`](../../src/Jazz/Compiler/TypeInference/Scope.hs#L1511) performs inference on later group members to expose temporary schemes. Cache validity depends on substitutions and numeric/equality constraints. [`rollbackPreviewState`](../../src/Jazz/Compiler/TypeInference/Scope.hs#L1577) restores the original state while preserving the type-variable allocation watermark.
+[`previewRecursiveGroupState`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Scope.hs#L1511) performs inference on later group members to expose temporary schemes. Cache validity depends on substitutions and numeric/equality constraints. [`rollbackPreviewState`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Scope.hs#L1577) restores the original state while preserving the type-variable allocation watermark.
 
-Runtime introduces additional shape-sensitive work: following aliases through selected branches, evaluating conditions or guards during alias selection, building block-local alias environments, and attaching self references to returned closures. See [`attachSelfRecursiveBinding`](../../src/Jazz/Compiler/Runtime/Engine.hs#L703), [`selectedRecursiveAliasTarget`](../../src/Jazz/Compiler/Runtime/Engine.hs#L743), and [`blockLocalAliasEnv`](../../src/Jazz/Compiler/Runtime/Engine.hs#L890).
+Runtime introduces additional shape-sensitive work: following aliases through selected branches, evaluating conditions or guards during alias selection, building block-local alias environments, and attaching self references to returned closures. See [`attachSelfRecursiveBinding`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L703), [`selectedRecursiveAliasTarget`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L743), and [`blockLocalAliasEnv`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L890).
 
 ### Cost of repeated binding analysis
 
@@ -283,15 +283,15 @@ Do not assume all preview inference can be deleted while retaining the current g
 
 ### Pure and host cell strategies
 
-The runtime has a shared explicit expression machine. Its [`EvaluationFrame`](../../src/Jazz/Compiler/Runtime/Engine.hs#L400) representation is a reasonable mechanism for keeping Jazz recursion off the Haskell call stack.
+The runtime has a shared explicit expression machine. Its [`EvaluationFrame`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L400) representation is a reasonable mechanism for keeping Jazz recursion off the Haskell call stack.
 
 The split is around scope execution.
 
-[`evaluateRuntimeScopePureRequest`](../../src/Jazz/Compiler/Runtime/Engine.hs#L509) constructs lazy binding cells and prefix environments. Haskell laziness participates in tying recursive environments together.
+[`evaluateRuntimeScopePureRequest`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L509) constructs lazy binding cells and prefix environments. Haskell laziness participates in tying recursive environments together.
 
-Host execution uses explicit deferred binding identities, evaluating/evaluated states, and a cache. See [`Runtime/Types.hs`](../../src/Jazz/Compiler/Runtime/Types.hs#L113).
+Host execution uses explicit deferred binding identities, evaluating/evaluated states, and a cache. See [`Runtime/Types.hs`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Types.hs#L113).
 
-[`evalScopeWithHostInstance`](../../src/Jazz/Compiler/Runtime/Engine.hs#L2237) routes eligible statement chunks back through pure scope evaluation. Routing accounts for whether environments may reach host cells, recursive-group requirements, observation settings, and prelude statement-index remapping.
+[`evalScopeWithHostInstance`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Runtime/Engine.hs#L2237) routes eligible statement chunks back through pure scope evaluation. Routing accounts for whether environments may reach host cells, recursive-group requirements, observation settings, and prelude statement-index remapping.
 
 Observation changes eligibility for pure chunks. Profiling and statistics are therefore connected to execution-strategy selection, not solely to recording events.
 
@@ -315,11 +315,11 @@ The existing fast paths may have performance value. Removing them requires repre
 
 ### Standalone and module program paths
 
-[`mergePreparedPrelude`](../../src/Jazz/Compiler/Driver.hs#L643) prepends prelude statements to standalone source and records which statement positions came from the prelude. The combined source is reindexed, resolved, analyzed, and evaluated as an expression/source unit.
+[`mergePreparedPrelude`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Driver.hs#L643) prepends prelude statements to standalone source and records which statement positions came from the prelude. The combined source is reindexed, resolved, analyzed, and evaluated as an expression/source unit.
 
-[`buildAnalyzedProgram`](../../src/Jazz/Compiler/Driver.hs#L547) keeps the prelude as a separate artifact, resolves a module graph, and analyzes modules against dependency interfaces.
+[`buildAnalyzedProgram`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Driver.hs#L547) keeps the prelude as a separate artifact, resolves a module graph, and analyzes modules against dependency interfaces.
 
-The distinction reaches [`SourceUnitOwnership`](../../src/Jazz/Compiler/SourceUnitOwnership.hs#L70), which models an injected prelude's evidence ownership separately from the origin used for runtime names. Ownership can depend on statement indices and the authored module declaration.
+The distinction reaches [`SourceUnitOwnership`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/SourceUnitOwnership.hs#L70), which models an injected prelude's evidence ownership separately from the origin used for runtime names. Ownership can depend on statement indices and the authored module declaration.
 
 Module lowering removes module/import forms from executable statements and puts them in graph metadata. The standalone path retains statement forms that later capability and ownership folds must interpret.
 
@@ -343,19 +343,19 @@ The unified representation must preserve existing standalone behavior; changing 
 
 ### Interface and dependency sidecar evidence
 
-[`ModuleInterface`](../../src/Jazz/Compiler/ModuleInterface.hs#L51) depends directly on `TypeInference.Types`. Its exported information includes inference bindings, class method signatures, implementation facts, and implementation method types.
+[`ModuleInterface`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/ModuleInterface.hs#L51) depends directly on `TypeInference.Types`. Its exported information includes inference bindings, class method signatures, implementation facts, and implementation method types.
 
 The transported representations retain several forms of unfinished normalization:
 
-- [`ConstructorArgumentType`](../../src/Jazz/Compiler/TypeInference/Types.hs#L84) has monomorphic, parameter, structured-signature, and fresh-variable variants.
+- [`ConstructorArgumentType`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Types.hs#L84) has monomorphic, parameter, structured-signature, and fresh-variable variants.
 - `ClassMethodType` retains a resolved signature payload.
 - `ImplMethodType` retains resolved signature syntax.
-- [`TypeScheme`](../../src/Jazz/Compiler/TypeInference/Types.hs#L169) carries defining capability facts.
+- [`TypeScheme`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference/Types.hs#L169) carries defining capability facts.
 - `TypeBinding` distinguishes ordinary schemes from several builtin/operator alias forms.
 
-Importing traverses and rebases types, schemes, constructors, constraints, capability facts, method keys, signatures, and evidence candidates. See [`rebaseTypeBinding`](../../src/Jazz/Compiler/ModuleAnalysis.hs#L436) and the following rebasing functions.
+Importing traverses and rebases types, schemes, constructors, constraints, capability facts, method keys, signatures, and evidence candidates. See [`rebaseTypeBinding`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/ModuleAnalysis.hs#L436) and the following rebasing functions.
 
-The nominal interface is also incomplete as the actual dependency boundary. [`dependencyImportInterface`](../../src/Jazz/Compiler/ModuleAnalysis.hs#L240) takes four products:
+The nominal interface is also incomplete as the actual dependency boundary. [`dependencyImportInterface`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/ModuleAnalysis.hs#L240) takes four products:
 
 ```text
 ModuleExportInventory
@@ -366,7 +366,7 @@ Map Text [ImplementationEvidenceCandidate]
 
 Binder inventories and evidence candidates are obtained separately from module artifacts.
 
-Identity is represented inconsistently. Structured names coexist with textual class/method keys. [`ConcreteImplFact`](../../src/Jazz/Compiler/CapabilityFacts.hs#L102) equality and ordering use rendered names and rendered signature types. Semantic code must qualify, split, and prefix-match names.
+Identity is represented inconsistently. Structured names coexist with textual class/method keys. [`ConcreteImplFact`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/CapabilityFacts.hs#L102) equality and ordering use rendered names and rendered signature types. Semantic code must qualify, split, and prefix-match names.
 
 ### Cost of incomplete module publication
 
@@ -390,19 +390,19 @@ Use structural identity consistently for capabilities, methods, and implementati
 
 The parser uses both Megaparsec parsers and functions returning `(value, remainingTokenStream)` in `Either ParserFailure`.
 
-[`parseStatementParser`](../../src/Jazz/Compiler/Parser/Declaration.hs#L174) adapts expression parsers into token-stream callbacks, invokes declaration parsing, and consumes the calculated prefix back into Megaparsec. The nearby `parseOwnedPrefix` and `consumeParsedPrefix` helpers expose this boundary directly.
+[`parseStatementParser`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Parser/Declaration.hs#L174) adapts expression parsers into token-stream callbacks, invokes declaration parsing, and consumes the calculated prefix back into Megaparsec. The nearby `parseOwnedPrefix` and `consumeParsedPrefix` helpers expose this boundary directly.
 
 ### Evidence: syntax-dependent disambiguation
 
-[`shouldParseQualifiedAliasStatement`](../../src/Jazz/Compiler/Parser/Declaration.hs#L871) decides whether a form is a signature or qualified expression using adjacency, known aliases, parsed signature shape, and whether the following statement binds the same name.
+[`shouldParseQualifiedAliasStatement`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Parser/Declaration.hs#L871) decides whether a form is a signature or qualified expression using adjacency, known aliases, parsed signature shape, and whether the following statement binds the same name.
 
-[`caseArmPipeStartsBoundary`](../../src/Jazz/Compiler/Parser/Expression.hs#L861) handles `|` as an expression operator, pattern alternative, and arm boundary. The surrounding functions use precedence, expression shape, lookahead, guards, and pattern parsing to determine where an expression ends.
+[`caseArmPipeStartsBoundary`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Parser/Expression.hs#L861) handles `|` as an expression operator, pattern alternative, and arm boundary. The surrounding functions use precedence, expression shape, lookahead, guards, and pattern parsing to determine where an expression ends.
 
 ### Evidence: information recovered downstream
 
-Signature type nodes do not retain all individual name spans. [`locateQualifiedClassReferences`](../../src/Jazz/Compiler/ModuleResolver.hs#L909) scans tokens again to locate qualified class references for diagnostics.
+Signature type nodes do not retain all individual name spans. [`locateQualifiedClassReferences`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/ModuleResolver.hs#L909) scans tokens again to locate qualified class references for diagnostics.
 
-Unsupported signatures can survive parsing as token payloads. [`signaturePayloadConstraintType`](../../src/Jazz/Compiler/CapabilityFacts.hs#L157) includes recovery of type structure from some of these payloads, while other signature handling rejects unsupported forms later.
+Unsupported signatures can survive parsing as token payloads. [`signaturePayloadConstraintType`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/CapabilityFacts.hs#L157) includes recovery of type structure from some of these payloads, while other signature handling rejects unsupported forms later.
 
 ### Cost of mixed parser ownership
 
@@ -423,15 +423,15 @@ Treat grammatical simplification as a separate language decision. Changing separ
 The code is divided into modules, but module names do not identify a single clear owner for several central decisions:
 
 - `ModuleCompiler.analyzeProgram` orchestrates module inference.
-- `TypeInference` invokes `Analyzer` after inference through [`finishInference`](../../src/Jazz/Compiler/TypeInference.hs#L389).
-- [`Analyzer.AnalysisResult`](../../src/Jazz/Compiler/Analyzer.hs#L106) contains an `analyzedExpr` that is still `Expr 'Resolved`.
+- `TypeInference` invokes `Analyzer` after inference through [`finishInference`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference.hs#L389).
+- [`Analyzer.AnalysisResult`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/Analyzer.hs#L106) contains an `analyzedExpr` that is still `Expr 'Resolved`.
 - `TypeInference.Analyzed` creates the actual analyzed expression.
 - `Runtime.ScopePlan` reconstructs binding and recursion information.
 - `Runtime.Semantics` covers rendering, pattern matching, runtime typing, candidate selection, and numeric conversions.
 
 `TypeInference/Scope.hs` contains a very large function with many nested helpers sharing lexical state. Moving each helper into another file would not remove the shared assumptions.
 
-There are smaller signs of unclear contracts. [`inferExprTypeDetailedWithMode`](../../src/Jazz/Compiler/TypeInference.hs#L631) ignores its mode argument while scope paths inspect the mode. Callers cannot infer the actual distinction from the signature alone.
+There are smaller signs of unclear contracts. [`inferExprTypeDetailedWithMode`](https://github.com/Un3qual/jazz/blob/2695289b1e9a7555855eb6b00147a478ae010c6d/src/Jazz/Compiler/TypeInference.hs#L631) ignores its mode argument while scope paths inspect the mode. Callers cannot infer the actual distinction from the signature alone.
 
 ### Cost of navigating ownership protocols
 

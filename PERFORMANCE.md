@@ -140,63 +140,158 @@ selection.
 
 ## Benchmarks
 
-The benchmark tree has nine boundaries:
+The corpus benchmark groups have these boundaries. `source-preparation` replaces
+the historical `parse-lower` ID and stops before normalizing resolution:
 
-| Group                 | Timed work                                                     |
-| --------------------- | -------------------------------------------------------------- |
-| `parse-lower`         | Tokenize, parse the surface program, and lower to the core AST |
-| `analysis`            | Re-analyze the lowered entry module with imported interfaces   |
-| `diagnostic-analysis` | Analyze a direct core expression and materialize diagnostics   |
-| `module-preparation`  | Discover, resolve, analyze, and prepare a module program       |
-| `runtime`             | Evaluate an already prepared program                           |
-| `whole-program`       | Load the entry program through final runtime result            |
+| Group                | Timed work                                                             |
+| -------------------- | ---------------------------------------------------------------------- |
+| `source-preparation` | Tokenize, parse shared source syntax and validate source-unit metadata |
+| `compilation`        | Discover, resolve and analyze a module program                         |
+| `runtime`            | Allocate a fresh graph, execute prepared code and render its result    |
+| `whole-program`      | Load the entry program through final runtime result                    |
+
+Signature attachment and declaration identity preparation belong to name resolution.
+Use `compilation` or `whole-program` to compare work across this boundary.
+
+The former whole-program `analysis` group depended on a retained resolved graph.
+It is retired; its workloads run under `compilation`. Historical `analysis` results
+retain their original meaning and are not directly comparable to compilation.
+Focused checking investigations use the existing per-module kernels and profiling
+cost centres, without a second whole-program compiler coordinator.
 
 Setup required by a narrower group is performed before its timed action, and
-the result is forced before the sample ends. Smoke mode executes one fast case
+the result is forced before the sample ends. Runtime output is rendered once
+for verification. The `runtime` group prepares executable code before timing;
+`compilation` includes direct executable emission. There is no separate
+checked-tree preparation pass. The former `module-preparation` name described
+complete compilation and has been removed; old measurements retain their original labels.
+
+For runtime changes, obtain the executable with `compiledExecutable` before
+timing `interpretExecutableProgram`. Compilation prepares addresses, captures,
+and evidence. Every interpreter call initializes a fresh invocation. Render an
+already computed value separately. Force execution results without rendering or
+traversing captured environments. Keep the composite measurement for comparison,
+and use RTS allocation, GC and retained-heap measurements alongside timings.
+Keep the relevant escaped values alive across a full GC when investigating
+lifetime leaks.
+
+Smoke mode executes one fast case
 for every group once without collecting meaningful timing:
 
 ```bash
 cabal bench jazz-bench --benchmark-options='--jazz-smoke'
 ```
 
-Analysis setup compiles the program once to materialize validated dependency
-interfaces; the timed action then re-analyzes the entry module against those
-interfaces.
+Analysis setup fully resolves the program. The timed action checks its modules
+against dependency interfaces, closes evidence and emits executable code.
+
+### Haskell and Jazz list traversal
+
+Both the CLI and benchmark runner accept `--list-implementation=haskell|jazz`.
+The default uses the current Haskell map/filter kernels. The Jazz alternative
+uses ordinary functions and list pattern matching for traversal, calling the
+existing prepend/reverse primitives for construction (the reverse choice follows
+`--stdlib-implementation` when that switch is provided). Prelude's list `map` and
+`filter` and qualified `List::map`/`List::filter` all follow the choice. Other
+collections' implementations are unchanged. CLI Jazz selection requires the
+bundled Prelude; explicit, environment-selected and disabled Preludes are rejected.
+
+The choice changes map/filter bindings in the owned embedded Prelude and a List
+module whose entire source matches the bundled standard library, before checking.
+Custom modules are unchanged. Both modes check the same Prelude traversal
+definitions, and execution has no backend branch. Haskell mode retains direct
+kernel bindings; unused Jazz functions remain deferred.
+Benchmark `environment.json` records both implementation switches in its arguments,
+including the default. Keep it the same across a comparison unless this flag is
+the variable under investigation; do not rebase default corpus semantic budgets
+to accommodate the intentionally more expensive Jazz traversal.
+
+For an ordinary timing/allocation comparison, run the same case in both modes:
+
+```bash
+for implementation in haskell jazz; do
+  cabal bench jazz-bench --enable-optimization=2 --jobs=1 \
+    --benchmark-options="--environment-label=list-$implementation --list-implementation=$implementation --jazz-case=text-processing --pattern=runtime --time-mode=cpu +RTS -T -RTS"
+done
+```
+
+For one complete-program execution per mode and raw Speedscope-loadable `.prof`
+files, use the CLI with the late-inline hotspot build. The installed benchmark
+runner samples repeatedly and does not support `-n`; the CLI runs the program once:
+
+```bash
+mkdir -p profile-results/list-implementations
+for implementation in haskell jazz; do
+  cabal run jazz --enable-optimization=2 --jobs=1 \
+    --project-file=cabal.project.profile-hotspots \
+    --builddir=dist-newstyle-profile-hotspots-late-inline \
+    --ghc-options=-fprof-late-inline -- \
+    --run --list-implementation="$implementation" --entry-module Main \
+    --module-root programs/prime-sieve --module-root jazz/stdlib \
+    +RTS -pj -poprofile-results/list-implementations/prime-sieve-$implementation -RTS
+done
+```
+
+This produces `prime-sieve-haskell.prof` and `prime-sieve-jazz.prof`. Prime sieve
+exercises filter; use the `programs/n-queens` or `programs/fannkuch` module root
+to exercise map, or `programs/text-processing` for a smoke comparison. Only programs that actually call
+list map/filter are affected. Keep profiling builds separate from ordinary builds
+and run modes sequentially. These GHC files show Haskell interpreter stacks and
+physical samples; they do not add Jazz function names to GHC cost centres.
+
+To see the Jazz function names directly, add `--list-implementation=jazz` to a
+CLI invocation with `--runtime-profile=PATH`. Its semantic profile names the
+`__prelude_listMapFrom`/`__prelude_listFilterFrom` loops and counts interpreter
+work rather than physical time. Full semantic profiles retain every call event;
+use the raw GHC `.prof` route above for large physical profiling runs.
+
+### AST root access
+
+The `root-access` benchmark group measures the derived root getters and updates
+for 2,000 expressions, patterns and statements. Inputs are fully evaluated before
+timing; update results are fully evaluated so ordinary AST output allocation is
+included. Run it with the optimized compiler and allocation statistics enabled:
+
+```bash
+cabal bench jazz-bench --enable-optimization=2 --ghc-options=-rtsopts \
+  --benchmark-options='--pattern=root-access --time-mode=cpu +RTS -T -RTS'
+```
+
+This group checks the compiled cost of generic access after GHC optimization. It
+does not predict whole-compiler performance or measure retained heap.
 
 ### Generated compiler scale cases
 
 Compiler-scale cases are generated in memory and are opt-in, so the ordinary
 repeated corpus tree and extended benchmark workload remain unchanged. Smoke
-mode still executes one case per boundary. No corpus case owns the
-diagnostic-analysis boundary, so smoke uses the smallest analyzer chain for
-that boundary. The registered case
+mode still executes one case per boundary. The retired diagnostic-chain
+benchmark depended on invalid resolved trees; known term errors are now rejected
+during resolution. The registered case
 families isolate these growth curves:
 
-| Scenario                          | Stable case sizes                   | Timed groups                                      | Exact result or artifact            |
-| --------------------------------- | ----------------------------------- | ------------------------------------------------- | ----------------------------------- |
-| Sequential polymorphic bindings   | 64, 128, 256, 512                   | `analysis`, `module-preparation`                  | `(42, True)`                        |
-| Wide module fanout, width 16      | 8, 16, 32, 64 modules               | `module-preparation`, `whole-program`             | `0`                                 |
-| Wide module fanout, width 1       | 64, 128, 256, 512                   | `module-preparation`, `whole-program`             | `0`                                 |
-| Shared-interface fanout, width 16 | 16, 32, 64, 128 modules             | `module-preparation`, `whole-program`             | `0`                                 |
-| Resolver fact-rich declarations   | 16, 32, 64, 128 groups              | `module-preparation`                              | `Token`                             |
-| Wide constructor applications     | 32, 64, 128, 256 fields             | `analysis`, `runtime`, `whole-program`            | `(<function>, (0, midpoint, last))` |
-| Capability candidate width        | 16, 32, 64, 128 candidates          | `analysis`, `runtime`, `whole-program`            | last candidate index                |
-| Host-free opaque environments     | 64, 256, 1024, 4096 bindings        | `runtime`, `whole-program`                        | `1`                                 |
-| Analyzer diagnostic chains        | 64, 128, 256, 512 nodes             | `diagnostic-analysis`                             | exact error count                   |
-| Interleaved recursive groups      | 16, 32, 64, 128 groups              | `analysis`, `module-preparation`                  | `(1, True)`                         |
-| Recursive preview bursts          | 16, 32, 64, 128 groups              | `analysis`                                        | `(1, True)`                         |
-| Recursive rebinding bursts        | 128, 256, 512, 1024                 | `analysis`                                        | final rebound value                 |
-| Constrained signatures            | 32, 64, 128, 256                    | `parse-lower`, `analysis`                         | `(1, True)`                         |
-| Deferred constraint bursts        | 128, 256, 512, 1024                 | `analysis`                                        | exact result list                   |
-| Deep nested lambdas               | 16, 32, 64, 128 levels              | `analysis`, `module-preparation`, `whole-program` | `(1, depth)`                        |
-| Large declared operator tables    | 16, 32, 64, 128 symbols             | `parse-lower`                                     | parses and lowers                   |
-| Nested expression blocks          | 16, 32, 64, 128 levels              | `parse-lower`                                     | parses and lowers                   |
-| Ambiguous case-arm pipe bodies    | 64, 128, 256, 512 terms             | `parse-lower`                                     | one left-associated body            |
-| Exact long token streams          | 1,024, 4,096, 16,384, 65,536 tokens | `parse-lower`                                     | exact token count                   |
-| Identifier token streams          | 1,024, 4,096, 16,384, 65,536 tokens | `parse-lower`                                     | exact token count                   |
-| Literal token streams             | 1,024, 4,096, 16,384, 65,536 tokens | `parse-lower`                                     | exact token count                   |
-| Nested runtime applications       | 64, 128, 256, 512 levels            | `runtime`                                         | `7`                                 |
-| Runtime import width              | 64, 128, 256, 512 exports           | `runtime`, `whole-program`                        | `7`                                 |
+| Scenario                          | Stable case sizes                   | Timed groups                              | Exact result or artifact            |
+| --------------------------------- | ----------------------------------- | ----------------------------------------- | ----------------------------------- |
+| Sequential polymorphic bindings   | 64, 128, 256, 512                   | `compilation`                             | `(42, True)`                        |
+| Wide module fanout, width 16      | 8, 16, 32, 64 modules               | `compilation`, `whole-program`            | `0`                                 |
+| Wide module fanout, width 1       | 64, 128, 256, 512                   | `compilation`, `whole-program`            | `0`                                 |
+| Shared-interface fanout, width 16 | 16, 32, 64, 128 modules             | `compilation`, `whole-program`            | `0`                                 |
+| Resolver fact-rich declarations   | 16, 32, 64, 128 groups              | `compilation`                             | `Token`                             |
+| Wide constructor applications     | 32, 64, 128, 256 fields             | `compilation`, `runtime`, `whole-program` | `(<function>, (0, midpoint, last))` |
+| Capability candidate width        | 16, 32, 64, 128 candidates          | `compilation`, `runtime`, `whole-program` | last candidate index                |
+| Host-free opaque environments     | 64, 256, 1024, 4096 bindings        | `runtime`, `whole-program`                | `1`                                 |
+| Recursive components              | 16, 32, 64, 128 groups              | `compilation`                             | `(1, True)`                         |
+| Forward binding chains            | 128, 256, 512, 1024                 | `compilation`                             | chain length minus one              |
+| Constrained signatures            | 32, 64, 128, 256                    | `source-preparation`, `compilation`       | `(1, True)`                         |
+| Deferred constraint bursts        | 128, 256, 512, 1024                 | `compilation`                             | exact result list                   |
+| Deep nested lambdas               | 16, 32, 64, 128 levels              | `compilation`, `whole-program`            | `(1, depth)`                        |
+| Large declared operator tables    | 16, 32, 64, 128 symbols             | `source-preparation`                      | parses and prepares source metadata |
+| Nested expression blocks          | 16, 32, 64, 128 levels              | `source-preparation`                      | parses and prepares source metadata |
+| Ambiguous case-arm pipe bodies    | 64, 128, 256, 512 terms             | `source-preparation`                      | one unassociated body chain         |
+| Exact long token streams          | 1,024, 4,096, 16,384, 65,536 tokens | `source-preparation`                      | exact token count                   |
+| Identifier token streams          | 1,024, 4,096, 16,384, 65,536 tokens | `source-preparation`                      | exact token count                   |
+| Literal token streams             | 1,024, 4,096, 16,384, 65,536 tokens | `source-preparation`                      | exact token count                   |
+| Nested runtime applications       | 64, 128, 256, 512 levels            | `runtime`                                 | `7`                                 |
+| Runtime import width              | 64, 128, 256, 512 exports           | `runtime`, `whole-program`                | `7`                                 |
 
 Case identifiers encode the controlling size, for example
 `sequential-polymorphic-bindings-0064` and
@@ -212,7 +307,7 @@ cabal bench jazz-bench --jobs=1 \
 ```
 
 The unrecorded leaves are stable, such as
-`compiler-scale.analysis.sequential-polymorphic-bindings-0064`. Repeat
+`compiler-scale.compilation.sequential-polymorphic-bindings-0064`. Repeat
 `--jazz-scale-case=ID` to select a comparable curve, and add an environment
 label to record the ordinary `results.csv` and `environment.json` pair:
 
@@ -261,10 +356,10 @@ available/unavailable facts, so packaged trees and minimal CI images still
 produce results without inventing metadata. Before comparing CSV files, require
 the metadata to agree on schema, environment label, corpus, selected cases,
 tool/package versions, platform, CPU, build mode, RTS configuration, and time
-mode. The benchmark metadata API reports every mismatch and only permits an
-incompatible comparison through an explicit override. A timestamp or Git
-revision difference identifies runs but does not by itself change measurement
-compatibility.
+mode. Compare these fields in the emitted JSON before interpreting a timing
+difference; the benchmark runner does not enforce compatibility. A timestamp
+or Git revision difference identifies runs but does not by itself change
+measurement compatibility.
 
 Use several samples, inspect variance, and reproduce a suspected regression on
 the same quiet machine. Benchmark timing is evidence, not a deterministic test
@@ -303,8 +398,9 @@ Use semantic statistics to explain a timing change before attributing it to
 host noise. For example, more `methodApplications` in `sorted-index` can
 indicate extra comparisons, while more `listCellsConstructed` in
 `text-processing` can indicate an avoidable intermediate representation.
-`bindingsCaptured` includes imported runtime environments, so adding public
-library bindings can raise it without changing a case's algorithm. The
+`bindingsCaptured` counts references selected by executable capture plans. Each
+dictionary or factory reference counts once; it does not measure the size of its
+method table or the physical heap it retains. The
 case-specific ceilings in `programs/corpus.json` are deterministic regression
 guards; recorded machine timings remain evidence and are not universal
 pass/fail thresholds.
@@ -315,8 +411,9 @@ The 50,000-element build/drain case in
 `test/Jazz/Compiler/Stdlib/LinearCollectionsTests.hs` exposed repeated copying
 of persistent list tails. Return-value integer defaulting walked lists even
 when their concrete runtime type hints had already checked every element.
-Defaulting now reuses those lists. Open or absent hints still take the original
-recursive path; the queue implementation and its scale test are unchanged.
+The September 22 fix reused already checked lists. The September 28 runtime
+simplification subsequently removed general runtime hints and recursive
+defaulting entirely; the historical measurements below describe the earlier fix.
 
 Measurements on 2026-09-22 used the same aarch64 macOS machine, pinned GHC
 9.14.1, Cabal's ordinary `-O1` build, and `+RTS -s`, with runtime observation
@@ -388,7 +485,13 @@ Successful and runtime-failed evaluations produce reports; a runtime failure is
 marked failed and contains work collected before failure. Compilation failure
 does not start evaluation and therefore has no runtime report.
 
-The operator-to-function migration rebased exceeded corpus and parser work
+The September 28 machine rewrite made annotation unwrapping and deferred forcing
+explicit controls. The integration audit recorded 3,811 force controls for
+symbolic differentiation, 930,788 for Tak, and 8,172 for tree transformations.
+Those results fit the earlier ceilings of 4,000, 1,030,000, and 9,000, which are
+restored. These limits track interpreter work.
+
+The earlier operator-to-function migration rebased exceeded corpus and parser work
 ceilings from measured runs, with 10% headroom rounded up to two significant
 digits; unchanged ceilings remain in place. Ordinary dispatch includes
 dictionaries, closures, and kernel calls that the old operator path bypassed.
@@ -415,6 +518,10 @@ Jazz callables and their deterministic nesting. Its unit is `none`, and event
 positions are evaluator work units rather than time samples. Repeating the same
 program produces byte-identical profile bytes. A failed runtime produces a
 balanced, explicitly incomplete profile for the work completed before failure.
+Calls retain their defining callable identity through aliases. Genuine tail
+transfers close the caller's live frame before entering the callee; necessary
+work such as binding completion remains pending. Live tail-call depth is bounded,
+while the complete event history still grows with the number of calls.
 
 `--runtime-stats` and `--runtime-profile` may be enabled together. Profile write
 errors are CLI failures rather than silently discarded data.
@@ -448,26 +555,23 @@ boundaries. Pure sub-stages retain the same stable names as manual SCC frames in
 the `.prof` file; they do not manufacture eventlog intervals by changing pure
 compiler APIs or evaluation order.
 
-Stable stages are:
+Eventlog intervals include the following:
 
-| Stage                           | Boundary                                                 |
-| ------------------------------- | -------------------------------------------------------- |
-| `source-loading`                | Read requested source text                               |
-| `module-discovery`              | Find module files and dependencies                       |
-| `lexing`, `parsing`, `lowering` | Convert source into canonical core                       |
-| `module-resolution`             | Build and validate the dependency-ordered module program |
-| `static-analysis`               | Run module/expression semantic analysis                  |
-| `type-inference`                | Infer types at the public inference boundary             |
-| `constraint-solving`            | Solve accumulated type constraints                       |
-| `capability-solving`            | Resolve capability requirements                          |
-| `runtime-preparation`           | Build runtime-ready module state                         |
-| `evaluation`                    | Execute Jazz evaluator work                              |
-| `host-operation`                | Invoke validated host effects                            |
-| `diagnostic-rendering`          | Render a user-facing diagnostic where measured           |
+| Stage                | Boundary                                                       |
+| -------------------- | -------------------------------------------------------------- |
+| `source-loading`     | Read one named module source candidate                         |
+| `module-resolution`  | Resolve a prepared source against already-available interfaces |
+| `module-compilation` | Check a resolved module and lower it for executable builds     |
+| `evaluation`         | Execute one linked program and finish its runtime observations |
+| `host-operation`     | Invoke a validated host effect                                 |
 
-Use the stage `.prof` file, rather than assuming every catalogue entry is an
-eventlog interval, to compare time and allocation for pure stages such as
-module resolution, static analysis, constraint solving, and capability solving.
+Lexing, parsing, and source preparation precede the module-resolution interval.
+Use the stage `.prof` file for pure cost centres such as `lexing`, `parsing`,
+`type-inference`, `constraint-solving`, `validation`, `core-emission`, and
+`diagnostic-rendering`. Validation covers late purity, pattern coverage, and
+warning completion. Inference still collects the facts those checks consume.
+Nested intervals and cost centres contribute to their parents' inclusive totals.
+Profiling builds additionally force selected phase results at the marker boundaries.
 For discovery below those stable frames, use the late-cost-centre hotspot
 preset:
 
@@ -482,6 +586,50 @@ cabal bench \
 
 Internal worker names may change in this profile; use the manual stage profile
 for stable comparisons and the hotspot profile to locate implementation detail.
+
+### More detailed interpreter profiles
+
+The interpreter has named `runtime:*` SCCs for transition execution, expression
+dispatch, lexical lookup, binding forcing, callable/closure entry, continuation
+resumption and construction, closure capture, environment extension, pattern
+selection, dictionary resolution/application, and scope allocation. These
+annotations are ignored in ordinary builds. In profiling builds they retain
+meaningful operation names when optimization otherwise charges inlined work to a
+broad caller or exposes generated worker names. Inclusive costs include child
+operations; do not sum overlapping frames.
+
+For a short workload, request a finer time-sampling interval by adding
+`-V0.0001` to its RTS arguments (100 microseconds instead of the profiling
+default of 1 millisecond). Verify the actual `tick_interval` in the JSON profile
+and use a CPU-bound control to check delivered sampling: the operating system
+can limit timer resolution. More samples improve statistical precision, while
+annotations improve attribution. Neither reconstructs work that optimization
+removed. Sampling and SCCs can add overhead or inhibit optimization, so use an
+ordinary optimized build for performance comparisons. Preserve `-O2` and the
+chosen late-inline flags when comparing diagnostic profile sets.
+
+For profiles excluding benchmark orchestration, call `Driver.runModuleGraph`
+from a standalone runner. Materialize manifest data and generated inputs before
+`GHC.Profiling.startProfTimer`, render the final result inside the sampled call,
+and validate outputs after `stopProfTimer`. Pass
+`--no-automatic-time-samples -pj` and compile runner/input helpers without
+automatic cost centres. Do not precompile the program in setup. Disable the
+`profiling-workflow` flag for this build so profiling-only driver wrappers and
+full-product forcing do not change the production path. Time sampling can be
+paused; allocation accounting remains cumulative. Keep raw profiles and the
+runner/build provenance together. The local
+`profile-results/2026-10-09-current-compiler-only/` collection follows this route;
+the previous `profile-results/2026-10-08-detailed-compiler-only/` collection is
+preserved for historical comparison.
+
+In Speedscope, use **Left Heavy** to find expensive stacks and **Sandwich** to
+inspect callers and callees. Select time or allocation from the imported profile
+group, and focus `compiler-and-interpreter` for the direct runner's work subtree.
+GHC JSON profiles aggregate cost-centre stacks without execution chronology, so
+Time Order is not an execution timeline. Allocation means bytes allocated, not
+live or peak memory. The frames describe the Haskell implementation, not each
+Jazz function. See the [GHC profiling guide](https://downloads.haskell.org/ghc/9.14.1/docs/users_guide/profiling.html)
+and [Speedscope's Haskell importer discussion](https://github.com/jlfwong/speedscope/pull/183).
 
 Generate a live-heap profile separately so profiling modes do not distort each
 other:
@@ -503,3 +651,65 @@ remains live; they do not replace the cumulative allocation total in `-s` or
 All generated benchmark and profile artifacts are ignored. Keep a useful result
 with the review or external benchmark record that motivated it, not in the
 source distribution.
+
+### Haskell and Jazz standard-library operations
+
+`--stdlib-implementation=haskell|jazz` selects the requested group independently
+of the list map/filter switch. It covers List reverse (including internal Prelude
+reversals), Text length/equality/concat/fromChars, Prelude hd/tl, Boolean equality
+and show, and Char isHexDigit. The default retains Haskell kernels. Both switches
+are consumed by every benchmark stage and recorded explicitly in environment
+metadata. Either Jazz selection requires the bundled Prelude. The owned List,
+Text and Char sources are matched in full before selecting bindings; edited or
+custom modules pass through unchanged.
+
+The Jazz alternatives use the same interpreter, ordinary functions and existing
+storage/scalar primitives. List length/equality and Boolean not already use Jazz.
+Numeric operations, character equality/ordering, text uncons/append/appendChar,
+list prepend, and rendering of other scalar types remain Haskell. Nonempty hd/tl
+use pattern matching; empty branches call their native error kernels to preserve
+E3009/E3010 and messages. Error spans can refer to these Jazz helper bodies.
+Unicode character counting and ASCII-only hexadecimal recognition are preserved.
+
+Jazz concat and fromChars fold append/appendChar over their inputs. Packed text
+append copies the growing accumulator, so these routes can do quadratic copying
+instead of the native bulk traversal. They intentionally expose this cost and
+ordinary interpreter work; they are experimental comparison implementations.
+The added unused definitions are checked/prepared in both modes, so their shared
+setup cost is not zero. Semantic profiles verify actual Jazz helper calls and
+native-kernel bypass; GHC profiles still show physical Haskell interpreter stacks.
+
+For an ordinary whole-program comparison while keeping map/filter in Haskell:
+
+```bash
+for implementation in haskell jazz; do
+  cabal bench jazz-bench --enable-optimization=2 --jobs=1 \
+    --benchmark-options="--environment-label=stdlib-$implementation --stdlib-implementation=$implementation --list-implementation=haskell --jazz-case=text-processing --pattern=whole-program --time-mode=cpu +RTS -T -RTS"
+done
+```
+
+Use `--list-implementation=jazz --stdlib-implementation=jazz` to select both
+groups. For one execution and raw late-inline `.prof` files per mode:
+
+```bash
+mkdir -p profile-results/stdlib-implementations
+for implementation in haskell jazz; do
+  cabal run jazz --enable-optimization=2 --jobs=1 \
+    --project-file=cabal.project.profile-hotspots \
+    --builddir=dist-newstyle-profile-hotspots-late-inline \
+    --ghc-options=-fprof-late-inline -- \
+    --run --stdlib-implementation="$implementation" --list-implementation=haskell \
+    --entry-module Main --module-root programs/text-processing --module-root jazz/stdlib \
+    +RTS -pj -poprofile-results/stdlib-implementations/text-processing-$implementation -RTS
+done
+```
+
+These commands produce `text-processing-haskell.prof` and
+`text-processing-jazz.prof` for Speedscope. Keep builds, inputs, RTS settings and
+the map/filter choice fixed; run modes sequentially. Default corpus budgets remain
+unchanged and are not comparison limits for the deliberately expensive Jazz mode.
+
+The per-module `module-compilation` profiling stage covers checking and lowering
+(formerly `analysis`). `type-inference` now excludes late purity/coverage and
+warning completion, attributed to `validation`; it still includes fact collection
+during inference. Historical internal region totals have different boundaries.

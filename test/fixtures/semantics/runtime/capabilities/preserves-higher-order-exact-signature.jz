@@ -1,0 +1,12 @@
+class RuntimeApply(a) {
+apply : (a -> a) -> Bool.
+}.
+impl RuntimeApply(Int32) {
+apply = \(fn) -> True.
+}.
+impl RuntimeApply(Int64) {
+apply = \(fn) -> False.
+}.
+id64 : Int64 -> Int64.
+id64 = \(itemValue) -> itemValue.
+RuntimeApply::apply id64.

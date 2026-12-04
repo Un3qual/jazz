@@ -6,22 +6,22 @@ import Jazz.Compiler.Semantics.PrimitiveSemantics.EqualityOperator
   ( basicEqualityTests,
     operatorTests,
     primitiveMismatchTests,
-    structuralEqualityTests
+    structuralEqualityTests,
   )
 import Jazz.Compiler.Semantics.PrimitiveSemantics.NumericConversions
   ( integerWidthTests,
-    numericConversionTests
+    numericConversionTests,
   )
 import Jazz.Compiler.Semantics.PrimitiveSemantics.ScalarCollection
   ( arithmeticMismatchTests,
     arithmeticPrimitiveTests,
     collectionTests,
     mixedCollectionTests,
-    scalarPrimitiveTests
+    scalarPrimitiveTests,
   )
 import Jazz.TestHarness
   ( NamedTest,
-    runTestSuite
+    runTestSuite,
   )
 
 main :: IO ()

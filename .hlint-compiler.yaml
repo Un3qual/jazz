@@ -1,0 +1,5 @@
+# Partial operations are forbidden in compiler implementation code.
+- functions:
+    - { name: error, within: [] }
+    - { name: Data.Map.Strict.!, within: [] }
+    - { name: Data.Map.Lazy.!, within: [] }

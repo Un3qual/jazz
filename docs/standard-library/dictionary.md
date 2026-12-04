@@ -21,19 +21,19 @@ preserves the insertion position of each key.
 ### `empty`
 
 ```jazz jazz-signature
-empty :: Dictionary(k, v).
+empty : Dictionary(k, v).
 ```
 
 ### `singleton`
 
 ```jazz jazz-signature
-singleton :: k -> v -> Dictionary(k, v).
+singleton : k -> v -> Dictionary(k, v).
 ```
 
 ### `fromList`
 
 ```jazz jazz-signature
-fromList :: @{Equatable(k)}: [(k, v)] -> Dictionary(k, v).
+fromList : @{Equatable(k)}: [(k, v)] -> Dictionary(k, v).
 ```
 
 Inserts pairs from left to right. A duplicate key keeps its first position and
@@ -42,7 +42,7 @@ its last value. Construction is `O(n²)` worst case.
 ### `toList`
 
 ```jazz jazz-signature
-toList :: Dictionary(k, v) -> [(k, v)].
+toList : Dictionary(k, v) -> [(k, v)].
 ```
 
 Returns key-value pairs in insertion order. This is `O(1)` at the API boundary.
@@ -52,19 +52,19 @@ Returns key-value pairs in insertion order. This is `O(1)` at the API boundary.
 ### `size`
 
 ```jazz jazz-signature
-size :: Dictionary(k, v) -> Int.
+size : Dictionary(k, v) -> Int.
 ```
 
 ### `isEmpty`
 
 ```jazz jazz-signature
-isEmpty :: Dictionary(k, v) -> Bool.
+isEmpty : Dictionary(k, v) -> Bool.
 ```
 
 ### `lookup`
 
 ```jazz jazz-signature
-lookup :: @{Equatable(k)}: Dictionary(k, v) -> k -> Maybe::Maybe(v).
+lookup : @{Equatable(k)}: Dictionary(k, v) -> k -> Maybe::Maybe(v).
 ```
 
 Returns the associated value as `Just`, or `Nothing` when the key is absent.
@@ -73,7 +73,7 @@ Lookup is `O(n)` worst case.
 ### `getOr`
 
 ```jazz jazz-signature
-getOr :: @{Equatable(k)}: Dictionary(k, v) -> k -> v -> v.
+getOr : @{Equatable(k)}: Dictionary(k, v) -> k -> v -> v.
 ```
 
 Returns the associated value, or the final fallback argument when the key is
@@ -82,7 +82,7 @@ absent. Lookup is `O(n)` worst case.
 ### `containsKey`
 
 ```jazz jazz-signature
-containsKey :: @{Equatable(k)}: Dictionary(k, v) -> k -> Bool.
+containsKey : @{Equatable(k)}: Dictionary(k, v) -> k -> Bool.
 ```
 
 ## Updating
@@ -90,7 +90,7 @@ containsKey :: @{Equatable(k)}: Dictionary(k, v) -> k -> Bool.
 ### `insert`
 
 ```jazz jazz-signature
-insert :: @{Equatable(k)}: Dictionary(k, v) -> k -> v -> Dictionary(k, v).
+insert : @{Equatable(k)}: Dictionary(k, v) -> k -> v -> Dictionary(k, v).
 ```
 
 Adds a new key at the end or replaces an existing value without moving its key.
@@ -98,7 +98,7 @@ Adds a new key at the end or replaces an existing value without moving its key.
 ### `replace`
 
 ```jazz jazz-signature
-replace :: @{Equatable(k)}: Dictionary(k, v) -> k -> v -> Maybe::Maybe(Dictionary(k, v)).
+replace : @{Equatable(k)}: Dictionary(k, v) -> k -> v -> Maybe::Maybe(Dictionary(k, v)).
 ```
 
 Replaces an existing value without moving its key. Returns `Nothing` when the
@@ -107,7 +107,7 @@ key is absent. The update is `O(n)`.
 ### `remove`
 
 ```jazz jazz-signature
-remove :: @{Equatable(k)}: Dictionary(k, v) -> k -> Dictionary(k, v).
+remove : @{Equatable(k)}: Dictionary(k, v) -> k -> Dictionary(k, v).
 ```
 
 Removes the key and its value. An absent key returns an equivalent dictionary.
@@ -116,7 +116,7 @@ Remaining keys retain their order. The update is `O(n)`.
 ### `update`
 
 ```jazz jazz-signature
-update :: @{Equatable(k)}: Dictionary(k, v) -> k -> (Maybe::Maybe(v) -> Maybe::Maybe(v)) -> Dictionary(k, v).
+update : @{Equatable(k)}: Dictionary(k, v) -> k -> (Maybe::Maybe(v) -> Maybe::Maybe(v)) -> Dictionary(k, v).
 ```
 
 Calls the function with the current value as `Just`, or `Nothing` when absent.
@@ -128,7 +128,7 @@ appends a new key. The update is `O(n)` plus callback work.
 ### `keys`
 
 ```jazz jazz-signature
-keys :: Dictionary(k, v) -> [k].
+keys : Dictionary(k, v) -> [k].
 ```
 
 Returns keys in insertion order in `O(n)`.
@@ -136,7 +136,7 @@ Returns keys in insertion order in `O(n)`.
 ### `values`
 
 ```jazz jazz-signature
-values :: Dictionary(k, v) -> [v].
+values : Dictionary(k, v) -> [v].
 ```
 
 Returns values in their keys' insertion order in `O(n)`.
@@ -144,7 +144,7 @@ Returns values in their keys' insertion order in `O(n)`.
 ### `mapValues`
 
 ```jazz jazz-signature
-mapValues :: Dictionary(k, v) -> (v -> w) -> Dictionary(k, w).
+mapValues : Dictionary(k, v) -> (v -> w) -> Dictionary(k, w).
 ```
 
 Transforms every value in insertion order while preserving keys and their
@@ -153,7 +153,7 @@ positions. This is `O(n)` plus callback work.
 ### `filter`
 
 ```jazz jazz-signature
-filter :: Dictionary(k, v) -> (k -> v -> Bool) -> Dictionary(k, v).
+filter : Dictionary(k, v) -> (k -> v -> Bool) -> Dictionary(k, v).
 ```
 
 Keeps pairs whose predicate returns `True`, preserving their relative insertion
@@ -162,7 +162,7 @@ order. This is `O(n)` plus callback work.
 ### `foldLeft`
 
 ```jazz jazz-signature
-foldLeft :: Dictionary(k, v) -> a -> (a -> k -> v -> a) -> a.
+foldLeft : Dictionary(k, v) -> a -> (a -> k -> v -> a) -> a.
 ```
 
 Folds pairs from earliest to latest insertion, starting with the supplied
@@ -171,7 +171,7 @@ accumulator. This is `O(n)` plus callback work.
 ### `foldRight`
 
 ```jazz jazz-signature
-foldRight :: Dictionary(k, v) -> a -> (k -> v -> a -> a) -> a.
+foldRight : Dictionary(k, v) -> a -> (k -> v -> a -> a) -> a.
 ```
 
 Folds pairs from latest to earliest insertion, starting with the supplied

@@ -1,0 +1,3 @@
+class Need(a) { }.
+class C(a) { m : @{Need(b)}: a -> b -> Bool. }.
+0.

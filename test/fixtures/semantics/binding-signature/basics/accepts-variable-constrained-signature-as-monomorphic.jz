@@ -1,0 +1,3 @@
+id : @{Equatable(a)}: a -> a.
+id = \(x) -> x.
+id 1.

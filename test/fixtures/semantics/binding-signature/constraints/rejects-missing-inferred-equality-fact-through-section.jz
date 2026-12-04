@@ -1,0 +1,5 @@
+class Equatable(a) { equals : a -> a -> Bool. }.
+impl Equatable(Int) { equals = __kernel_equalsInt64. }.
+same = \(right) -> (== right).
+intResult = same 1 1.
+bad = same True False.

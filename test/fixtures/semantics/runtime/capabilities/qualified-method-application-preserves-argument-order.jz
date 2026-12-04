@@ -1,0 +1,10 @@
+class RuntimeOrder(a) {
+order : Int -> a -> Int.
+}.
+impl RuntimeOrder(Int) {
+order = \(left, right) -> left * 10 + right.
+}.
+impl RuntimeOrder(Bool) {
+order = \(left, right) -> left.
+}.
+RuntimeOrder::order 1 2.

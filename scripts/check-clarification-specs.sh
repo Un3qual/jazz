@@ -19,16 +19,6 @@ cached_rendered_markdown() {
   local mode="$1"
   local file="$2"
   local cache_file="$RENDER_CACHE_ROOT/$mode/$file"
-  local pending_file="$cache_file.pending"
-
-  if [[ ! -f "$cache_file" ]]; then
-    mkdir -p "$(dirname "$cache_file")"
-    if ! python3 "$SCRIPT_DIR/markdown_visibility.py" "--preserve-$mode" "$file" >"$pending_file"; then
-      return 1
-    fi
-    mv "$pending_file" "$cache_file"
-  fi
-
   cat "$cache_file"
 }
 
@@ -83,6 +73,16 @@ required_owners=(
   "docs/reference/diagnostics.md"
 )
 
+execution_files=(
+  ".codex/execution/README.md"
+  ".codex/execution/blocker-contracts.md"
+  ".codex/execution/queue.md"
+  ".codex/execution/prompts/autonomous-next-batch.md"
+  ".codex/execution/prompts/curated-next-batch.md"
+)
+
+node "$SCRIPT_DIR/../website/scripts/markdown.mjs" --render-cache "$RENDER_CACHE_ROOT" "${required_owners[@]}" "${execution_files[@]}"
+
 for file in "${required_owners[@]}"; do
   require_file "$file"
 done
@@ -102,14 +102,14 @@ require_contract_pattern "docs/standard-library/queue.md" "peek worst-case norma
 require_contract_pattern "docs/standard-library/queue.md" "repeated peek cost" 'Because `peek` does not return the normalized[[:space:]]+queue, repeated peeks of the same front-empty value repeat that `O\(n\)` work\.'
 require_contract_pattern "docs/standard-library/queue.md" "dequeue amortization boundary" '`dequeue` is amortized `O\(1\)` only across a dequeue sequence that keeps using each returned queue\.'
 
-require_rendered_code_pattern "docs/standard-library/prelude.md" "map signature" 'map :: \(a -> b\) -> f\(a\) -> f\(b\)\.'
-require_rendered_code_pattern "docs/standard-library/prelude.md" "filter signature" 'filter :: \(a -> Bool\) -> \[a\] -> \[a\]\.'
-require_rendered_code_pattern "docs/standard-library/prelude.md" "hd signature" 'hd :: \[a\] -> a\.'
-require_rendered_code_pattern "docs/standard-library/prelude.md" "tl signature" 'tl :: \[a\] -> \[a\]\.'
+require_rendered_code_pattern "docs/standard-library/prelude.md" "map signature" 'map : \(a -> b\) -> f\(a\) -> f\(b\)\.'
+require_rendered_code_pattern "docs/standard-library/prelude.md" "filter signature" 'filter : \(a -> Bool\) -> \[a\] -> \[a\]\.'
+require_rendered_code_pattern "docs/standard-library/prelude.md" "hd signature" 'hd : \[a\] -> a\.'
+require_rendered_code_pattern "docs/standard-library/prelude.md" "tl signature" 'tl : \[a\] -> \[a\]\.'
 require_contract_pattern "docs/standard-library/prelude.md" "map preserves collection structure" '[Aa]pplies a function to every element while preserving positions, absence, and[[:space:]]+errors\.'
 require_contract_pattern "docs/standard-library/prelude.md" "filter preserves matching items in order" '[Kk]eeps the items whose predicate is[[:space:]]+`True`, preserving order'
 require_contract_pattern "docs/standard-library/prelude.md" "partial hd and tl" '`hd` and `tl` are partial:[[:space:]]+an empty list fails fatally with `E3009` or `E3010`, respectively\.'
-require_contract_pattern "docs/standard-library/prelude.md" "stub-v1 print behavior" 'In stub-v1, evaluates and returns its argument without emitting output\.'
+require_contract_pattern "docs/standard-library/prelude.md" "legacy print stub removal" 'The legacy `print!` identity stub and its kernel bridge have been removed\.'
 
 require_contract_pattern "docs/language/algebraic-data-types-and-patterns.md" "top-level pattern alternatives" 'Pattern alternatives are available at the top level of a case arm or pattern[[:space:]]+lambda parameter\.'
 require_contract_pattern "docs/language/algebraic-data-types-and-patterns.md" "nested alternatives and pattern-lambda guards unsupported" 'Nested alternatives and guards on pattern-lambda parameters are not[[:space:]]+currently supported'
@@ -124,13 +124,6 @@ require_pattern "docs/reference/diagnostics.md" "diagnostic code ranges" '^## Di
 require_pattern "docs/reference/diagnostics.md" "warning categories" '^## Warning categories and IDs$'
 require_pattern "docs/reference/diagnostics.md" "severity behavior" '^## Output and severity$'
 
-execution_files=(
-  ".codex/execution/README.md"
-  ".codex/execution/blocker-contracts.md"
-  ".codex/execution/queue.md"
-  ".codex/execution/prompts/autonomous-next-batch.md"
-  ".codex/execution/prompts/curated-next-batch.md"
-)
 
 for file in "${execution_files[@]}"; do
   [[ -f "$file" ]] || fail "missing required execution owner: $file"

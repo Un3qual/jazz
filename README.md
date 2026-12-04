@@ -26,10 +26,12 @@ evaluates it for `6`.
 <!-- jazz-example: executable path=examples/functions/factorial.jz -->
 
 ```jazz
-factorial :: Int -> Int.
+factorial : Int -> Int.
 factorial =
-  \|(0) -> 1
-   |(n) -> n * factorial (n - 1).
+  \{
+    | (0) -> 1.
+    | (n) -> n * factorial (n - 1).
+  }.
 factorial 6.
 ```
 

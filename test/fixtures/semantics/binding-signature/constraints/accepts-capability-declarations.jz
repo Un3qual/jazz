@@ -1,0 +1,5 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+x : Int.
+x = 1.
+x.

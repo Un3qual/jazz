@@ -1,0 +1,4 @@
+data Box a = Box a.
+identity : a -> a.
+identity = \(candidate) -> candidate.
+result = identity @Box(Char) (Box 'x').

@@ -1,268 +1,218 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
--- | Phase-exact builders for tests whose contract is canonical shape rather
--- than Task 7's independently verified node identity and span metadata.
+-- | Source fixtures use the same normalization and resolution as the driver.
 module Jazz.TestCore
-  ( parseSurfaceProgramPoints,
-    assertLoweredCoreEqual,
-    loweredApply,
-    loweredAsPattern,
-    loweredBinary,
-    loweredBlock,
-    loweredCaseArm,
-    loweredClass,
-    loweredClassMethodSignature,
-    loweredConsListPattern,
-    loweredConstructor,
-    loweredConstructorAt,
-    loweredConstructorPattern,
-    loweredData,
-    loweredExpression,
-    loweredIf,
-    loweredImpl,
-    loweredImplMethod,
-    loweredLambda,
-    loweredList,
-    loweredListPattern,
-    loweredLiteral,
-    loweredLiteralPattern,
-    loweredModule,
-    loweredOperatorValue,
-    loweredOrPattern,
-    loweredPatternCase,
-    loweredSectionLeft,
-    loweredSectionRight,
-    loweredSignature,
-    loweredTuple,
-    loweredTuplePattern,
-    loweredTypeApplication,
-    loweredVariable,
-    loweredVariablePattern,
-    loweredWildcardPattern,
-    loweredImport,
-    loweredLet,
+  ( resolveFixture,
+    resolveSourceFixture,
+    resolveParsedModule,
+    resolveModuleFixture,
+    fixturePatternLiteral,
+    moduleSpans,
+    moduleReferences,
+    moduleBinders,
+    SourceEntry (..),
+    sourceEntries,
+    inventoryFixture,
+    publishClosedFixture,
+    fixtureNames,
   )
 where
 
+import qualified Data.List.NonEmpty as NonEmpty
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Void (Void)
 import Jazz.Compiler.AST
-  ( CaseArm (..),
-    ClassMethodSignature (..),
-    CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (Lowered),
-    DataConstructor (..),
-    Expr (..),
-    ImplMethod (..),
-    Literal,
-    Pattern (..),
-    SignaturePayload,
-    SignatureType,
-    Statement (..),
-  )
-import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan (..), sourceSpanStart)
-import Jazz.Compiler.Name (UnresolvedName)
-import Jazz.Compiler.Parser (parseSurfaceProgramTokens)
-import Jazz.Compiler.Parser.AST (SurfaceExpr)
-import Jazz.Compiler.Parser.Lexer (Token (..), tokenize)
-import Jazz.TestHarness (assertEqual)
+import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
+import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
+import Jazz.Compiler.Identity (BinderId, Declaration (..), ResolvedBinder (..), ResolvedReference, declarationBinder, selectedReference)
+import Jazz.Compiler.Literal (PatternLiteral)
+import Jazz.Compiler.Modules.Exports (ExportTable, ModuleExport, exportTable)
+import Jazz.Compiler.Modules.Identity
+import Jazz.Compiler.Modules.Interface (ModuleInterface, publishModuleInterface)
+import Jazz.Compiler.Modules.Resolved
+import Jazz.Compiler.Modules.Resolver (resolveModule, resolveStandaloneModule, resolveUnit)
+import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution, ResolutionContext (..), prepareNameResolution)
+import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts)
+import Jazz.Compiler.SemanticFacts (SemanticFactInvariantFailure (MissingExportScheme))
+import Jazz.Compiler.SourceUnit
 
-fixtureNode :: CoreNode 'Lowered sort
-fixtureNode = CoreNode (CoreNodeId 0) (SourceSpan 0 0) ()
+fixtureNames :: SourceUnitOwner -> ModuleNames -> NameResolution
+fixtureNames owner ambient =
+  prepareNameResolution (ResolutionContext owner ambient emptyImportScope)
 
-fixtureStatementNode :: SourceSpan -> CoreNode 'Lowered sort
-fixtureStatementNode spanValue = CoreNode (CoreNodeId 0) spanValue ()
+-- Fixtures supply already closed values; the production publisher still checks
+-- every selected name and owns all materialization and private-support rules.
+publishClosedFixture ::
+  ModuleNames ->
+  DeclarationEnvironment Void ->
+  ScopeCapabilityFacts ->
+  Either SemanticFactInvariantFailure ModuleInterface
+publishClosedFixture names environment inherited =
+  publishModuleInterface names environment inherited $ \declaration ->
+    let reference = declarationReference declaration
+     in maybe
+          (Left (MissingExportScheme reference))
+          Right
+          (Map.lookup reference (declarationValues environment))
 
-loweredLiteral :: Literal -> Expr 'Lowered
-loweredLiteral = ELit fixtureNode
+resolveFixture :: ParsedSource -> ResolvedModule
+resolveFixture parsed =
+  either (error . Text.unpack . renderDiagnostic) id $ do
+    let unit =
+          SourceUnit
+            (moduleIdentity standaloneModulePath standaloneSourceFile)
+            (parsedSourceHeader parsed)
+            (parsedSourceSpan parsed)
+            (parsedSourceImports parsed)
+            (parsedSourceBody parsed)
+        context =
+          ResolutionContext
+            (StandaloneSourceUnit standaloneModulePath)
+            mempty
+            emptyImportScope
+    resolveUnit context unit
 
-loweredVariable :: UnresolvedName -> Expr 'Lowered
-loweredVariable = EVar fixtureNode
+resolveSourceFixture :: Text -> Either Diagnostic ResolvedModule
+resolveSourceFixture source = do
+  unit <- prepareSource (StandaloneInput standaloneSourceFile) source
+  resolveStandaloneModule mempty unit
 
-loweredLambda :: UnresolvedName -> Expr 'Lowered -> Expr 'Lowered
-loweredLambda = ELambda fixtureNode
+resolveParsedModule :: ModuleIdentity -> ParsedSource -> Either Diagnostic ResolvedModule
+resolveParsedModule identity surface = do
+  unit <- prepareSourceUnit identity surface
+  let owner = NamedSourceUnit (moduleIdentityPath identity)
+      context = ResolutionContext owner mempty emptyImportScope
+  resolveUnit context unit
 
-loweredOperatorValue :: Text -> Expr 'Lowered
-loweredOperatorValue = EOperatorValue fixtureNode
+-- Dependencies are already resolved by each focused fixture; no graph traversal.
+resolveModuleFixture :: ModuleIdentity -> [ResolvedModule] -> Text -> Either Diagnostic ResolvedModule
+resolveModuleFixture identity dependencies source = do
+  unit <- prepareSource (ModuleInput identity) source
+  resolveModule
+    mempty
+    (Map.fromList [(resolvedModulePath value, resolvedModuleNames value) | value <- dependencies])
+    unit
 
-loweredList :: [Expr 'Lowered] -> Expr 'Lowered
-loweredList = EList fixtureNode
+fixturePatternLiteral :: Literal -> PatternLiteral
+fixturePatternLiteral literal = case literal of
+  LBool value -> Left value
+  LAtom atom -> Right atom
+  LFloat {} -> error "fractional patterns are not accepted"
 
-loweredTuple :: [Expr 'Lowered] -> Expr 'Lowered
-loweredTuple = ETuple fixtureNode
+-- Walk source locations and explicit declarations for fixture contracts. No post-checking
+-- source tree exists: executable contracts inspect Runtime.Executable instead.
+foldResolvedSyntax ::
+  forall value.
+  (Monoid value) =>
+  (SourceSpan -> Maybe ResolvedReference -> Maybe Declaration -> value) -> Expr 'Resolved -> value
+foldResolvedSyntax visit expression =
+  visit (expressionNode expression) reference Nothing <> case expression of
+    ELit {} -> mempty
+    EVar {} -> mempty
+    EFunction _ _ _ rows -> foldMap row rows
+    EList _ values -> foldMap (foldResolvedSyntax visit) values
+    ETuple _ values -> foldMap (foldResolvedSyntax visit) values
+    EApply _ function argument -> foldResolvedSyntax visit function <> foldResolvedSyntax visit argument
+    ETypeApplication _ function _ _ -> foldResolvedSyntax visit function
+    EIf _ condition yes no -> foldMap (foldResolvedSyntax visit) [condition, yes, no]
+    ECase _ _ subject rows -> foldResolvedSyntax visit subject <> foldMap row rows
+    EBlock _ (ResolvedBlock scope) -> foldScopeSyntax visit scope
+    _ -> error "source sugar survived normalizing resolution"
+  where
+    reference = case expression of
+      EVar _ occurrence -> Just (selectedReference occurrence)
+      _ -> Nothing
+    node :: SourceSpan -> value
+    node current = visit current Nothing Nothing
+    row (MatchRow at patterns guard body) =
+      node at
+        <> foldMap pattern patterns
+        <> foldMap (foldResolvedSyntax visit) guard
+        <> foldResolvedSyntax visit body
+    pattern value =
+      visit
+        (patternNode value)
+        ( case value of
+            PConstructor _ declaration _ -> Just (declarationReference declaration)
+            _ -> Nothing
+        )
+        ( case value of
+            PVariable _ binder -> Just (binderDeclaration binder)
+            PAs _ binder _ -> Just (binderDeclaration binder)
+            _ -> Nothing
+        )
+        <> case value of
+          PConstructor _ _ fields -> foldMap pattern fields
+          PList _ fields -> foldMap pattern fields
+          PConsList _ first rest -> pattern first <> pattern rest
+          PTuple _ fields -> foldMap pattern fields
+          PAs _ _ nested -> pattern nested
+          POr _ alternatives -> foldMap pattern alternatives
+          _ -> mempty
 
-loweredApply :: Expr 'Lowered -> Expr 'Lowered -> Expr 'Lowered
-loweredApply = EApply fixtureNode
+moduleSpans :: ResolvedModule -> [SourceSpan]
+moduleSpans = foldModuleSyntax (\at _ _ -> [at])
 
-loweredTypeApplication :: Expr 'Lowered -> SourceSpan -> SignatureType 'Lowered -> Expr 'Lowered
-loweredTypeApplication = ETypeApplication fixtureNode
+moduleReferences :: ResolvedModule -> [(SourceSpan, ResolvedReference)]
+moduleReferences = foldModuleSyntax (\at target _ -> [(at, reference) | Just reference <- [target]])
 
-loweredIf :: Expr 'Lowered -> Expr 'Lowered -> Expr 'Lowered -> Expr 'Lowered
-loweredIf = EIf fixtureNode
+moduleBinders :: ResolvedModule -> [BinderId]
+moduleBinders = foldModuleSyntax (\_ _ declaration -> maybe [] (pure . declarationBinder) declaration)
 
-loweredPatternCase :: Expr 'Lowered -> [CaseArm 'Lowered] -> Expr 'Lowered
-loweredPatternCase = EPatternCase fixtureNode
+foldModuleSyntax ::
+  (Monoid value) =>
+  (SourceSpan -> Maybe ResolvedReference -> Maybe Declaration -> value) -> ResolvedModule -> value
+foldModuleSyntax visit resolved =
+  foldMap nominal (resolvedModuleDeclarations resolved) <> foldScopeSyntax visit (resolvedModuleScope resolved)
+  where
+    node current = visit current Nothing Nothing
+    method (Method at binder body) =
+      visit at Nothing (Just (binderDeclaration binder)) <> foldResolvedSyntax visit body
+    nominal (at, declaration) =
+      node (workLocation at) <> case declaration of
+        NominalData _ _ constructors -> foldMap constructor constructors
+        NominalClass _ _ signatures _ defaults ->
+          foldMap (\(ClassMethodSignature member _ _) -> node member) signatures <> foldMap method defaults
+        NominalImplementation _ _ methods -> foldMap method methods
+    constructor (DataConstructor at (declaration, _)) = visit at Nothing (Just declaration)
 
-loweredBinary :: Text -> Expr 'Lowered -> Expr 'Lowered -> Expr 'Lowered
-loweredBinary = EBinary fixtureNode
+foldScopeSyntax ::
+  (Monoid value) =>
+  (SourceSpan -> Maybe ResolvedReference -> Maybe Declaration -> value) -> ResolvedScope -> value
+foldScopeSyntax visit = foldMap entry . sourceEntries
+  where
+    entry (SourceExpression body) =
+      visit (expressionNode body) Nothing Nothing <> foldResolvedSyntax visit body
+    entry (SourceBinding binding) =
+      visit
+        (workLocation (resolvedBindingSite binding))
+        Nothing
+        (Just (binderDeclaration (resolvedBindingBinder binding)))
+        <> foldResolvedSyntax visit (resolvedBindingExpression binding)
 
-loweredSectionLeft :: Expr 'Lowered -> Text -> Expr 'Lowered
-loweredSectionLeft = ESectionLeft fixtureNode
+-- A fixture view follows the actual execution plan even when authored spans coincide.
+-- Module-only declarations are inspected through resolvedModuleDeclarations.
+data SourceEntry = SourceBinding ResolvedBinding | SourceExpression (Expr 'Resolved)
 
-loweredSectionRight :: Text -> Expr 'Lowered -> Expr 'Lowered
-loweredSectionRight = ESectionRight fixtureNode
+sourceEntries :: ResolvedScope -> [SourceEntry]
+sourceEntries scope = map step (scopeSteps scope) <> map SourceExpression (maybe [] pure (scopeResult scope))
+  where
+    bindings =
+      Map.fromList
+        [ (declarationBinder (binderDeclaration (resolvedBindingBinder binding)), binding)
+        | BindingGroup _ members <- scopeGroups scope,
+          binding <- NonEmpty.toList members
+        ]
+    step (InitializeBinding binder) =
+      SourceBinding (fromMaybe (error "missing fixture initialization binding") (Map.lookup binder bindings))
+    step (Evaluate expression) = SourceExpression expression
 
-loweredBlock :: [Statement 'Lowered] -> Expr 'Lowered
-loweredBlock = EBlock fixtureNode
-
-loweredWildcardPattern :: Pattern 'Lowered
-loweredWildcardPattern = PWildcard fixtureNode
-
-loweredVariablePattern :: UnresolvedName -> Pattern 'Lowered
-loweredVariablePattern = PVariable fixtureNode
-
-loweredLiteralPattern :: Literal -> Pattern 'Lowered
-loweredLiteralPattern = PLiteral fixtureNode
-
-loweredConstructorPattern :: UnresolvedName -> [Pattern 'Lowered] -> Pattern 'Lowered
-loweredConstructorPattern = PConstructor fixtureNode
-
-loweredListPattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-loweredListPattern = PList fixtureNode
-
-loweredConsListPattern :: Pattern 'Lowered -> Pattern 'Lowered -> Pattern 'Lowered
-loweredConsListPattern = PConsList fixtureNode
-
-loweredTuplePattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-loweredTuplePattern = PTuple fixtureNode
-
-loweredAsPattern :: UnresolvedName -> Pattern 'Lowered -> Pattern 'Lowered
-loweredAsPattern = PAs fixtureNode
-
-loweredOrPattern :: [Pattern 'Lowered] -> Pattern 'Lowered
-loweredOrPattern = POr fixtureNode
-
-loweredCaseArm :: Pattern 'Lowered -> Maybe (Expr 'Lowered) -> Expr 'Lowered -> CaseArm 'Lowered
-loweredCaseArm = CaseArm fixtureNode
-
-loweredConstructor :: UnresolvedName -> [SignatureType 'Lowered] -> DataConstructor 'Lowered
-loweredConstructor = DataConstructor fixtureNode
-
-loweredConstructorAt :: SourceSpan -> UnresolvedName -> [SignatureType 'Lowered] -> DataConstructor 'Lowered
-loweredConstructorAt spanValue = DataConstructor (fixtureStatementNode spanValue)
-
-loweredClassMethodSignature :: UnresolvedName -> SourceSpan -> SignaturePayload 'Lowered -> ClassMethodSignature 'Lowered
-loweredClassMethodSignature name spanValue = ClassMethodSignature (fixtureStatementNode spanValue) name
-
-loweredImplMethod :: UnresolvedName -> SourceSpan -> Expr 'Lowered -> ImplMethod 'Lowered
-loweredImplMethod name spanValue = ImplMethod (fixtureStatementNode spanValue) name
-
-loweredLet :: UnresolvedName -> SourceSpan -> Expr 'Lowered -> Statement 'Lowered
-loweredLet name spanValue = SLet (fixtureStatementNode spanValue) name
-
-loweredSignature :: UnresolvedName -> SourceSpan -> SignaturePayload 'Lowered -> Statement 'Lowered
-loweredSignature name spanValue = SSignature (fixtureStatementNode spanValue) name
-
-loweredData :: SourceSpan -> UnresolvedName -> [UnresolvedName] -> [DataConstructor 'Lowered] -> Statement 'Lowered
-loweredData spanValue = SData (fixtureStatementNode spanValue)
-
-loweredClass :: SourceSpan -> UnresolvedName -> [UnresolvedName] -> [ClassMethodSignature 'Lowered] -> Statement 'Lowered
-loweredClass spanValue name parameters methods = SClass (fixtureStatementNode spanValue) name parameters methods [] []
-
-loweredImpl :: SourceSpan -> UnresolvedName -> [SignatureType 'Lowered] -> [ImplMethod 'Lowered] -> Statement 'Lowered
-loweredImpl spanValue name targets methods = SImpl (fixtureStatementNode spanValue) name targets methods []
-
-loweredModule :: SourceSpan -> [Text] -> Statement 'Lowered
-loweredModule spanValue = SModule (fixtureStatementNode spanValue)
-
-loweredImport :: SourceSpan -> [Text] -> Maybe Text -> Maybe [Text] -> Statement 'Lowered
-loweredImport spanValue = SImport (fixtureStatementNode spanValue)
-
-loweredExpression :: SourceSpan -> Expr 'Lowered -> Statement 'Lowered
-loweredExpression spanValue = SExpr (fixtureStatementNode spanValue)
-
-assertLoweredCoreEqual :: Text -> Expr 'Lowered -> Expr 'Lowered -> IO ()
-assertLoweredCoreEqual label expected actual =
-  assertEqual label (eraseExprMetadata expected) (eraseExprMetadata actual)
-
-eraseNodeMetadata :: CoreNode 'Lowered sort -> CoreNode 'Lowered sort
-eraseNodeMetadata _ = fixtureNode
-
-eraseExprMetadata :: Expr 'Lowered -> Expr 'Lowered
-eraseExprMetadata expression =
-  case expression of
-    ELit node literal -> ELit (eraseNodeMetadata node) literal
-    EVar node name -> EVar (eraseNodeMetadata node) name
-    ELambda node parameter body -> ELambda (eraseNodeMetadata node) parameter (eraseExprMetadata body)
-    EOperatorValue node symbol -> EOperatorValue (eraseNodeMetadata node) symbol
-    EList node items -> EList (eraseNodeMetadata node) (map eraseExprMetadata items)
-    ETuple node items -> ETuple (eraseNodeMetadata node) (map eraseExprMetadata items)
-    EApply node function argument -> EApply (eraseNodeMetadata node) (eraseExprMetadata function) (eraseExprMetadata argument)
-    ETypeApplication node function _ signatureType ->
-      ETypeApplication (eraseNodeMetadata node) (eraseExprMetadata function) (SourceSpan 1 1) signatureType
-    EIf node condition trueBranch falseBranch ->
-      EIf (eraseNodeMetadata node) (eraseExprMetadata condition) (eraseExprMetadata trueBranch) (eraseExprMetadata falseBranch)
-    EPatternCase node scrutinee arms ->
-      EPatternCase (eraseNodeMetadata node) (eraseExprMetadata scrutinee) (map eraseCaseArmMetadata arms)
-    EBinary node symbol left right ->
-      EBinary (eraseNodeMetadata node) symbol (eraseExprMetadata left) (eraseExprMetadata right)
-    ESectionLeft node left symbol -> ESectionLeft (eraseNodeMetadata node) (eraseExprMetadata left) symbol
-    ESectionRight node symbol right -> ESectionRight (eraseNodeMetadata node) symbol (eraseExprMetadata right)
-    EBlock node statements -> EBlock (eraseNodeMetadata node) (map eraseStatementMetadata statements)
-
-erasePatternMetadata :: Pattern 'Lowered -> Pattern 'Lowered
-erasePatternMetadata patternValue =
-  case patternValue of
-    PWildcard node -> PWildcard (eraseNodeMetadata node)
-    PVariable node name -> PVariable (eraseNodeMetadata node) name
-    PLiteral node literal -> PLiteral (eraseNodeMetadata node) literal
-    PConstructor node name patterns -> PConstructor (eraseNodeMetadata node) name (map erasePatternMetadata patterns)
-    PList node patterns -> PList (eraseNodeMetadata node) (map erasePatternMetadata patterns)
-    PConsList node headPattern tailPattern ->
-      PConsList (eraseNodeMetadata node) (erasePatternMetadata headPattern) (erasePatternMetadata tailPattern)
-    PTuple node patterns -> PTuple (eraseNodeMetadata node) (map erasePatternMetadata patterns)
-    PAs node name pattern' -> PAs (eraseNodeMetadata node) name (erasePatternMetadata pattern')
-    POr node patterns -> POr (eraseNodeMetadata node) (map erasePatternMetadata patterns)
-
-eraseCaseArmMetadata :: CaseArm 'Lowered -> CaseArm 'Lowered
-eraseCaseArmMetadata (CaseArm node patternValue guard body) =
-  CaseArm
-    (eraseNodeMetadata node)
-    (erasePatternMetadata patternValue)
-    (fmap eraseExprMetadata guard)
-    (eraseExprMetadata body)
-
-eraseStatementMetadata :: Statement 'Lowered -> Statement 'Lowered
-eraseStatementMetadata statement =
-  case statement of
-    SLet node name value -> SLet (eraseNodeMetadata node) name (eraseExprMetadata value)
-    SSignature node name payload -> SSignature (eraseNodeMetadata node) name payload
-    SData node name parameters constructors ->
-      SData (eraseNodeMetadata node) name parameters (map eraseConstructorMetadata constructors)
-    SClass node name parameters methods prerequisites defaults ->
-      SClass (eraseNodeMetadata node) name parameters (map eraseClassMethodMetadata methods) prerequisites (map eraseImplMethodMetadata defaults)
-    SImpl node name arguments methods prerequisites ->
-      SImpl (eraseNodeMetadata node) name arguments (map eraseImplMethodMetadata methods) prerequisites
-    SModule node path -> SModule (eraseNodeMetadata node) path
-    SImport node path alias symbols -> SImport (eraseNodeMetadata node) path alias symbols
-    SExpr node value -> SExpr (eraseNodeMetadata node) (eraseExprMetadata value)
-
-eraseConstructorMetadata :: DataConstructor 'Lowered -> DataConstructor 'Lowered
-eraseConstructorMetadata (DataConstructor node name fields) =
-  DataConstructor (eraseNodeMetadata node) name fields
-
-eraseClassMethodMetadata :: ClassMethodSignature 'Lowered -> ClassMethodSignature 'Lowered
-eraseClassMethodMetadata (ClassMethodSignature node name payload) =
-  ClassMethodSignature (eraseNodeMetadata node) name payload
-
-eraseImplMethodMetadata :: ImplMethod 'Lowered -> ImplMethod 'Lowered
-eraseImplMethodMetadata (ImplMethod node name body) =
-  ImplMethod (eraseNodeMetadata node) name (eraseExprMetadata body)
-
--- | Legacy syntax fixtures compare point-only ASTs. Feed an explicitly
--- projected token stream through the real parser; production range behavior
--- is checked separately by SourceRangesSpec without this adapter.
-parseSurfaceProgramPoints :: Text -> Either Diagnostic SurfaceExpr
-parseSurfaceProgramPoints source = do
-  tokens <- tokenize source
-  parseSurfaceProgramTokens [token {tokenSpan = sourceSpanStart (tokenSpan token)} | token <- tokens]
+inventoryFixture :: [ModuleExport] -> ExportTable ()
+inventoryFixture = exportTable . Map.fromSet (const ()) . Set.fromList

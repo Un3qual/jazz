@@ -2,71 +2,100 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE DerivingStrategies #-}
-{-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE TupleSections #-}
 
 -- | Validated declaration templates, independent of a checker's solver state.
 module Jazz.Compiler.SemanticDeclarations
-  ( ClassMethodType (..),
+  ( DeclarationEnvironment (..),
+    ClassMethodType (..),
     ClassDefinition (..),
-    ConstructorArgumentType (..),
-    ConcreteImplFact (..),
-    concreteSignatureType,
-    DataTypeBinding (.., DataTypeBinding),
-    prepareDataTypeKinds,
-    signatureVariableKindsAt,
-    normalizeSignatureTypeAt,
-    normalizeSignatureStructure,
+    SuperclassRecipe,
+    ConstructorArgumentType,
+    ConstructorDefinition (..),
+    constructorDefinitionName,
+    NominalType,
+    nominalName,
+    nominalBinders,
+    nominalConstructors,
+    nominalParameters,
+    nominalKind,
+    linkNominalGroup,
+    constructorScheme,
     ImplementationTemplate (..),
     implementationTarget,
-    SignatureTypeFailure (..),
-    DeclarationVariable (..),
+    SchemeBinderId (..),
+    SchemeVariable (..),
     IntegerLiteralRange (..),
-    NumericConstraint (..),
-    QuantifiedVariables,
     ScopeCapabilityFacts (..),
     SemanticBinding (..),
     SemanticScheme (..),
+    SchemeBinder (..),
+    monomorphicScheme,
     SchemeConstraint (..),
-    SchemePrimitiveConstraint (..),
-    emptyScopeCapabilityFacts,
-    quantifiedVariablesFromPreferred,
-    quantifiedVariablesMembershipSet,
-    quantifiedVariablesOrderedList,
-    bindingQuantifiedVariables,
-    bindingVariableOrder,
-    mapBindingTypes,
-    traverseBindingTypes,
+    schemeConstraintIdentity,
+    normalizeConstraints,
+    normalizedConstraintArguments,
+    quantifiedScheme,
+    abstractScheme,
     instantiateDeclarationType,
-    concreteImplementationType,
-    normalizeSignatureType,
   )
 where
 
-import Control.Applicative ((<|>))
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..))
 import Data.Bifunctor (first)
-import Data.Foldable (toList)
-import Data.Functor.Identity (Identity (..))
+import Data.Containers.ListUtils (nubOrdOn)
+import qualified Data.IntMap.Strict as IntMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Set (Set)
 import qualified Data.Set as Set
-import Data.Text (Text)
-import Data.Void (Void, absurd)
+import Data.Void (Void)
 import GHC.Generics (Generic)
-import Jazz.Compiler.BuiltinCatalog (BuiltinSymbol, numericTypeFromName)
-import Jazz.Compiler.CoreIdentity (CapabilityId, CapabilityMethodKey, ImplId, MethodId, ResolvedReference)
-import Jazz.Compiler.KindInference (inferDataKinds, inferSignatureKindsAt)
-import Jazz.Compiler.Name (Identifier, ResolvedName, identifierLooksLikeTypeVariable, identifierText)
-import Jazz.Compiler.StableSet (StableSet, stableSetFromPreferred, stableSetMembershipSet, stableSetOrderedList)
-import Jazz.Compiler.TypeRepresentation (Kind (..), SemanticType (..), SignatureType (..), substituteSemanticVariables)
+import Jazz.Compiler.Diagnostics (SourceSpan)
+import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe)
+import Jazz.Compiler.Identity
+  ( CapabilityId,
+    CapabilityMethodKey,
+    Declaration (..),
+    ImplId,
+    ResolvedReference,
+  )
+import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.Name
+  ( Identifier,
+    ResolvedName,
+  )
+import Jazz.Compiler.TypeRepresentation
+  ( Kind (..),
+    SchemeBinderId (..),
+    SemanticType (..),
+    substituteSemanticVariables,
+  )
+
+-- | Shared declaration indexes. Interfaces close the value domain with Void;
+-- header preparation shares its lifted values with ordinary scope inference.
+data DeclarationEnvironment free = DeclarationEnvironment
+  { declarationValues :: Map ResolvedReference (SemanticBinding free),
+    declarationDataTypes :: Map ResolvedName NominalType,
+    declarationCapabilities :: ScopeCapabilityFacts
+  }
+  deriving stock (Eq, Functor, Generic, Show)
+  deriving anyclass (NFData)
+
+instance Semigroup (DeclarationEnvironment free) where
+  left <> right =
+    DeclarationEnvironment
+      (declarationValues left <> declarationValues right)
+      (declarationDataTypes left <> declarationDataTypes right)
+      (declarationCapabilities left <> declarationCapabilities right)
+
+instance Monoid (DeclarationEnvironment free) where
+  mempty = DeclarationEnvironment Map.empty Map.empty mempty
 
 -- | A checked method type with its class parameter explicitly bound.
+-- Sealed invocation schemes carry the receiver constraint in slot zero.
 data ClassMethodType = ClassMethodScheme
-  { classMethodParameter :: Text,
-    classMethodScheme :: SemanticScheme Text
+  { classMethodParameter :: SchemeBinderId,
+    classMethodScheme :: SemanticScheme Void,
+    classMethodHasDefault :: Bool
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
@@ -74,249 +103,205 @@ data ClassMethodType = ClassMethodScheme
 data ClassDefinition = ClassDefinition
   { classParameterKind :: Kind Void,
     classSuperclasses :: [CapabilityId],
-    classDefaultMethods :: Set Identifier
+    classMethods :: Map Identifier ClassMethodType
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
 
--- | A checked implementation target with nominal capability/type identity.
-data ConcreteImplFact = ConcreteImplFact CapabilityId (SemanticType ResolvedName Void)
-  deriving stock (Eq, Ord)
+-- | Checked prerequisite positions and parent routes contain no inference types.
+type SuperclassRecipe = DictionaryRecipe ImplId Int [Int]
 
 -- | One checked instance declaration, shared by all of its methods.
 data ImplementationTemplate = ImplementationTemplate
   { implementationIdentity :: ImplId,
+    implementationSpan :: SourceSpan,
     implementationCapability :: CapabilityId,
-    implementationScheme :: SemanticScheme Text,
-    implementationMethods :: Map Identifier MethodId
+    implementationScheme :: SemanticScheme Void,
+    implementationSuperclasses :: Maybe [SuperclassRecipe]
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
 
-implementationTarget :: ImplementationTemplate -> SemanticType ResolvedName Text
+implementationTarget :: ImplementationTemplate -> SemanticType NominalType (SchemeVariable Void)
 implementationTarget = schemeResultType . implementationScheme
 
--- | Parameters are bound by the enclosing data declaration. Invalid fields
--- remain only during diagnostic recovery and cannot reach successful analysis.
-data ConstructorArgumentType
-  = ConstructorArgumentType (SemanticType ResolvedName Text)
-  | ConstructorArgumentFresh
-  deriving stock (Eq, Generic, Show)
-  deriving anyclass (NFData)
+-- | Complete fields use only parameters bound by the enclosing declaration.
+type ConstructorArgumentType = SemanticType NominalType SchemeBinderId
 
-data DataTypeBinding = KindedDataTypeBinding
-  { dataTypeParameters :: [ResolvedName],
-    dataTypeConstructors :: [[ConstructorArgumentType]],
-    dataTypeParameterKinds :: [Kind Void]
+-- | One declaration owns the constructor's normalized payload. The value
+-- environment, nominal definition and checked tree share this immutable record.
+data ConstructorDefinition = ConstructorDefinition
+  { constructorOwner :: NominalType,
+    constructorDeclaration :: Declaration,
+    constructorFields :: [ConstructorArgumentType]
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
 
--- Existing first-order declaration producers default every parameter to Type.
-pattern DataTypeBinding :: [ResolvedName] -> [[ConstructorArgumentType]] -> DataTypeBinding
-pattern DataTypeBinding parameters constructors <- KindedDataTypeBinding parameters constructors _
+constructorDefinitionName :: ConstructorDefinition -> ResolvedName
+constructorDefinitionName = declarationName . constructorDeclaration
+
+constructorScheme :: ConstructorDefinition -> SemanticScheme Void
+constructorScheme definition = quantifiedScheme binders [] (foldr SemanticFunction result fields)
   where
-    DataTypeBinding parameters constructors = KindedDataTypeBinding parameters constructors (map (const TypeKind) parameters)
+    binders = nominalBinders (constructorOwner definition)
+    result = SemanticData (constructorOwner definition) (map (SemanticVariable . schemeBinderVariable) binders)
+    fields = constructorFields definition
 
-{-# COMPLETE DataTypeBinding #-}
+-- Identity and finite payloads are completed by linkNominalGroup. The private
+-- positional constructor prevents exported record updates from breaking that seal.
+data NominalType
+  = NominalType
+      ResolvedName
+      [SchemeBinder SchemeBinderId]
+      [ConstructorDefinition]
 
-prepareDataTypeKinds :: Map ResolvedName DataTypeBinding -> [(ResolvedName, [ResolvedName], [SignatureType ResolvedName ResolvedName])] -> Either (ResolvedName, SignatureTypeFailure) (Map ResolvedName DataTypeBinding)
-prepareDataTypeKinds existing declarations = do
-  normalized <- traverse normalize declarations
-  kinds <- first (fmap SignatureKindMismatch) (inferDataKinds (dataConstructorKinds existing) normalized)
-  pure $
-    Map.fromList
-      [ (name, KindedDataTypeBinding parameters [] (Map.findWithDefault [] name kinds))
-      | (name, parameters, _) <- declarations
-      ]
+nominalName :: NominalType -> ResolvedName
+nominalName (NominalType name _ _) = name
+
+nominalBinders :: NominalType -> [SchemeBinder SchemeBinderId]
+nominalBinders (NominalType _ binders _) = binders
+
+nominalConstructors :: NominalType -> [ConstructorDefinition]
+nominalConstructors (NominalType _ _ constructors) = constructors
+
+instance Eq NominalType where
+  left == right = nominalName left == nominalName right
+
+instance Ord NominalType where
+  compare left right = compare (nominalName left) (nominalName right)
+
+instance Show NominalType where
+  showsPrec precedence = showsPrec precedence . nominalName
+
+-- An edge forces identity/binders only. The factory materializes each local body
+-- once, so recursive types terminate without retaining its temporary linking map.
+instance NFData NominalType where
+  rnf nominal = rnf (nominalName nominal) `seq` rnf (nominalBinders nominal)
+
+nominalParameters :: NominalType -> [SchemeBinderId]
+nominalParameters = map schemeBinderVariable . nominalBinders
+
+nominalKind :: NominalType -> Kind Void
+nominalKind = foldr (FunctionKind . schemeBinderKind) TypeKind . nominalBinders
+
+-- All names, variables and kinds have been checked before tying this pure knot.
+linkNominalGroup ::
+  Map ResolvedName NominalType ->
+  [ ( ResolvedName,
+      [SchemeBinder SchemeBinderId],
+      [(Declaration, [SemanticType ResolvedName SchemeBinderId])]
+    )
+  ] ->
+  [NominalType]
+linkNominalGroup imported declarations = materialized `seq` result
   where
-    normalize (name, parameters, fields) = do
-      let variables = Map.fromList [(identifierText parameter, SemanticVariable (identifierText parameter)) | parameter <- parameters]
-      normalized <- first (name,) (traverse (normalizeSignatureTypeWith checkName variables) fields)
-      pure (name, map identifierText parameters, normalized)
-    checkName name _
-      | Map.member name existing || any (\(candidate, _, _) -> candidate == name) declarations = Right ()
-      | otherwise = Left (UnknownNamedType name)
+    owned = Map.fromList [(name, build name binders members) | (name, binders, members) <- declarations]
+    table = owned <> imported
+    require name = case Map.lookup name table of
+      Just nominal -> nominal
+      Nothing -> invariantFailure ("validated nominal missing: " <> show name)
+    build name binders members =
+      NominalType
+        name
+        binders
+        [ConstructorDefinition (require name) member (map (first require) fields) | (member, fields) <- members]
+    materialized =
+      foldr
+        (\nominal rest -> rnf nominal `seq` rnf (nominalConstructors nominal) `seq` rest)
+        ()
+        owned
+    result = [require name | (name, _, _) <- declarations]
 
-dataConstructorKinds :: Map ResolvedName DataTypeBinding -> Map ResolvedName (Kind Void)
-dataConstructorKinds = Map.map (foldr FunctionKind TypeKind . dataTypeParameterKinds)
-
-signatureVariableKindsAt :: (Ord variable) => Map ResolvedName DataTypeBinding -> Map variable (Kind Void) -> [(SemanticType ResolvedName variable, Kind variable)] -> Either SignatureTypeFailure (Map variable (Kind Void))
-signatureVariableKindsAt dataTypes known =
-  either (Left . SignatureKindMismatch) Right . inferSignatureKindsAt (dataConstructorKinds dataTypes) known
-
-instantiateDeclarationType :: Map Text (SemanticType ResolvedName variable) -> SemanticType ResolvedName Text -> Maybe (SemanticType ResolvedName variable)
-instantiateDeclarationType parameters field =
-  substituteSemanticVariables id <$> traverse (`Map.lookup` parameters) field
-
-data SignatureTypeFailure
-  = UnknownNamedType ResolvedName
-  | NamedTypeArityMismatch ResolvedName Int Int
-  | SignatureKindMismatch Text
-  | UnboundSignatureTypeVariable ResolvedName
-  deriving (Eq, Show)
-
-normalizeSignatureType ::
-  (Ord variable) =>
-  Map ResolvedName DataTypeBinding ->
-  Map Text (SemanticType ResolvedName variable) ->
-  SignatureType ResolvedName ResolvedName ->
-  Either SignatureTypeFailure (SemanticType ResolvedName variable)
-normalizeSignatureType dataTypes variables = normalizeSignatureTypeAt dataTypes variables TypeKind
-
-normalizeSignatureTypeAt :: (Ord variable) => Map ResolvedName DataTypeBinding -> Map Text (SemanticType ResolvedName variable) -> Kind Void -> SignatureType ResolvedName ResolvedName -> Either SignatureTypeFailure (SemanticType ResolvedName variable)
-normalizeSignatureTypeAt dataTypes variables expected signature = do
-  normalized <- normalizeSignatureStructure dataTypes variables signature
-  _ <- signatureVariableKindsAt dataTypes Map.empty [(normalized, fmap absurd expected)]
-  pure normalized
-
-normalizeSignatureStructure :: Map ResolvedName DataTypeBinding -> Map Text (SemanticType ResolvedName variable) -> SignatureType ResolvedName ResolvedName -> Either SignatureTypeFailure (SemanticType ResolvedName variable)
-normalizeSignatureStructure dataTypes = normalizeSignatureTypeWith checkNamed
+instantiateDeclarationType ::
+  ResolvedName ->
+  IntMap.IntMap (SemanticType NominalType variable) ->
+  SemanticType NominalType SchemeBinderId ->
+  SemanticType NominalType variable
+instantiateDeclarationType owner parameters = substituteSemanticVariables parameter
   where
-    checkNamed name argumentCount = case Map.lookup name dataTypes of
-      Nothing -> Left (UnknownNamedType name)
-      Just (DataTypeBinding parameters _)
-        | length parameters < argumentCount -> Left (NamedTypeArityMismatch name (length parameters) argumentCount)
-        | otherwise -> Right ()
+    parameter binder = case IntMap.lookup (fromEnum binder) parameters of
+      Just target -> target
+      Nothing -> invariantFailure ("internal declaration invariant: unbound field parameter in " <> show owner)
 
--- Declaration diagnostics compare concrete targets before data-type arity
--- checking. The checker itself supplies that validation to the same converter.
-concreteSignatureType :: SignatureType ResolvedName ResolvedName -> Maybe (SemanticType ResolvedName Void)
-concreteSignatureType signature = do
-  target <- either (const Nothing) Just (normalizeSignatureTypeWith concreteName Map.empty signature)
-  if concreteImplementationType target then Just target else Nothing
-  where
-    concreteName name _
-      | identifierLooksLikeTypeVariable name = Left (UnboundSignatureTypeVariable name)
-      | otherwise = Right ()
-
-normalizeSignatureTypeWith :: (ResolvedName -> Int -> Either SignatureTypeFailure ()) -> Map Text (SemanticType ResolvedName variable) -> SignatureType ResolvedName ResolvedName -> Either SignatureTypeFailure (SemanticType ResolvedName variable)
-normalizeSignatureTypeWith checkNamed variables signatureType =
-  case signatureType of
-    TypeInt -> Right SemanticInt
-    TypeFloat -> Right SemanticFloat
-    TypeNumeric numericType -> Right (SemanticNumeric numericType)
-    TypeBool -> Right SemanticBool
-    TypeChar -> Right SemanticChar
-    TypeText -> Right SemanticText
-    TypeVariable name ->
-      maybe
-        (Left (UnboundSignatureTypeVariable name))
-        Right
-        (Map.lookup (identifierText name) variables)
-    TypeName name ->
-      case builtinOrVariableType name of
-        Just expressionType -> Right expressionType
-        Nothing -> namedType name []
-    TypeApplication name arguments ->
-      case builtinOrVariableType name of
-        Just headType -> foldl SemanticApplication headType <$> traverse convert arguments
-        Nothing -> namedType name arguments
-    TypeList innerType ->
-      SemanticList <$> convert innerType
-    TypeTuple elementTypes ->
-      SemanticTuple <$> traverse convert elementTypes
-    TypeFunction argumentType resultType ->
-      SemanticFunction <$> convert argumentType <*> convert resultType
-  where
-    convert = normalizeSignatureTypeWith checkNamed variables
-
-    builtinOrVariableType name =
-      case identifierText name of
-        "Int" -> Just SemanticInt
-        "Float" -> Just SemanticFloat
-        "Bool" -> Just SemanticBool
-        "Char" -> Just SemanticChar
-        "Text" -> Just SemanticText
-        "List" -> Just SemanticListConstructor
-        typeName ->
-          (SemanticNumeric <$> numericTypeFromName typeName)
-            <|> Map.lookup typeName variables
-
-    namedType name arguments = do
-      checkNamed name (length arguments)
-      SemanticData name <$> traverse convert arguments
-
-concreteImplementationType :: SemanticType name variable -> Bool
-concreteImplementationType target = case target of
-  SemanticVariable {} -> False
-  SemanticFunction {} -> False
-  SemanticList element -> concreteImplementationType element
-  SemanticTuple elements -> all concreteImplementationType elements
-  SemanticData _ arguments -> all concreteImplementationType arguments
-  SemanticApplication constructor argument -> concreteImplementationType constructor && concreteImplementationType argument
-  _ -> True
-
--- | Quantifiers are local to a scheme. A monomorphic parameter instead belongs
--- to a declaration, so aliases preserve sharing without exposing solver IDs.
-data DeclarationVariable
-  = SchemeParameter Int
-  | DeclarationParameter ResolvedReference Int
-  deriving stock (Eq, Generic, Ord, Show)
+-- | Local schemes can capture an enclosing inference variable. Checked module
+-- declarations use Void for the free domain and therefore cannot capture one.
+data SchemeVariable free
+  = BoundVariable SchemeBinderId
+  | FreeVariable free
+  deriving stock (Eq, Functor, Generic, Ord, Show)
   deriving anyclass (NFData)
 
-data IntegerLiteralRange = IntegerLiteralRange Integer Integer
-  deriving stock (Eq, Generic, Ord, Show)
+-- Each extreme keeps its literal's location when variable ranges merge.
+data IntegerLiteralRange = IntegerLiteralRange !Integer !SourceSpan !Integer !SourceSpan
+  deriving stock (Eq, Ord, Show)
+
+data SemanticBinding free
+  = SchemeTypeBinding (SemanticScheme free)
+  | -- An active unsigned seed; module publication must reject this variant.
+    RecursiveTypeBinding (SemanticType NominalType free)
+  | MethodTypeBinding CapabilityMethodKey
+  | ConstructorTypeBinding ConstructorDefinition
+  deriving stock (Eq, Functor, Generic, Show)
   deriving anyclass (NFData)
 
-data NumericConstraint
-  = AnyNumericConstraint
-  | RuntimeArithmeticNumericConstraint
-  | RuntimeComparisonNumericConstraint
-  | IntegralNumericConstraint
-  | IntegralLiteralNumericConstraint IntegerLiteralRange
-  deriving stock (Eq, Generic, Show)
-  deriving anyclass (NFData)
-
-data SemanticBinding variable
-  = PlainTypeBinding (SemanticType ResolvedName variable)
-  | SchemeTypeBinding (SemanticScheme variable)
-  | BuiltinAliasTypeBinding BuiltinSymbol
-  | ConstructorTypeBinding ResolvedName [ResolvedName] [ConstructorArgumentType]
-  deriving stock (Eq, Generic, Show)
-  deriving anyclass (NFData)
-
-newtype QuantifiedVariables variable = QuantifiedVariables (StableSet variable)
-  deriving stock (Eq, Generic, Show)
-  deriving anyclass (NFData)
-
-quantifiedVariablesFromPreferred :: (Ord variable) => [variable] -> Set variable -> QuantifiedVariables variable
-quantifiedVariablesFromPreferred preferred variables =
-  QuantifiedVariables (stableSetFromPreferred preferred variables)
-
-quantifiedVariablesMembershipSet :: QuantifiedVariables variable -> Set variable
-quantifiedVariablesMembershipSet (QuantifiedVariables variables) =
-  stableSetMembershipSet variables
-
-quantifiedVariablesOrderedList :: QuantifiedVariables variable -> [variable]
-quantifiedVariablesOrderedList (QuantifiedVariables variables) =
-  stableSetOrderedList variables
-
-data SemanticScheme variable = SemanticScheme
-  { schemeQuantifiedVariables :: QuantifiedVariables variable,
-    schemeClassConstraints :: [SchemeConstraint (SemanticType ResolvedName variable)],
-    schemePrimitiveConstraints :: [SchemePrimitiveConstraint (SemanticType ResolvedName variable)],
-    schemeResultType :: SemanticType ResolvedName variable
+-- | A checked quantifier retains its kind and authored signature location.
+data SchemeBinder variable = SchemeBinder
+  { schemeBinderVariable :: variable,
+    schemeBinderKind :: Kind Void,
+    schemeBinderSpan :: Maybe SourceSpan
   }
-  deriving stock (Eq, Generic, Show)
+  deriving stock (Eq, Functor, Generic, Show)
   deriving anyclass (NFData)
 
-data SchemePrimitiveConstraint typeValue
-  = TypeSchemeNumericConstraint NumericConstraint typeValue
-  | TypeSchemeStrictEqualityConstraint typeValue
-  deriving stock (Eq, Foldable, Functor, Generic, Show, Traversable)
+data SemanticScheme free = SemanticScheme
+  { schemeBinders :: [SchemeBinder SchemeBinderId],
+    schemeClassConstraints :: [SchemeConstraint (SemanticType NominalType (SchemeVariable free))],
+    schemeResultType :: SemanticType NominalType (SchemeVariable free)
+  }
+  deriving stock (Eq, Functor, Generic, Show)
   deriving anyclass (NFData)
+
+-- | Retain shared local monotypes without quantifying their free variables.
+monomorphicScheme :: SemanticType NominalType free -> SemanticScheme free
+monomorphicScheme = SemanticScheme [] [] . fmap FreeVariable
+
+-- | A declaration whose normalized variables already have bound identities.
+quantifiedScheme ::
+  [SchemeBinder SchemeBinderId] ->
+  [SchemeConstraint (SemanticType NominalType SchemeBinderId)] ->
+  SemanticType NominalType SchemeBinderId ->
+  SemanticScheme free
+quantifiedScheme binders constraints result =
+  SemanticScheme binders (map (fmap (fmap BoundVariable)) constraints) (fmap BoundVariable result)
+
+-- | Binding generalization is the sole conversion from metavariables to binders.
+abstractScheme ::
+  (Ord free) =>
+  [SchemeBinder free] ->
+  [SchemeConstraint (SemanticType NominalType free)] ->
+  SemanticType NominalType free ->
+  SemanticScheme free
+abstractScheme binders constraints result =
+  SemanticScheme numbered (map (fmap (fmap abstract)) constraints) (fmap abstract result)
+  where
+    numbered = zipWith (<$) [0 ..] binders
+    variables = Map.fromList (zip (map schemeBinderVariable binders) (map schemeBinderVariable numbered))
+    abstract variable = maybe (FreeVariable variable) BoundVariable (Map.lookup variable variables)
 
 data SchemeConstraint typeValue
   = TypeSchemeConstraint CapabilityId typeValue
-  | TypeSchemeMethodConstraint CapabilityId CapabilityMethodKey typeValue
   deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
   deriving anyclass (NFData)
 
+schemeConstraintIdentity :: SchemeConstraint typeValue -> (CapabilityId, typeValue)
+schemeConstraintIdentity (TypeSchemeConstraint capability target) = (capability, target)
+
 data ScopeCapabilityFacts = ScopeCapabilityFacts
   { scopeClassFacts :: Map CapabilityId ClassDefinition,
-    scopeClassMethodSignatures :: Map CapabilityMethodKey ClassMethodType,
-    scopeImplementations :: Map ImplId ImplementationTemplate
+    scopeImplementations :: Map ImplId ImplementationTemplate,
+    scopeSuperclassRoutes :: Map CapabilityId (Map CapabilityId [Int]),
+    scopeImplementationIndex :: Map (CapabilityId, SemanticType NominalType ()) (Map ImplId ImplementationTemplate)
   }
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
@@ -325,49 +310,39 @@ instance Semigroup ScopeCapabilityFacts where
   leftFacts <> rightFacts =
     ScopeCapabilityFacts
       { scopeClassFacts = Map.union (scopeClassFacts leftFacts) (scopeClassFacts rightFacts),
-        scopeClassMethodSignatures = Map.union (scopeClassMethodSignatures leftFacts) (scopeClassMethodSignatures rightFacts),
-        scopeImplementations = Map.union (scopeImplementations leftFacts) (scopeImplementations rightFacts)
+        scopeImplementations = Map.union (scopeImplementations leftFacts) (scopeImplementations rightFacts),
+        scopeSuperclassRoutes = Map.union (scopeSuperclassRoutes leftFacts) (scopeSuperclassRoutes rightFacts),
+        scopeImplementationIndex =
+          Map.unionWith Map.union (scopeImplementationIndex leftFacts) (scopeImplementationIndex rightFacts)
       }
 
 instance Monoid ScopeCapabilityFacts where
-  mempty = ScopeCapabilityFacts Map.empty Map.empty Map.empty
+  mempty = ScopeCapabilityFacts Map.empty Map.empty Map.empty Map.empty
 
-emptyScopeCapabilityFacts :: ScopeCapabilityFacts
-emptyScopeCapabilityFacts = mempty
-
--- | Transform solved types and their binders together, preserving binder order.
-mapBindingTypes :: (Ord target) => (variable -> target) -> (SemanticType ResolvedName variable -> SemanticType ResolvedName target) -> SemanticBinding variable -> SemanticBinding target
-mapBindingTypes variable expression = runIdentity . traverseBindingTypes (Identity . variable) (Identity . expression)
-
--- | Allocate each parameter at its occurrence, including quantifiers and
--- constraints, without assuming a separately collected variable inventory.
-traverseBindingTypes :: (Applicative f, Ord target) => (variable -> f target) -> (SemanticType ResolvedName variable -> f (SemanticType ResolvedName target)) -> SemanticBinding variable -> f (SemanticBinding target)
-traverseBindingTypes variable expression binding = case binding of
-  PlainTypeBinding value -> PlainTypeBinding <$> expression value
-  SchemeTypeBinding scheme -> SchemeTypeBinding <$> traverseScheme scheme
-  BuiltinAliasTypeBinding symbol -> pure (BuiltinAliasTypeBinding symbol)
-  ConstructorTypeBinding name parameters fields -> pure (ConstructorTypeBinding name parameters fields)
+normalizedConstraintArguments ::
+  (Ord target) =>
+  Map CapabilityId (Map CapabilityId [Int]) ->
+  [SchemeConstraint target] ->
+  [(Int, SchemeConstraint target)]
+-- A lone constraint cannot be made redundant by another constraint.
+normalizedConstraintArguments _ [constraint] = [(0, constraint)]
+normalizedConstraintArguments routes constraints = filter (not . redundant . snd) unique
   where
-    traverseScheme scheme =
-      SemanticScheme . quantified
-        <$> traverse variable (quantifiedVariablesOrderedList (schemeQuantifiedVariables scheme))
-        <*> traverse (traverse expression) (schemeClassConstraints scheme)
-        <*> traverse (traverse expression) (schemePrimitiveConstraints scheme)
-        <*> expression (schemeResultType scheme)
-    quantified ordered = quantifiedVariablesFromPreferred ordered (Set.fromList ordered)
+    unique = nubOrdOn (schemeConstraintIdentity . snd) (zip [0 ..] constraints)
+    ancestors =
+      Map.fromListWith
+        Set.union
+        [ (target, Set.delete owner (Map.keysSet (Map.findWithDefault Map.empty owner routes)))
+        | (_, constraint) <- unique,
+          let (owner, target) = schemeConstraintIdentity constraint
+        ]
+    redundant constraint =
+      let (capability, target) = schemeConstraintIdentity constraint
+       in Set.member capability (Map.findWithDefault Set.empty target ancestors)
 
-bindingQuantifiedVariables :: SemanticBinding variable -> [variable]
-bindingQuantifiedVariables binding = case binding of
-  SchemeTypeBinding scheme -> quantifiedVariablesOrderedList (schemeQuantifiedVariables scheme)
-  _ -> []
-
-bindingVariableOrder :: SemanticBinding variable -> [variable]
-bindingVariableOrder binding = case binding of
-  PlainTypeBinding value -> toList value
-  SchemeTypeBinding scheme -> schemeVariables scheme
-  _ -> []
-  where
-    schemeVariables scheme =
-      toList (schemeResultType scheme)
-        <> concatMap (foldMap toList) (schemeClassConstraints scheme)
-        <> concatMap (foldMap toList) (schemePrimitiveConstraints scheme)
+normalizeConstraints ::
+  (Ord target) =>
+  Map CapabilityId (Map CapabilityId [Int]) ->
+  [SchemeConstraint target] ->
+  [SchemeConstraint target]
+normalizeConstraints routes = map snd . normalizedConstraintArguments routes

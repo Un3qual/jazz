@@ -1,0 +1,12 @@
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag([[Int]]) {
+flag = \(values) -> True.
+}.
+impl RuntimeFlag([[Int32]]) {
+flag = \(values) -> False.
+}.
+f = \(x) -> RuntimeFlag::flag x.
+result = f [[1], []].
+result.

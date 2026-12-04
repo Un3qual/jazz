@@ -17,8 +17,9 @@ import System.Directory
     getTemporaryDirectory,
     removeFile,
   )
+import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose, openTempFile)
 import System.Process (CreateProcess (cwd), proc, readCreateProcessWithExitCode)
 
@@ -98,7 +99,7 @@ findCompilerPackageUnit packageRoot packageDatabase = do
             [ "--package-db",
               packageDatabase,
               "find-module",
-              "Jazz.Compiler.ModuleGraph",
+              "Jazz.Compiler.Modules.Resolved",
               "--simple-output"
             ]
         )
@@ -149,10 +150,13 @@ findCompilerPackageDatabase packageRoot = do
       ""
   case (exitCode, words standardOutput) of
     (ExitSuccess, [compilerVersion]) -> do
-      let candidates =
-            [ packageRoot </> "dist-newstyle" </> "packagedb" </> ("ghc-" <> compilerVersion),
-              packageRoot </> "dist" </> "package.conf.inplace"
-            ]
+      executable <- getExecutablePath
+      let ancestors = takeWhile (\path -> path /= takeDirectory path) (iterate takeDirectory executable)
+          candidates =
+            [directory </> "packagedb" </> ("ghc-" <> compilerVersion) | directory <- ancestors]
+              <> [ packageRoot </> "dist-newstyle" </> "packagedb" </> ("ghc-" <> compilerVersion),
+                   packageRoot </> "dist" </> "package.conf.inplace"
+                 ]
       databases <- filterM doesDirectoryExist candidates
       case databases of
         packageDatabase : _ -> pure packageDatabase
@@ -181,44 +185,19 @@ withTemporarySource temporaryRoot source action =
 recordUpdateCases :: [RecordUpdateCase]
 recordUpdateCases =
   [ externalRecordUpdateCase
-      "CoreProgram entry opacity"
-      ["{-# LANGUAGE DataKinds #-}"]
-      [ "import Jazz.Compiler.AST (CorePhase (Resolved))",
-        "import qualified Jazz.Compiler.ModuleGraph as Graph"
-      ]
-      "Graph.CoreProgram 'Resolved"
-      "Graph.coreProgramEntry"
-      "Graph.coreProgramEntry",
-    externalRecordUpdateCase
-      "CoreProgram module index opacity"
-      ["{-# LANGUAGE DataKinds #-}"]
-      [ "import Jazz.Compiler.AST (CorePhase (Resolved))",
-        "import qualified Jazz.Compiler.ModuleGraph as Graph"
-      ]
-      "Graph.CoreProgram 'Resolved"
-      "Graph.coreProgramModules"
-      "Graph.coreProgramModules",
-    externalRecordUpdateCase
-      "ModuleExportInventory opacity"
+      "CompiledProgram artifact opacity"
       []
-      ["import qualified Jazz.Compiler.ModuleExports as Exports"]
-      "Exports.ModuleExportInventory"
+      ["import qualified Jazz.Compiler.Modules.Compiler as Compiler"]
+      "Compiler.CompiledProgram"
+      "Compiler.compiledExecutable"
+      "Compiler.compiledExecutable",
+    externalRecordUpdateCase
+      "ExportTable opacity"
+      []
+      ["import qualified Jazz.Compiler.Modules.Exports as Exports"]
+      "(Exports.ExportTable ())"
       "Exports.inventoryEntries"
-      "Exports.exportInventoryEntries",
-    externalRecordUpdateCase
-      "ModuleIdentity path opacity"
-      []
-      ["import qualified Jazz.Compiler.ModuleIdentity as Identity"]
-      "Identity.ModuleIdentity"
-      "Identity.moduleIdentityPath"
-      "Identity.moduleIdentityPath",
-    externalRecordUpdateCase
-      "ModuleIdentity source opacity"
-      []
-      ["import qualified Jazz.Compiler.ModuleIdentity as Identity"]
-      "Identity.ModuleIdentity"
-      "Identity.moduleIdentitySource"
-      "Identity.moduleIdentitySource"
+      "Exports.exportInventoryEntries"
   ]
 
 externalRecordUpdateCase :: Text -> [Text] -> [Text] -> Text -> Text -> Text -> RecordUpdateCase

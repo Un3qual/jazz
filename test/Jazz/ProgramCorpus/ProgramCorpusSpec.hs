@@ -10,14 +10,16 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Jazz.Compiler.BundledPrelude (defaultLibraryImplementations)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationReport (..),
-    RuntimeObservationRequest (RuntimeObservationStatistics),
+    RuntimeObservationRequest (RuntimeObservationDisabled, RuntimeObservationStatistics),
     RuntimeStatistics (..),
     RuntimeTermination (RuntimeSucceeded),
     emptyRuntimeStatistics,
   )
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile)
 import Jazz.ProgramCorpus.Manifest
   ( canonicalizeValidatedPath,
     loadProgramCorpus,
@@ -31,7 +33,6 @@ import Jazz.ProgramCorpus.Manifest
 import Jazz.ProgramCorpus.Runner
   ( ProgramCaseResult (..),
     programCaseBudgetViolations,
-    readProgramCaseSourceWith,
     runProgramCase,
     runProgramCaseObserved,
   )
@@ -79,7 +80,7 @@ tests =
     ("rejects equivalent symlinked case directories", testEquivalentSymlinkedCaseDirectories),
     ("reports malformed manifest JSON", testMalformedManifest),
     ("reports unreadable manifests as corpus violations", testUnreadableManifest),
-    ("treats unreadable corpus sources as unavailable", testUnreadableCorpusSource),
+    ("preserves corpus source read failures", testUnreadableCorpusSource),
     ("rejects unknown budget fields", testUnknownBudgetField),
     ("rejects a child-only package root", testRejectsChildPackageRoot),
     ("discovers an ancestor package root", testDiscoversAncestorPackageRoot),
@@ -194,13 +195,10 @@ testUnreadableManifest =
 testUnreadableCorpusSource :: IO ()
 testUnreadableCorpusSource =
   withTemporaryDirectory $ \root -> do
-    let sourcePath = root </> "Main.jz"
-    TextIO.writeFile sourcePath validMainSource
-    source <-
-      readProgramCaseSourceWith
-        (\_ -> ioError (userError "simulated unreadable source"))
-        sourcePath
-    assertEqual "unreadable corpus source" Nothing source
+    source <- readSourceFile root
+    case source of
+      SourceReadFailed reason | not (Text.null reason) -> pure ()
+      _ -> failTest "expected a directory read failure with its reason"
 
 testUnknownBudgetField :: IO ()
 testUnknownBudgetField =
@@ -329,7 +327,7 @@ testIdentifierClassifier = do
     case programCaseById "identifier-classifier" corpus of
       Nothing -> failTest "checked-in corpus is missing identifier-classifier"
       Just value -> pure value
-  result <- runProgramCase programCase
+  result <- runProgramCase defaultLibraryImplementations RuntimeObservationDisabled programCase
   assertEqual
     "identifier-classifier termination"
     (programCaseExpectedTermination programCase)
@@ -419,7 +417,7 @@ testAlgorithmicWorkloads = do
 
 -- Direct diagnostic analysis uses generated compiler-scale cases.
 corpusBenchmarkGroups :: [BenchmarkGroup]
-corpusBenchmarkGroups = filter (/= DiagnosticAnalysisBenchmark) [minBound .. maxBound]
+corpusBenchmarkGroups = [minBound .. maxBound]
 
 algorithmicCaseIdentifiers :: [Text]
 algorithmicCaseIdentifiers =

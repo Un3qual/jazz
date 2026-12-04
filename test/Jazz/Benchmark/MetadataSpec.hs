@@ -3,9 +3,9 @@
 module Main (main) where
 
 import Control.Exception (bracket)
-import Data.Aeson (eitherDecode)
+import Data.Aeson (Value (..), eitherDecode, object, (.=))
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LazyByteString
-import Data.List (sort)
 import qualified Data.Text as Text
 import Jazz.Benchmark.Metadata
   ( BenchmarkArtifactPaths (benchmarkArtifactDirectory),
@@ -13,17 +13,12 @@ import Jazz.Benchmark.Metadata
     BenchmarkEnvironment (..),
     BenchmarkEnvironmentCapture (..),
     BenchmarkTimeMode (..),
-    CompatibilityDecision (..),
-    CompatibilityField (..),
-    CompatibilityPolicy (..),
     EnvironmentFact (..),
     benchmarkArtifactPaths,
     benchmarkBuildModeForProfiling,
     benchmarkEnvironmentJson,
     captureBenchmarkEnvironment,
-    checkBenchmarkCompatibility,
     classifyProcessFact,
-    compatibilityMismatchField,
     createBenchmarkArtifactDirectory,
     validateEnvironmentLabel,
     writeBenchmarkEnvironment,
@@ -53,30 +48,21 @@ main = runTestSuite "BenchmarkMetadata" tests
 tests :: [NamedTest]
 tests =
   [ ("encodes stable environment JSON", testStableEncoding),
-    ("round trips every required identity field", testRequiredIdentityRoundTrip),
     ("records unavailable optional platform facts", testUnavailablePlatformFact),
     ("records unavailable process facts without aborting", testUnavailableProcessFacts),
     ("classifies process command output", testProcessFactClassification),
     ("derives benchmark build mode from profiling configuration", testBuildModeSelection),
     ("accepts only path-safe environment labels", testEnvironmentLabels),
-    ("accepts exactly compatible environments", testExactCompatibility),
-    ("rejects different benchmark arguments", testBenchmarkArgumentCompatibility),
-    ("classifies every compatibility mismatch", testIndividualMismatchCategories),
-    ("accumulates compatibility mismatches", testAccumulatedMismatches),
-    ("records an explicit compatibility override", testCompatibilityOverride),
     ("writes labelled environment artifacts", testRecordedEnvironmentArtifact)
   ]
 
 testStableEncoding :: IO ()
 testStableEncoding = do
   let encoded = benchmarkEnvironmentJson fixtureEnvironment
-  assertEqual "stable JSON bytes" expectedFixtureJson encoded
-
-testRequiredIdentityRoundTrip :: IO ()
-testRequiredIdentityRoundTrip =
-  case eitherDecode (benchmarkEnvironmentJson fixtureEnvironment) of
-    Left message -> failTest ("could not decode environment JSON: " <> Text.pack message)
-    Right decoded -> assertEqual "environment round trip" fixtureEnvironment decoded
+  assertEqual
+    "stable JSON schema and values"
+    (eitherDecode expectedFixtureJson :: Either String Value)
+    (eitherDecode encoded)
 
 testUnavailablePlatformFact :: IO ()
 testUnavailablePlatformFact = do
@@ -86,7 +72,12 @@ testUnavailablePlatformFact = do
           }
   case eitherDecode (benchmarkEnvironmentJson unavailableEnvironment) of
     Left message -> failTest ("could not decode unavailable CPU identity: " <> Text.pack message)
-    Right decoded -> assertEqual "unavailable platform fact round trip" unavailableEnvironment decoded
+    Right (Object fields) ->
+      assertEqual
+        "unavailable platform fact"
+        (Just (object ["status" .= ("unavailable" :: Text.Text), "reason" .= ("not reported" :: Text.Text)]))
+        (KeyMap.lookup "cpu_identity" fields)
+    Right _ -> failTest "expected an environment object"
 
 testUnavailableProcessFacts :: IO ()
 testUnavailableProcessFacts =
@@ -142,60 +133,6 @@ testEnvironmentLabels = do
         Left _ -> pure ()
         Right value -> failTest ("expected unsafe label to be rejected: " <> value)
 
-testExactCompatibility :: IO ()
-testExactCompatibility =
-  assertEqual
-    "exact compatibility"
-    (Right CompatibleBenchmarks)
-    (checkBenchmarkCompatibility RequireCompatible fixtureEnvironment fixtureEnvironment)
-
-testBenchmarkArgumentCompatibility :: IO ()
-testBenchmarkArgumentCompatibility =
-  case checkBenchmarkCompatibility
-    RequireCompatible
-    fixtureEnvironment
-    fixtureEnvironment {environmentBenchmarkArguments = ["--pattern=analysis"]} of
-    Left [mismatch] ->
-      assertEqual "benchmark-argument field" BenchmarkArgumentsField (compatibilityMismatchField mismatch)
-    Left mismatches ->
-      failTest ("expected one benchmark-argument mismatch, got " <> Text.pack (show mismatches))
-    Right decision ->
-      failTest ("expected benchmark arguments to be incompatible, got " <> Text.pack (show decision))
-
-testIndividualMismatchCategories :: IO ()
-testIndividualMismatchCategories =
-  mapM_ assertCategory individualMismatches
-  where
-    assertCategory (expectedField, candidate) =
-      case checkBenchmarkCompatibility RequireCompatible fixtureEnvironment candidate of
-        Left [mismatch] ->
-          assertEqual "mismatch field" expectedField (compatibilityMismatchField mismatch)
-        Left mismatches ->
-          failTest ("expected one mismatch, got " <> Text.pack (show mismatches))
-        Right decision ->
-          failTest ("expected incompatibility, got " <> Text.pack (show decision))
-
-testAccumulatedMismatches :: IO ()
-testAccumulatedMismatches =
-  case checkBenchmarkCompatibility RequireCompatible fixtureEnvironment manyMismatches of
-    Left mismatches ->
-      assertEqual
-        "stable accumulated fields"
-        [EnvironmentLabelField, CorpusSchemaField, GhcVersionField, ArchitectureField, TimeModeField]
-        (map compatibilityMismatchField mismatches)
-    Right decision -> failTest ("expected mismatches, got " <> Text.pack (show decision))
-
-testCompatibilityOverride :: IO ()
-testCompatibilityOverride =
-  case checkBenchmarkCompatibility AllowIncompatible fixtureEnvironment manyMismatches of
-    Right (IncompatibleBenchmarksAllowed mismatches) ->
-      assertEqual
-        "recorded override fields"
-        (sort [EnvironmentLabelField, CorpusSchemaField, GhcVersionField, ArchitectureField, TimeModeField])
-        (sort (map compatibilityMismatchField mismatches))
-    Right CompatibleBenchmarks -> failTest "expected the override to retain mismatches"
-    Left mismatches -> failTest ("explicit override was rejected: " <> Text.pack (show mismatches))
-
 testRecordedEnvironmentArtifact :: IO ()
 testRecordedEnvironmentArtifact =
   withTemporaryDirectory $ \resultRoot -> do
@@ -218,10 +155,14 @@ testRecordedEnvironmentArtifact =
     encodedEnvironment <- LazyByteString.readFile environmentPath
     case eitherDecode encodedEnvironment of
       Left message -> failTest ("could not decode recorded metadata: " <> Text.pack message)
-      Right decodedEnvironment -> do
-        assertEqual "recorded environment label" "artifact-smoke" (environmentLabel decodedEnvironment)
-        assertEqual "recorded selected cases" ["identifier-classifier"] (environmentSelectedCases decodedEnvironment)
+      Right (Object fields) -> do
+        assertEqual "recorded environment label" (Just (String "artifact-smoke")) (KeyMap.lookup "environment_label" fields)
+        assertEqual
+          "recorded selected cases"
+          (eitherDecode "[\"identifier-classifier\"]" :: Either String Value)
+          (maybe (Left "missing selected_cases") Right (KeyMap.lookup "selected_cases" fields))
         assertEqual "recorded artifact directory" (benchmarkArtifactDirectory artifactPaths) (takeDirectory environmentPath)
+      Right _ -> failTest "expected a recorded environment object"
 
 fixtureEnvironment :: BenchmarkEnvironment
 fixtureEnvironment =
@@ -250,35 +191,6 @@ fixtureEnvironment =
 expectedFixtureJson :: LazyByteString.ByteString
 expectedFixtureJson =
   "{\"schema_version\":2,\"run_id\":\"20260714T120000000000Z\",\"environment_label\":\"m1-arm64\",\"git_revision\":{\"status\":\"available\",\"value\":\"0123456789abcdef\"},\"git_dirty\":{\"status\":\"available\",\"value\":false},\"corpus_schema_version\":1,\"selected_cases\":[\"identifier-classifier\",\"mini-frontend\"],\"ghc_version\":\"9.14.1\",\"cabal_version\":{\"status\":\"available\",\"value\":\"3.16.0.0\"},\"package_version\":\"0.1.0.0\",\"operating_system\":\"darwin\",\"architecture\":\"aarch64\",\"cpu_identity\":{\"status\":\"available\",\"value\":\"Example CPU\"},\"build_mode\":\"optimized\",\"rts_capabilities\":1,\"rts_arguments\":[\"-T\"],\"benchmark_arguments\":[\"--stdev=5\",\"--time-mode=cpu\"],\"time_mode\":\"cpu\",\"run_timestamp\":\"2026-07-14T12:00:00Z\"}"
-
-individualMismatches :: [(CompatibilityField, BenchmarkEnvironment)]
-individualMismatches =
-  [ (MetadataSchemaField, fixtureEnvironment {environmentSchemaVersion = 3}),
-    (EnvironmentLabelField, fixtureEnvironment {environmentLabel = "other"}),
-    (CorpusSchemaField, fixtureEnvironment {environmentCorpusSchemaVersion = 2}),
-    (SelectedCasesField, fixtureEnvironment {environmentSelectedCases = ["mini-frontend"]}),
-    (GhcVersionField, fixtureEnvironment {environmentGhcVersion = "9.16.1"}),
-    (CabalVersionField, fixtureEnvironment {environmentCabalVersion = AvailableEnvironmentFact "3.18.0.0"}),
-    (PackageVersionField, fixtureEnvironment {environmentPackageVersion = "0.2.0.0"}),
-    (OperatingSystemField, fixtureEnvironment {environmentOperatingSystem = "linux"}),
-    (ArchitectureField, fixtureEnvironment {environmentArchitecture = "x86_64"}),
-    (CpuIdentityField, fixtureEnvironment {environmentCpuIdentity = UnavailableEnvironmentFact "not reported"}),
-    (BuildModeField, fixtureEnvironment {environmentBuildMode = ProfilingBenchmarkBuild}),
-    (RtsCapabilitiesField, fixtureEnvironment {environmentRtsCapabilities = 4}),
-    (RtsArgumentsField, fixtureEnvironment {environmentRtsArguments = ["-T", "-N4"]}),
-    (BenchmarkArgumentsField, fixtureEnvironment {environmentBenchmarkArguments = ["--pattern=analysis"]}),
-    (TimeModeField, fixtureEnvironment {environmentTimeMode = WallBenchmarkTime})
-  ]
-
-manyMismatches :: BenchmarkEnvironment
-manyMismatches =
-  fixtureEnvironment
-    { environmentLabel = "other",
-      environmentCorpusSchemaVersion = 2,
-      environmentGhcVersion = "9.16.1",
-      environmentArchitecture = "x86_64",
-      environmentTimeMode = MutatorWallBenchmarkTime
-    }
 
 fixtureCapture :: BenchmarkEnvironmentCapture
 fixtureCapture =

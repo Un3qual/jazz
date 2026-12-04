@@ -1,0 +1,5 @@
+data Box a = Box a.
+make : a -> Box(a).
+make = Box.
+first = make 1.
+second = make True.

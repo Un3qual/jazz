@@ -1,0 +1,15 @@
+class C(a) {
+m : a -> Bool.
+}.
+impl C(Int) {
+m = \(x) -> True.
+}.
+impl C(Bool) {
+m = \(x) -> False.
+}.
+
+  left = if True then \(x) -> C::m x else right.
+  right = if False then \(x) -> C::m x else left.
+
+intResult = left 1.
+boolResult = right True.

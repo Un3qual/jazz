@@ -48,8 +48,8 @@ resolve to declarations before types select evidence; unrelated same-named
 functions do not become overloads.
 
 The active owners are `src/Jazz/Compiler/TypeRepresentation.hs`,
-`SemanticDeclarations.hs`, `Parser/CapabilityDeclaration.hs`,
-`TypeInference/Capabilities.hs`, `ModuleInterface.hs`, `ModuleResolver.hs`,
+`SemanticDeclarations.hs`, `Parser/Declaration.hs`,
+`TypeInference/Capabilities.hs`, `Modules/Interface.hs`, `Modules/Resolver.hs`,
 `BuiltinCatalog.hs`, the analyzed runtime, and `jazz/stdlib/`.
 
 ## Type constructors and inference
@@ -138,6 +138,10 @@ search descend through the target without general size or occurrence counting.
 This restriction applies only to implementation and superclass declarations;
 inferred constraints, use-site constraints such as `Equatable([Int])`, and
 method-local prerequisites continue to use ordinary constrained schemes.
+
+> The numeric-alias distinction and exact-versus-compatible preference below
+> are superseded by [RFC 0027](0027-consistent-numeric-values-and-ambient-scope.md).
+> Aliases now normalize to their concrete widths before head matching.
 
 Two visible heads for the same class overlap if their targets unify after
 freshening with exact constructor identity. Numeric compatibility is not head
@@ -302,8 +306,8 @@ retain their behavior and names.
 
 Remove redundant lower-camel module prefixes from public values in List, Queue,
 Maybe, Result, NonEmpty, Map, Set, Dictionary, Char, Text, and IOError. The
-inventory under `.codex/plans/2026-09-13-stdlib-api-renames.csv` records the 183
-current prefixed exports. For example, `listAppend` becomes `append` and
+inventory archived with the [integration record](../../.codex/plans/compiler-integration.md#capabilities-and-library-migration)
+records the 183 prefixed exports. For example, `listAppend` becomes `append` and
 `mapMapValues` becomes `mapValues`. New Text map and generic class methods are
 additions outside that rename inventory.
 
@@ -335,12 +339,15 @@ where needed. This does not add pattern synonyms to Jazz source syntax.
 
 Store each class parameter's kind once in class metadata. Represent method
 polymorphism with ordinary `SemanticScheme` values and reuse their instantiation
-path, preserving nominal method identity and explicit class-parameter binding
-order. Do not create a separate method generalization mechanism.
+path, preserving nominal method identity. The approved 2026-09-25 R14 amendment
+uses function-type variable order for explicit arguments, including direct method
+references, as specified in [types and signatures](../../docs/language/types-and-signatures.md).
+This supersedes the original class-parameter-first ordering. Do not create a
+separate method generalization mechanism.
 
 Use a local `StateT InferState Maybe` adapter for candidate trials. Every trial
 starts from the same state; failures discard trial changes. Inspect all matching
-heads, apply exact-match preference, and require a unique selection before
+heads and require a unique selection before
 solving its prerequisites. Retain independent declaration overlap checks.
 Keep diagnostics outside silent trials and defer obligations whose instance
 head is not yet determined. This requires no

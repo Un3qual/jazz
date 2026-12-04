@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-import re
+import json
+from copy import deepcopy
 import subprocess
 import sys
 import tempfile
@@ -11,33 +12,26 @@ import unittest
 from pathlib import Path
 
 
-CHECKER = Path(__file__).with_name("check-ci-policy.py")
+CHECKER = Path(__file__).with_name("check-ci-policy.mjs")
 REPOSITORY_ROOT = CHECKER.parents[1]
 CHECK_EXAMPLES_SCRIPT = REPOSITORY_ROOT / "scripts/check-examples.sh"
 MAIN_FUNCTIONAL_SCRIPT = REPOSITORY_ROOT / "scripts/ci/main-functional.sh"
 
 
-VALID_FAST = (REPOSITORY_ROOT / "scripts/ci/fast-compiler.sh").read_text(encoding="utf-8")
-
-VALID_MAIN = (REPOSITORY_ROOT / "scripts/ci/main-functional.sh").read_text(encoding="utf-8")
-
-VALID_DETERMINISM = (REPOSITORY_ROOT / "scripts/ci/determinism.sh").read_text(encoding="utf-8")
-
-VALID_EXTENDED = (REPOSITORY_ROOT / "scripts/ci/extended.sh").read_text(encoding="utf-8")
-
-VALID_CHECK_EXAMPLES = (REPOSITORY_ROOT / "scripts/check-examples.sh").read_text(encoding="utf-8")
-
-VALID_RELEASE = (REPOSITORY_ROOT / "scripts/ci/release-candidate.sh").read_text(encoding="utf-8")
-
-VALID_PR_WORKFLOW = (REPOSITORY_ROOT / ".github/workflows/ci-pr.yml").read_text(encoding="utf-8")
-
-VALID_MAIN_WORKFLOW = (REPOSITORY_ROOT / ".github/workflows/ci-main.yml").read_text(encoding="utf-8")
-
-VALID_EXTENDED_WORKFLOW = (REPOSITORY_ROOT / ".github/workflows/ci-extended.yml").read_text(encoding="utf-8")
-
-VALID_ALPHA_BUILD = (REPOSITORY_ROOT / "scripts/release/build-alpha.sh").read_text(encoding="utf-8")
-
-VALID_RELEASE_WORKFLOW = (REPOSITORY_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+# Parse the committed workflows once with the same YAML library as the policy
+# checker. Execute their actual inline shell in fixtures, not a copied recipe.
+WORKFLOWS = json.loads(
+    subprocess.check_output(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            f"import {{readWorkflows}} from {json.dumps(CHECKER.as_uri())}; "
+            f"process.stdout.write(JSON.stringify(readWorkflows({json.dumps(str(REPOSITORY_ROOT))})));",
+        ],
+        text=True,
+    )
+)
 
 
 class CiScriptTests(unittest.TestCase):
@@ -73,7 +67,11 @@ class CiScriptTests(unittest.TestCase):
         path = self.bin_root / command
         path.write_text(
             "#!/bin/bash\n"
-            f"printf '{command} %s\\n' \"$*\" >>\"$JAZZ_TEST_COMMAND_LOG\"\n",
+            f'printf \'{command} %s\\n\' "$*" >>"$JAZZ_TEST_COMMAND_LOG"\n'
+            f'if [[ "${{JAZZ_TEST_FAIL_COMMAND-}}" == "{command}" ]]; then exit 79; fi\n'
+            'if [[ "${JAZZ_TEST_REAL_INLINE_PYTHON-}" == 1 && "${1-}" == - ]]; then\n'
+            '  exec "$JAZZ_TEST_PYTHON" "$@"\n'
+            "fi\n",
             encoding="utf-8",
         )
         path.chmod(0o755)
@@ -82,13 +80,14 @@ class CiScriptTests(unittest.TestCase):
         path = self.bin_root / "bash"
         path.write_text(
             "#!/bin/bash\n"
-            "printf 'bash %s\\n' \"$*\" >>\"$JAZZ_TEST_COMMAND_LOG\"\n"
-            "printf '%s|%s|%s|%s\\n' \"$1\" \"${JAZZ_CABAL_JOBS-}\" "
-            "\"${JAZZ_NIX_JOBS-}\" \"${JAZZ_NIX_CORES-}\" >>\"$JAZZ_TEST_CHILD_ENV_LOG\"\n"
-            "if [[ \"${JAZZ_TEST_EXECUTE_EXAMPLES:-}\" == 1 "
-            "&& \"${1:-}\" == scripts/check-examples.sh ]]; then\n"
+            'printf \'bash %s\\n\' "$*" >>"$JAZZ_TEST_COMMAND_LOG"\n'
+            'printf \'%s|%s|%s|%s\\n\' "$1" "${JAZZ_CABAL_JOBS-}" '
+            '"${JAZZ_NIX_JOBS-}" "${JAZZ_NIX_CORES-}" >>"$JAZZ_TEST_CHILD_ENV_LOG"\n'
+            'if [[ "${JAZZ_TEST_FAIL_COMMAND-}" == "${1-}" ]]; then exit 79; fi\n'
+            'if [[ "${JAZZ_TEST_EXECUTE_EXAMPLES:-}" == 1 '
+            '&& "${1:-}" == scripts/check-examples.sh ]]; then\n'
             "  shift\n"
-            "  /bin/bash \"$JAZZ_TEST_CHECK_EXAMPLES\" \"$@\"\n"
+            '  /bin/bash "$JAZZ_TEST_CHECK_EXAMPLES" "$@"\n'
             "fi\n",
             encoding="utf-8",
         )
@@ -98,7 +97,8 @@ class CiScriptTests(unittest.TestCase):
         path = self.bin_root / "cabal"
         path.write_text(
             "#!/bin/bash\n"
-            "printf 'cabal %s\\n' \"$*\" >>\"$JAZZ_TEST_COMMAND_LOG\"\n"
+            'printf \'cabal %s\\n\' "$*" >>"$JAZZ_TEST_COMMAND_LOG"\n'
+            'if [[ "${JAZZ_TEST_FAIL_COMMAND-}" == cabal ]]; then exit 79; fi\n'
             "if [[ \"$*\" == 'list-bin jazz' ]]; then\n"
             "  printf '%s\\n' \"$JAZZ_TEST_JAZZ_BIN\"\n"
             "fi\n",
@@ -113,7 +113,7 @@ class CiScriptTests(unittest.TestCase):
             "if [[ \"$*\" == *'rev-parse --show-toplevel'* ]]; then\n"
             "  printf '%s\\n' \"$JAZZ_TEST_ROOT\"\n"
             "else\n"
-            "  printf 'git %s\\n' \"$*\" >>\"$JAZZ_TEST_COMMAND_LOG\"\n"
+            '  printf \'git %s\\n\' "$*" >>"$JAZZ_TEST_COMMAND_LOG"\n'
             "fi\n",
             encoding="utf-8",
         )
@@ -128,6 +128,7 @@ class CiScriptTests(unittest.TestCase):
         environment = {
             "PATH": f"{self.bin_root}:/usr/bin:/bin",
             "JAZZ_TEST_COMMAND_LOG": str(self.command_log),
+            "JAZZ_TEST_PYTHON": sys.executable,
             "JAZZ_TEST_CHECK_EXAMPLES": str(CHECK_EXAMPLES_SCRIPT),
             "JAZZ_TEST_JAZZ_BIN": str(self.jazz_bin),
             "JAZZ_TEST_ROOT": str(self.root),
@@ -157,17 +158,17 @@ class CiScriptTests(unittest.TestCase):
         self.assertEqual(
             self.logged_commands(),
             [
+                "pnpm --dir website install --frozen-lockfile",
                 "actionlint ",
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
                 "python3 scripts/test-check-ci-policy.py",
                 "python3 scripts/release/test-verify-artifacts.py",
                 "bash scripts/check-docs.sh",
-                "bash scripts/check-execution-queue.sh",
-                "python3 scripts/test-check-examples.py",
                 "git diff --check",
                 "nix flake check --max-jobs 1 --cores 1",
             ],
@@ -197,17 +198,17 @@ class CiScriptTests(unittest.TestCase):
         self.assertEqual(
             self.logged_commands(),
             [
+                "pnpm --dir website install --frozen-lockfile",
                 "actionlint ",
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
                 "python3 scripts/test-check-ci-policy.py",
                 "python3 scripts/release/test-verify-artifacts.py",
                 "bash scripts/check-docs.sh",
-                "bash scripts/check-execution-queue.sh",
-                "python3 scripts/test-check-examples.py",
                 "git diff --check",
             ],
         )
@@ -220,11 +221,13 @@ class CiScriptTests(unittest.TestCase):
         self.assertEqual(
             self.logged_commands(),
             [
+                "pnpm --dir website install --frozen-lockfile",
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
                 "cabal list-bin jazz",
                 f"bash scripts/check-examples.sh --jazz-bin {self.jazz_bin}",
+                f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}",
             ],
         )
 
@@ -254,6 +257,7 @@ class CiScriptTests(unittest.TestCase):
             f"{REPOSITORY_ROOT} --jazz-bin {self.jazz_bin}",
             commands,
         )
+        self.assertFalse(any(cmd.startswith("python3 ") and "check-public-docs.py" in cmd for cmd in commands))
 
     def test_repository_phase_runs_only_repository_commands(self) -> None:
         result = self.run_main(JAZZ_MAIN_PHASE="repository")
@@ -262,12 +266,11 @@ class CiScriptTests(unittest.TestCase):
         self.assertEqual(
             self.logged_commands(),
             [
+                "pnpm --dir website install --frozen-lockfile",
                 "actionlint ",
                 "python3 scripts/test-check-ci-policy.py",
                 "python3 scripts/release/test-verify-artifacts.py",
                 "bash scripts/check-docs.sh",
-                "bash scripts/check-execution-queue.sh",
-                "python3 scripts/test-check-examples.py",
                 "git diff --check",
             ],
         )
@@ -324,21 +327,25 @@ class CiScriptTests(unittest.TestCase):
         self.assertIn("--disable-tests", builds[0].split())
         self.assertIn("--disable-benchmarks", builds[0].split())
         build_directory = next(
-            arg.removeprefix("--builddir=") for arg in builds[0].split()
+            arg.removeprefix("--builddir=")
+            for arg in builds[0].split()
             if arg.startswith("--builddir=")
         )
         self.assertFalse(Path(build_directory).exists(), "failed scan leaked its temporary tree")
 
     def test_worker_limits_in_each_executable_tier(self) -> None:
         tiers = (
-            ("scripts/ci/main-functional.sh", 2, ["scripts/check-examples.sh"]),
-            ("scripts/ci/fast-compiler.sh", 2, ["scripts/check-examples.sh"]),
+            ("scripts/ci/main-functional.sh", 2, ["scripts/check-examples.sh", "scripts/check-public-docs.sh"]),
+            ("scripts/ci/fast-compiler.sh", 2, ["scripts/check-examples.sh", "scripts/check-public-docs.sh"]),
             ("scripts/ci/haskell-quality.sh", 3, []),
             ("scripts/check-examples.sh", 1, []),
             ("scripts/ci/determinism.sh", 1, []),
             ("scripts/ci/extended.sh", 6, ["scripts/ci/determinism.sh"]),
-            ("scripts/ci/release-candidate.sh", 0,
-             ["scripts/ci/main-functional.sh", "scripts/ci/extended.sh"]),
+            (
+                "scripts/ci/release-candidate.sh",
+                0,
+                ["scripts/ci/main-functional.sh", "scripts/ci/extended.sh"],
+            ),
         )
         for path, command_count, children in tiers:
             for overrides in ({}, {"JAZZ_CABAL_JOBS": "4"}):
@@ -347,17 +354,22 @@ class CiScriptTests(unittest.TestCase):
                     result = self.run_script(REPOSITORY_ROOT / path, **overrides)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     commands = [
-                        command for command in self.logged_commands()
+                        command
+                        for command in self.logged_commands()
                         if command.startswith("cabal ")
                         and {"build", "test", "bench"}.intersection(command.split())
                     ]
                     self.assertEqual(len(commands), command_count, commands)
                     for command in commands:
                         self.assertIn(f"--jobs={jobs}", command.split())
-                    environments = dict(
-                        line.split("|", 1)
-                        for line in self.child_environment_log.read_text().splitlines()
-                    ) if children else {}
+                    environments = (
+                        dict(
+                            line.split("|", 1)
+                            for line in self.child_environment_log.read_text().splitlines()
+                        )
+                        if children
+                        else {}
+                    )
                     for child in children:
                         self.assertEqual(environments[child].split("|")[0], jobs)
             for invalid in ("", "0", "many"):
@@ -365,6 +377,237 @@ class CiScriptTests(unittest.TestCase):
                     result = self.run_script(REPOSITORY_ROOT / path, JAZZ_CABAL_JOBS=invalid)
                     self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                     self.assertEqual(self.logged_commands(), [])
+
+    def test_fast_checks_the_focused_components_and_requested_diff(self) -> None:
+        result = self.run_script(
+            REPOSITORY_ROOT / "scripts/ci/fast-compiler.sh", JAZZ_DIFF_BASE="base"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.logged_commands()
+        tests = next(
+            command.split()[2:] for command in commands if command.startswith("cabal test ")
+        )
+        self.assertEqual(
+            set(arg for arg in tests if not arg.startswith("--")),
+            {
+                "cli-spec",
+                "generated-invariants-spec",
+                "runtime-observation-spec",
+                "warning-config-spec",
+                "structured-error-diagnostics-spec",
+                "diagnostic-catalog-spec",
+                "signature-rendering-spec",
+                "loader-spec",
+                "module-resolution-spec",
+                "module-exports-spec",
+                "module-pipeline-contract-spec",
+                "prelude-loading-spec",
+                "stdlib-spec",
+                "parser-foundation-spec",
+                "binding-signature-coherence-spec",
+                "effect-marker-semantics-spec",
+                "runtime-semantics-spec",
+                "repository-audit-spec",
+            },
+        )
+        self.assertIn("--test-show-details=direct", tests)
+        self.assertIn("python3 scripts/release/test-verify-artifacts.py", commands)
+        self.assertIn("git diff --check base...HEAD", commands)
+        self.assertLess(
+            commands.index("pnpm --dir website install --frozen-lockfile"),
+            commands.index(f"bash scripts/check-public-docs.sh --jazz-bin {self.jazz_bin}"),
+        )
+        result = self.run_main(JAZZ_DIFF_BASE="base")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("git diff --check base...HEAD", self.logged_commands())
+
+    def test_tier_failures_stop_later_work(self) -> None:
+        for script, commands in (
+            (
+                "main-functional.sh",
+                [
+                    "pnpm",
+                    "actionlint",
+                    "cabal",
+                    "scripts/check-examples.sh",
+                    "scripts/check-public-docs.sh",
+                    "python3",
+                    "scripts/check-docs.sh",
+                    "nix",
+                ],
+            ),
+            (
+                "fast-compiler.sh",
+                [
+                    "actionlint", "hlint", "cabal", "python3", "pnpm",
+                    "scripts/check-examples.sh", "scripts/check-public-docs.sh",
+                ],
+            ),
+            ("extended.sh", ["cabal", "python3", "cmp", "scripts/ci/determinism.sh"]),
+            (
+                "release-candidate.sh",
+                [
+                    "python3",
+                    "scripts/ci/main-functional.sh",
+                    "pnpm",
+                    "scripts/check-website.sh",
+                    "scripts/ci/extended.sh",
+                    "cabal",
+                    "nix",
+                ],
+            ),
+        ):
+            for command in commands:
+                with self.subTest(script=script, command=command):
+                    result = self.run_script(
+                        REPOSITORY_ROOT / "scripts/ci" / script, JAZZ_TEST_FAIL_COMMAND=command
+                    )
+                    self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+                    self.assertTrue(
+                        self.logged_commands()[-1].startswith(
+                            ("bash " if "/" in command else "") + command
+                        ),
+                        self.logged_commands(),
+                    )
+
+    def test_release_candidate_reuses_ordinary_setup_and_builds_the_site_once(self) -> None:
+        result = self.run_script(REPOSITORY_ROOT / "scripts/ci/release-candidate.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.logged_commands()
+        self.assertEqual(
+            [command for command in commands if command.startswith(("bash scripts/", "pnpm "))],
+            [
+                "bash scripts/ci/main-functional.sh",
+                "pnpm --dir website run clear",
+                "bash scripts/check-website.sh",
+                "bash scripts/ci/extended.sh",
+            ],
+        )
+
+    def test_extended_rejects_reused_evidence_before_running_tools(self) -> None:
+        evidence = self.root / "reused"
+        evidence.mkdir()
+        (evidence / "old.txt").write_text("old evidence")
+        result = self.run_script(
+            REPOSITORY_ROOT / "scripts/ci/extended.sh", JAZZ_ARTIFACT_ROOT=str(evidence)
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("artifact root must be empty", result.stderr)
+        self.assertEqual(self.logged_commands(), [])
+
+    def test_release_evidence_is_outside_the_final_artifacts(self) -> None:
+        for evidence, final in (
+            ("same", "same"),
+            ("parent/child", "parent"),
+            ("parent", "parent/child"),
+        ):
+            with self.subTest(evidence=evidence, final=final):
+                result = self.run_script(
+                    REPOSITORY_ROOT / "scripts/ci/release-candidate.sh",
+                    JAZZ_TEST_REAL_INLINE_PYTHON="1",
+                    JAZZ_ARTIFACT_ROOT=str(self.root / evidence),
+                    JAZZ_RELEASE_OUTPUT_ROOT=str(self.root / final),
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("outside the final release directory", result.stderr)
+                self.assertEqual(len(self.logged_commands()), 1)
+
+    def test_determinism_runs_and_compares_distinct_observations(self) -> None:
+        self.jazz_bin.write_text(
+            '#!/bin/bash\nprintf "jazz %s\\n" "$*" >>"$JAZZ_TEST_COMMAND_LOG"\n'
+        )
+        result = self.run_script(REPOSITORY_ROOT / "scripts/ci/determinism.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.logged_commands()
+        jazz = [cmd for cmd in commands if cmd.startswith("jazz ")]
+        self.assertEqual(len(jazz), 4)
+        self.assertEqual(sum("--runtime-stats=json" in cmd for cmd in jazz), 2)
+        profiles = [
+            cmd.split("--runtime-profile=", 1)[1].split()[0]
+            for cmd in jazz
+            if "--runtime-profile=" in cmd
+        ]
+        self.assertEqual(len(set(profiles)), 2)
+        pairs = [cmd.split()[1:] for cmd in commands if cmd.startswith("cmp ")]
+        self.assertEqual(len(pairs), 5)
+        self.assertEqual(len({item for pair in pairs for item in pair}), 10)
+        self.assertTrue(all(left != right for left, right in pairs))
+
+    def test_extended_normalizes_evidence_validates_results_and_hashes_the_manifest(self) -> None:
+        from textwrap import dedent
+        import hashlib
+
+        self.write_stub("python3")
+        # Keep Python and cmp real; only simulate the expensive Cabal producer.
+        (self.bin_root / "cmp").unlink()
+        (self.bin_root / "cabal").write_text(
+            f"#!{sys.executable}\n"
+            + dedent(
+                """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+            args = sys.argv[1:]
+            for arg in args:
+                if arg.startswith("--test-log="):
+                    log = Path(arg.split("=", 1)[1].replace("$test-suite", "program-corpus-spec"))
+                    log.parent.mkdir(parents=True, exist_ok=True)
+                    changed = "program-corpus-spec" in args and os.environ["JAZZ_TEST_EVIDENCE_CASE"] == "corpus"
+                    log.write_text("unstable timing\\nPASS: " + ("different" if changed else "same") + "\\nAll ProgramCorpus tests passed.\\n")
+            if "bench" in args:
+                root = next(arg.split("--result-root=", 1)[1] for arg in args if "--result-root=" in arg)
+                label = os.environ["JAZZ_BENCHMARK_LABEL"]
+                run = Path(root) / label / "run"
+                run.mkdir(parents=True)
+                (run / "environment.json").write_text(json.dumps({"schema_version": 2, "run_id": "run", "environment_label": label}))
+                (run / "results.csv").write_text("" if os.environ["JAZZ_TEST_EVIDENCE_CASE"] == "benchmark" else "header\\nvalue\\n")
+        """
+            )
+        )
+        for case in ("corpus", "benchmark", "valid"):
+            with self.subTest(case=case):
+                evidence = Path(tempfile.mkdtemp(dir=self.root))
+                result = self.run_script(
+                    REPOSITORY_ROOT / "scripts/ci/extended.sh",
+                    JAZZ_ARTIFACT_ROOT=str(evidence),
+                    JAZZ_TEST_REAL_INLINE_PYTHON="1",
+                    JAZZ_TEST_EVIDENCE_CASE=case,
+                )
+                manifest = evidence / "manifest.json"
+                if case != "valid":
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(manifest.exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(
+                    (evidence / "corpus/pass-one.txt").read_text(),
+                    "PASS: same\nAll ProgramCorpus tests passed.\n",
+                )
+                expected = [
+                    {
+                        "path": path.relative_to(evidence).as_posix(),
+                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    }
+                    for path in sorted(evidence.rglob("*"))
+                    if path.is_file() and path != manifest
+                ]
+                self.assertEqual(len(expected), 4)
+                self.assertEqual(
+                    json.loads(manifest.read_text()), {"schema_version": 1, "artifacts": expected}
+                )
+
+    def test_nested_nix_invocations_receive_features_without_losing_existing_config(self) -> None:
+        with (self.bin_root / "nix").open("a") as stub:
+            stub.write('printf "NIX_CONFIG=%s\\n" "$NIX_CONFIG" >&2\n')
+        for script in ("main-functional.sh", "release-candidate.sh"):
+            with self.subTest(script=script):
+                result = self.run_script(
+                    REPOSITORY_ROOT / "scripts/ci" / script, NIX_CONFIG="keep-existing = true"
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("keep-existing = true", result.stderr)
+                self.assertIn("extra-experimental-features = nix-command flakes", result.stderr)
 
 
 class CheckExamplesScriptTests(unittest.TestCase):
@@ -385,9 +628,7 @@ class CheckExamplesScriptTests(unittest.TestCase):
 
         cabal_stub = self.bin_root / "cabal"
         cabal_stub.write_text(
-            "#!/bin/bash\n"
-            "printf 'cabal %s\\n' \"$*\" >>\"$JAZZ_TEST_CABAL_LOG\"\n"
-            "exit 97\n",
+            "#!/bin/bash\n" 'printf \'cabal %s\\n\' "$*" >>"$JAZZ_TEST_CABAL_LOG"\n' "exit 97\n",
             encoding="utf-8",
         )
         cabal_stub.chmod(0o755)
@@ -421,1613 +662,405 @@ class CheckExamplesScriptTests(unittest.TestCase):
                 self.assertFalse(self.cabal_log.exists())
 
 
+class WorkflowBehaviorTests(unittest.TestCase):
+    """Exercise committed inline workflow shell with real assertions and files."""
+
+    def run_shell(
+        self, script: str, root: Path, **environment: str
+    ) -> subprocess.CompletedProcess[str]:
+        import os
+
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            cwd=root,
+            env={**os.environ, **environment},
+            text=True,
+            capture_output=True,
+        )
+
+    def test_pr_gate_accepts_exactly_the_two_legitimate_result_combinations(self) -> None:
+        from itertools import product
+
+        script = WORKFLOWS["ci-pr.yml"]["jobs"]["pr-gate"]["steps"][0]["run"]
+        statuses = ("success", "failure", "cancelled", "skipped")
+        for changes, docs, required, compiler in product(
+            statuses, statuses, ("true", "false", "unknown"), statuses
+        ):
+            with self.subTest(changes=changes, docs=docs, required=required, compiler=compiler):
+                result = self.run_shell(
+                    script,
+                    REPOSITORY_ROOT,
+                    CHANGES_RESULT=changes,
+                    DOCS_RESULT=docs,
+                    COMPILER_REQUIRED=required,
+                    COMPILER_RESULT=compiler,
+                )
+                accepted = changes == docs == "success" and (
+                    (required == "true" and compiler == "success")
+                    or (required == "false" and compiler == "skipped")
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
+    def test_log_staging_preserves_paths_and_excludes_build_outputs(self) -> None:
+        steps = WORKFLOWS["ci-main.yml"]["jobs"]["ordinary"]["steps"]
+        clear = next(step["run"] for step in steps if step.get("id") == "clear-logs")
+        collect = next(step["run"] for step in steps if step.get("id") == "collect-logs")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in (
+                "dist-newstyle/a/test.log",
+                "dist-newstyle/b/test.log",
+                "dist-newstyle/a/code.o",
+            ):
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(name)
+            result = self.run_shell(clear, root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(path.name for path in (root / "dist-newstyle").rglob("*") if path.is_file()),
+                ["code.o"],
+            )
+            for name in ("a/test.log", "b/test.log"):
+                (root / "dist-newstyle" / name).write_text(name)
+            (root / "dist-newstyle" / "linked.log").symlink_to(root / "dist-newstyle/a/code.o")
+            result = self.run_shell(collect, root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged = root / "artifacts/ordinary-test-logs"
+            files = {
+                path.relative_to(staged).as_posix(): path.read_text()
+                for path in staged.rglob("*")
+                if path.is_file()
+            }
+            self.assertEqual(
+                files,
+                {
+                    "dist-newstyle/a/test.log": "a/test.log",
+                    "dist-newstyle/b/test.log": "b/test.log",
+                },
+            )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertEqual(self.run_shell(collect, root).returncode, 0)
+            self.assertEqual(list((root / "artifacts/ordinary-test-logs").iterdir()), [])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "artifacts").mkdir()
+            (root / "artifacts/ordinary-test-logs").touch()
+            self.assertNotEqual(self.run_shell(collect, root).returncode, 0)
+
+    def test_generated_release_paths_are_ignored_by_git(self) -> None:
+        paths = ["artifacts/release/fixture.tar.gz", "result"]
+        result = subprocess.run(
+            ["git", "check-ignore", "--no-index", *paths],
+            cwd=REPOSITORY_ROOT,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), paths)
+
+    def test_release_selects_the_requested_version_and_rejects_invalid_versions(self) -> None:
+        steps = WORKFLOWS["release.yml"]["jobs"]["release"]["steps"]
+        resolve = next(step for step in steps if "EVENT_NAME" in step.get("env", {}))
+        self.assertEqual(
+            resolve["env"],
+            {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "DISPATCH_VERSION": "${{ inputs.version }}",
+                "TAG_NAME": "${{ github.ref_name }}",
+            },
+        )
+        for event, dispatch, tag, expected in (
+            ("workflow_dispatch", "0.1.0-alpha.1", "main", "0.1.0-alpha.1"),
+            ("push", "", "v0.2.0-alpha.3", "0.2.0-alpha.3"),
+            ("workflow_dispatch", "0.1.0", "v0.1.0-alpha.1", None),
+            ("push", "0.1.0-alpha.1", "v1.0.0", None),
+            ("workflow_dispatch", "0.1.0-alpha.1\nINJECT=value", "main", None),
+        ):
+            with self.subTest(
+                event=event, dispatch=dispatch, tag=tag
+            ), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                environment = root / "environment"
+                result = self.run_shell(
+                    resolve["run"],
+                    root,
+                    EVENT_NAME=event,
+                    DISPATCH_VERSION=dispatch,
+                    TAG_NAME=tag,
+                    GITHUB_ENV=str(environment),
+                )
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected:
+                    self.assertEqual(environment.read_text(), f"JAZZ_RELEASE_VERSION={expected}\n")
+                else:
+                    self.assertFalse(environment.exists())
+
+
 class CiPolicyCheckerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name)
-        self.write("scripts/check-examples.sh", VALID_CHECK_EXAMPLES)
-        self.write("scripts/ci/fast-compiler.sh", VALID_FAST)
-        self.write("scripts/ci/main-functional.sh", VALID_MAIN)
-        self.write("scripts/ci/determinism.sh", VALID_DETERMINISM)
-        self.write("scripts/ci/extended.sh", VALID_EXTENDED)
-        self.write("scripts/ci/release-candidate.sh", VALID_RELEASE)
-        self.write("scripts/release/build-alpha.sh", VALID_ALPHA_BUILD)
-        self.write(".github/workflows/ci-pr.yml", VALID_PR_WORKFLOW)
-        self.write(".github/workflows/ci-main.yml", VALID_MAIN_WORKFLOW)
-        self.write(".github/workflows/ci-extended.yml", VALID_EXTENDED_WORKFLOW)
-        self.write(".github/workflows/release.yml", VALID_RELEASE_WORKFLOW)
-        self.write(
-            ".codex/execution/blocker-contracts.md",
-            "# Blocker Unblocker Contracts\n\n## Current Blockers\n",
-        )
-        self.write(".gitignore", "/artifacts/\n/result\n")
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.workflows = deepcopy(WORKFLOWS)
+        for name in ("fast-compiler.sh", "main-functional.sh", "extended.sh"):
+            target = self.root / "scripts/ci" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPOSITORY_ROOT / "scripts/ci" / name).read_text())
 
     def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
-
-    def write(self, relative_path: str, contents: str) -> None:
-        path = self.root / relative_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(contents, encoding="utf-8")
+        self.temporary.cleanup()
 
     def run_checker(self) -> subprocess.CompletedProcess[str]:
+        directory = self.root / ".github/workflows"
+        directory.mkdir(parents=True, exist_ok=True)
+        # JSON is YAML: this also exercises flow mappings, alternate key order,
+        # and quoted keys without a second serialization dependency.
+        for name, workflow in self.workflows.items():
+            (directory / name).write_text(json.dumps(workflow))
         return subprocess.run(
-            [sys.executable, str(CHECKER), str(self.root)],
-            text=True,
-            capture_output=True,
-            check=False,
+            ["node", str(CHECKER), str(self.root)], text=True, capture_output=True
         )
 
-    def assert_violation(self, expected: str) -> None:
+    def assert_policy(self, accepted: bool, detail: str = "") -> None:
         result = self.run_checker()
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(expected, result.stdout)
+        self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+        if detail:
+            self.assertIn(detail, result.stderr)
 
-    def assert_fixture_violations(
-        self, fixtures: tuple[tuple[str, str, str], ...]
-    ) -> None:
-        for path, contents, expected in fixtures:
-            with self.subTest(path=path, expected=expected):
-                self.write(path, contents)
-                self.assert_violation(expected)
-
-    def test_accepts_a_complete_tier_policy(self) -> None:
-        result = self.run_checker()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "CI policy checks passed.\n")
-
-    def test_every_workflow_action_uses_an_immutable_revision(self) -> None:
-        self.write(
-            ".github/workflows/auxiliary.yml",
-            "name: Auxiliary\n"
-            "on: workflow_dispatch\n"
-            "permissions: {}\n"
-            "jobs:\n"
-            "  check:\n"
-            "    runs-on: ubuntu-latest\n"
-            "    steps:\n"
-            "      - uses: actions/cache@v6\n",
-        )
-        self.assert_violation("workflow action must use an immutable commit")
-
-    def test_approved_action_accepts_an_updated_immutable_revision(self) -> None:
-        path = self.root / ".github/workflows/ci-pr.yml"
-        contents, replacements = re.subn(
-            r"(actions/cache@)[0-9a-f]{40}",
-            r"\g<1>1111111111111111111111111111111111111111",
-            path.read_text(encoding="utf-8"),
-            count=1,
-        )
-        self.assertEqual(1, replacements)
-        path.write_text(contents, encoding="utf-8")
-
-        result = self.run_checker()
-
+    def test_checked_in_policy_and_flow_yaml_are_valid(self) -> None:
+        self.assert_policy(True)
+        result = subprocess.run(["node", str(CHECKER)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_every_checkout_disables_persisted_credentials(self) -> None:
-        self.write(
-            ".github/workflows/auxiliary.yml",
-            "name: Auxiliary\n"
-            "on: workflow_dispatch\n"
-            "permissions: {}\n"
-            "jobs:\n"
-            "  check:\n"
-            "    runs-on: ubuntu-latest\n"
-            "    steps:\n"
-            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
-        )
-        self.assert_violation("checkout must set persist-credentials: false")
+    def test_presentation_and_vendor_details_do_not_define_policy(self) -> None:
+        for workflow in self.workflows.values():
+            for job in workflow["jobs"].values():
+                job["timeout-minutes"] = 90
+                for step in job.get("steps", []):
+                    step["name"] = "A different description"
+                    if step.get("uses", "").startswith(
+                        ("actions/cache@", "nix-community/cache-nix-action")
+                    ):
+                        step["uses"] = "example/cache@" + "a" * 40
+        self.assert_policy(True)
 
-    def test_every_checkout_uses_the_triggering_repository_and_revision(self) -> None:
-        self.write(
-            ".github/workflows/auxiliary.yml",
-            "name: Auxiliary\n"
-            "on: workflow_dispatch\n"
-            "permissions: {}\n"
-            "jobs:\n"
-            "  check:\n"
-            "    runs-on: ubuntu-latest\n"
-            "    steps:\n"
-            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
-            "        with:\n"
-            "          persist-credentials: false\n"
-            "          ref: main\n",
-        )
-        self.assert_violation("checkout must use the triggering repository and revision")
+    def test_equivalent_trigger_and_command_layouts_are_accepted(self) -> None:
+        for triggers in ("pull_request", ["pull_request"], {"pull_request": None}):
+            self.workflows["ci-pr.yml"]["on"] = triggers
+            self.assert_policy(True)
+        for job in self.workflows["ci-main.yml"]["jobs"].values():
+            for step in job["steps"]:
+                if step.get("id") == "ordinary":
+                    step["run"] = "nix   develop  --command bash scripts/ci/main-functional.sh"
+                    step["if"] = "${{ success() }}"
+        self.assert_policy(True)
 
-    def test_reports_missing_policy_files_in_stable_order(self) -> None:
-        (self.root / "scripts/ci/fast-compiler.sh").unlink()
-        (self.root / "scripts/ci/determinism.sh").unlink()
-
-        first = self.run_checker()
-        second = self.run_checker()
-
-        self.assertNotEqual(first.returncode, 0)
-        self.assertEqual(first.stdout, second.stdout)
-        self.assertEqual(
-            first.stdout.splitlines(),
-            sorted(first.stdout.splitlines()),
-        )
-        self.assertIn("missing required CI policy file: scripts/ci/determinism.sh", first.stdout)
-        self.assertIn("missing required CI policy file: scripts/ci/fast-compiler.sh", first.stdout)
-
-    def test_fast_tier_requires_every_focused_component(self) -> None:
-        self.write("scripts/ci/fast-compiler.sh", VALID_FAST.replace("stdlib-spec", ""))
-        self.assert_violation("fast compiler tier is missing required token: stdlib-spec")
-
-    def test_fast_tier_does_not_accept_an_inert_quoted_command(self) -> None:
-        self.write(
-            "scripts/ci/fast-compiler.sh",
-            VALID_FAST.replace("cabal build all", ': "cabal build all"'),
-        )
-        self.assert_violation("fast compiler tier is missing required token: cabal build all")
-
-    def test_fast_tier_rejects_long_running_work(self) -> None:
-        for forbidden in (
-            "cabal bench",
-            "jazz-bench",
-            "profile-hotspots",
-            "profile-stages",
-            "program-corpus-spec",
-        ):
-            with self.subTest(forbidden=forbidden):
-                self.write("scripts/ci/fast-compiler.sh", VALID_FAST + forbidden + "\n")
-                self.assert_violation(f"fast compiler tier contains forbidden token: {forbidden}")
-
-    def test_fast_tier_runs_release_verifier_behavior_tests(self) -> None:
-        self.write(
-            "scripts/ci/fast-compiler.sh",
-            VALID_FAST.replace("python3 scripts/release/test-verify-artifacts.py\n", ""),
-        )
-        self.assert_violation(
-            "fast compiler tier must run release verifier behavior tests"
-        )
-
-    def test_fast_tier_checks_the_committed_pull_request_diff(self) -> None:
-        self.write(
-            "scripts/ci/fast-compiler.sh",
-            VALID_FAST.replace('git diff --check "$JAZZ_DIFF_BASE...HEAD"', "git diff --check"),
-        )
-        self.assert_violation(
-            "fast compiler tier must check the committed diff when JAZZ_DIFF_BASE is set"
-        )
-
-    def test_fast_tier_rejects_spaced_and_continued_benchmark_commands(self) -> None:
-        for forbidden_command in ("cabal  bench jazz-bench\n", "cabal \\\n  bench jazz-bench\n"):
-            with self.subTest(forbidden_command=forbidden_command):
-                self.write("scripts/ci/fast-compiler.sh", VALID_FAST + forbidden_command)
-                self.assert_violation("fast compiler tier contains forbidden token: cabal bench")
-
-    def test_compiler_tiers_reuse_the_prebuilt_jazz_executable(self) -> None:
-        fixtures = (
-            (
-                "scripts/ci/fast-compiler.sh",
-                VALID_FAST.replace('jazz_bin="$(cabal list-bin jazz)"\n', ""),
-                "fast compiler tier must resolve the prebuilt Jazz executable",
-            ),
-            (
-                "scripts/ci/fast-compiler.sh",
-                VALID_FAST.replace(' --jazz-bin "$jazz_bin"', ""),
-                "fast compiler tier is missing required token: "
-                "scripts/check-examples.sh --jazz-bin",
-            ),
-            (
-                "scripts/ci/main-functional.sh",
-                VALID_MAIN.replace('jazz_bin="$(cabal list-bin jazz)"\n', ""),
-                "main functional tier must resolve the prebuilt Jazz executable",
-            ),
-            (
-                "scripts/ci/main-functional.sh",
-                VALID_MAIN.replace(' --jazz-bin "$jazz_bin"', ""),
-                "main functional tier is missing required token: "
-                "scripts/check-examples.sh --jazz-bin",
-            ),
-            (
-                "scripts/ci/main-functional.sh",
-                VALID_MAIN.replace(
-                    'repository verification omits executable Jazz example checks',
-                    "",
-                ),
-                "main functional tier must disclose the repository phase "
-                "example-check omission",
-            ),
-        )
-        self.assert_fixture_violations(fixtures)
-
-    def test_main_tier_requires_the_complete_ordinary_suite_and_validators(self) -> None:
-        for required in (
-            "cabal test all",
-            "scripts/check-docs.sh",
-            "scripts/check-execution-queue.sh",
-            "scripts/test-check-examples.py",
-            "scripts/check-examples.sh",
-            "nix flake check",
-        ):
-            with self.subTest(required=required):
-                self.write("scripts/ci/main-functional.sh", VALID_MAIN.replace(required, ""))
-                self.assert_violation(f"main functional tier is missing required token: {required}")
-
-    def test_main_tier_rejects_exhaustive_and_performance_work(self) -> None:
-        for forbidden in (
-            "cabal bench",
-            "jazz-bench",
-            "profile-hotspots",
-            "profile-stages",
-        ):
-            with self.subTest(forbidden=forbidden):
-                self.write("scripts/ci/main-functional.sh", VALID_MAIN + forbidden + "\n")
-                self.assert_violation(f"main functional tier contains forbidden token: {forbidden}")
-
-    def test_main_tier_runs_validator_behavior_tests(self) -> None:
-        for command, expected in (
-            (
-                "python3 scripts/test-check-ci-policy.py\n",
-                "main functional tier must run CI policy behavior tests",
-            ),
-            (
-                "python3 scripts/release/test-verify-artifacts.py\n",
-                "main functional tier must run release verifier behavior tests",
-            ),
-        ):
-            with self.subTest(command=command):
-                self.write(
-                    "scripts/ci/main-functional.sh",
-                    VALID_MAIN.replace(command, ""),
-                )
-                self.assert_violation(expected)
-
-    def test_main_tier_checks_the_committed_push_diff(self) -> None:
-        self.write(
-            "scripts/ci/main-functional.sh",
-            VALID_MAIN.replace('git diff --check "$JAZZ_DIFF_BASE...HEAD"', "git diff --check"),
-        )
-        self.assert_violation(
-            "main functional tier must check the committed diff when JAZZ_DIFF_BASE is set"
-        )
-
-    def test_main_tier_rejects_indirect_extended_and_release_entry_points(self) -> None:
-        for forbidden in (
-            "scripts/ci/extended.sh",
-            "scripts/ci/release-candidate.sh",
-            "scripts/ci/determinism.sh",
-            "scripts/release/build-alpha.sh",
-        ):
-            with self.subTest(forbidden=forbidden):
-                self.write(
-                    "scripts/ci/main-functional.sh",
-                    VALID_MAIN + f"bash {forbidden}\n",
-                )
-                self.assert_violation(
-                    f"main functional tier contains forbidden token: {forbidden}"
-                )
-
-    def test_main_tier_rejects_spaced_and_continued_benchmark_commands(self) -> None:
-        for forbidden_command in ("cabal  bench jazz-bench\n", "cabal \\\n  bench jazz-bench\n"):
-            with self.subTest(forbidden_command=forbidden_command):
-                self.write("scripts/ci/main-functional.sh", VALID_MAIN + forbidden_command)
-                self.assert_violation("main functional tier contains forbidden token: cabal bench")
-
-    def test_main_tier_does_not_accept_an_inert_details_claim(self) -> None:
-        self.write(
-            "scripts/ci/main-functional.sh",
-            VALID_MAIN.replace(
-                "cabal test all --test-show-details=direct",
-                'cabal test all\n: "--test-show-details=direct"',
-            ),
-        )
-        self.assert_violation("main functional tier is missing required token: --test-show-details=direct")
-
-    def test_main_tier_requires_phases_and_bounded_workers(self) -> None:
+    def test_triggers_and_permissions_are_independent_of_yaml_layout(self) -> None:
         mutations = (
+            ("ci-pr.yml", "on", {"pull_request_target": None}, "invalid triggers"),
             (
-                VALID_MAIN.replace(
-                    "all | compiler | repository | nix | low-memory",
-                    "all | compiler",
-                ),
-                "main functional tier must expose all, compiler, repository, nix, and low-memory phases",
-            ),
-            (
-                VALID_MAIN.replace(' --max-jobs "$JAZZ_NIX_JOBS"', "", 1),
-                "main functional tier must bound Nix max jobs and cores",
+                "ci-main.yml",
+                "on",
+                {"push": {"branches": ["main", "other"]}, "workflow_dispatch": None},
+                "restricted to main",
             ),
             (
-                VALID_MAIN.replace(
-                    'low-memory verification omits the Nix flake check',
-                    "",
-                ),
-                "main functional tier must disclose the omitted Nix gate in low-memory mode",
+                "ci-extended.yml",
+                "on",
+                {"schedule": [{"cron": "0 0 * * *"}], "workflow_dispatch": None},
+                "weekly schedule",
+            ),
+            (
+                "release.yml",
+                "on",
+                {"push": {"branches": ["main"]}, "workflow_dispatch": None},
+                "version tags",
             ),
         )
-        for contents, expected in mutations:
-            with self.subTest(expected=expected):
-                self.write("scripts/ci/main-functional.sh", contents)
-                self.assert_violation(expected)
+        for name, key, value, expected in mutations:
+            with self.subTest(name=name):
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows[name][key] = value
+                self.assert_policy(False, expected)
+        for name in WORKFLOWS:
+            if name not in ("ci-pr.yml", "ci-main.yml", "ci-extended.yml", "release.yml"):
+                continue
+            with self.subTest(name=name):
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows[name]["permissions"]["contents"] = "write"
+                self.assert_policy(False, "permissions")
+                self.workflows = deepcopy(WORKFLOWS)
+                next(iter(self.workflows[name]["jobs"].values()))["permissions"] = {}
+                self.assert_policy(False, "permission overrides")
 
-    def test_policy_rejects_an_obvious_dead_code_guard(self) -> None:
-        self.write(
-            "scripts/ci/main-functional.sh",
-            VALID_MAIN.replace(
-                "cabal test all --test-show-details=direct",
-                "if false; then\n"
-                "  cabal test all --test-show-details=direct\n"
-                "fi",
-            ),
-        )
-        self.assert_violation("scripts/ci/main-functional.sh contains an obvious dead-code guard")
-
-    def test_determinism_tier_requires_repeated_stats_profiles_and_byte_comparison(self) -> None:
-        self.write(
-            "scripts/ci/determinism.sh",
-            VALID_DETERMINISM.replace(
-                'cmp "$JAZZ_ARTIFACT_ROOT/stats-one.stdout" "$JAZZ_ARTIFACT_ROOT/stats-two.stdout"\n',
-                "",
-            ),
-        )
-        self.assert_violation("determinism tier must perform exactly five output comparisons with cmp")
-
-    def test_determinism_tier_rejects_duplicate_destinations(self) -> None:
-        self.write(
-            "scripts/ci/determinism.sh",
-            VALID_DETERMINISM.replace("stats-two.stdout", "stats-one.stdout"),
-        )
-        self.assert_violation("determinism tier must use distinct output destinations")
-
-    def test_determinism_tier_rejects_a_self_comparison(self) -> None:
-        self.write(
-            "scripts/ci/determinism.sh",
-            VALID_DETERMINISM.replace(
-                'cmp "$JAZZ_ARTIFACT_ROOT/stats-one.stdout" "$JAZZ_ARTIFACT_ROOT/stats-two.stdout"',
-                'cmp "$JAZZ_ARTIFACT_ROOT/stats-one.stdout" "$JAZZ_ARTIFACT_ROOT/stats-one.stdout"',
-            ),
-        )
-        self.assert_violation("determinism tier must compare distinct output paths")
-
-    def test_extended_tier_requires_both_corpus_runs(self) -> None:
-        for required in (
-            "cabal test all",
-            "cabal test program-corpus-spec",
+    def test_all_remote_actions_are_pinned_and_checkout_uses_the_event(self) -> None:
+        for update, expected in (
+            ({"uses": "actions/checkout@v4"}, "immutable commit"),
+            ({"with": {"persist-credentials": True}}, "persisted credentials"),
+            ({"with": {"persist-credentials": False, "ref": "main"}}, "triggering repository"),
         ):
-            with self.subTest(required=required):
-                self.write("scripts/ci/extended.sh", VALID_EXTENDED.replace(required, ""))
-                self.assert_violation(f"extended tier is missing required token: {required}")
+            with self.subTest(update=update):
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows["ci-main.yml"]["jobs"]["ordinary"]["steps"][0].update(update)
+                self.assert_policy(False, expected)
 
-    def test_completed_constraint_buffer_work_cannot_remain_a_blocker(self) -> None:
-        self.write(
-            ".codex/execution/blocker-contracts.md",
-            "# Blocker Unblocker Contracts\n\n"
-            "## Current Blockers\n\n"
-            "### JN-COMPILER-PERFORMANCE-PROGRAM-001\n\n"
-            "- Candidate child: `JN-COMPILER-PERFORMANCE-CONSTRAINT-BUFFERS-006`.\n",
-        )
-        self.assert_violation(
-            "blocker contracts must not keep completed child "
-            "JN-COMPILER-PERFORMANCE-CONSTRAINT-BUFFERS-006 under Current Blockers"
-        )
-
-    def test_extended_tier_requires_owned_benchmark_arguments_and_manifest(self) -> None:
-        for required in (
-            "--environment-label",
-            "--result-root",
-            "JAZZ_ARTIFACT_ROOT",
-            "manifest.json",
-            "sha256",
+    def test_owned_work_is_not_disabled_or_masked(self) -> None:
+        for file, job, script in (
+            ("ci-pr.yml", "compiler-fast", "fast-compiler.sh"),
+            ("ci-main.yml", "ordinary", "main-functional.sh"),
+            ("ci-extended.yml", "extended", "extended.sh"),
+            ("release.yml", "release", "build-alpha.sh"),
         ):
-            with self.subTest(required=required):
-                self.write("scripts/ci/extended.sh", VALID_EXTENDED.replace(required, ""))
-                self.assert_violation(f"extended tier is missing required token: {required}")
+            for key, value in (
+                ("if", False),
+                ("continue-on-error", True),
+                ("shell", "bash {0}"),
+                ("run", "true"),
+            ):
+                with self.subTest(file=file, key=key):
+                    self.workflows = deepcopy(WORKFLOWS)
+                    steps = self.workflows[file]["jobs"][job]["steps"]
+                    step = next(step for step in steps if script in step.get("run", ""))
+                    step[key] = value
+                    self.assert_policy(False)
 
-    def test_extended_tier_requires_owned_artifact_directories(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                'mkdir -p "$JAZZ_ARTIFACT_ROOT/corpus" "$JAZZ_ARTIFACT_ROOT/benchmarks"\n',
-                "",
-            ),
-        )
-        self.assert_violation("extended tier is missing required token: mkdir -p")
-
-    def test_extended_tier_does_not_accept_an_inert_directory_claim(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                'mkdir -p "$JAZZ_ARTIFACT_ROOT/corpus" "$JAZZ_ARTIFACT_ROOT/benchmarks"',
-                ': \'mkdir -p "$JAZZ_ARTIFACT_ROOT/corpus" "$JAZZ_ARTIFACT_ROOT/benchmarks"\'',
-            ),
-        )
-        self.assert_violation("extended tier is missing required token: mkdir -p")
-
-    def test_extended_tier_requires_a_fresh_artifact_root(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                '-mindepth 1 -print -quit',
-                "",
-            ),
-        )
-        self.assert_violation("extended tier must reject a nonempty artifact root")
-
-    def test_extended_tier_rejects_duplicate_corpus_destinations(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace("corpus/pass-two.txt", "corpus/pass-one.txt"),
-        )
-        self.assert_violation("extended tier must capture two distinct corpus outputs")
-
-    def test_extended_tier_rejects_a_corpus_self_comparison(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                'cmp \\\n  "$JAZZ_ARTIFACT_ROOT/corpus/pass-one.txt" \\\n  "$JAZZ_ARTIFACT_ROOT/corpus/pass-two.txt"',
-                'cmp "$JAZZ_ARTIFACT_ROOT/corpus/pass-one.txt" "$JAZZ_ARTIFACT_ROOT/corpus/pass-one.txt"',
-            ),
-        )
-        self.assert_violation("extended tier must compare distinct corpus outputs")
-
-    def test_extended_tier_requires_generated_benchmark_validation(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                'if metadata.get("environment_label") != expected_label:',
-                'validation_claim = \'metadata.get("environment_label") == expected_label\'',
-            ),
-        )
-        self.assert_violation("extended tier must validate generated benchmark metadata")
-
-    def test_extended_tier_rejects_fake_manifest_tokens(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED.replace(
-                'manifest_path.write_text(',
-                'manifest_claim = "manifest_path.write_text(json.dumps" #',
-            ),
-        )
-        self.assert_violation("extended tier must generate a SHA-256 artifact manifest")
-
-    def test_extended_tier_rejects_timing_regression_thresholds(self) -> None:
-        self.write(
-            "scripts/ci/extended.sh",
-            VALID_EXTENDED + "MAX_TIMING_REGRESSION_PERCENT=5\n",
-        )
-        self.assert_violation("extended tier must not fail on a timing regression threshold")
-
-    def test_release_tier_requires_all_prerequisite_builds_and_validation(self) -> None:
-        for required in (
-            "scripts/ci/main-functional.sh",
-            "scripts/ci/extended.sh",
-            "scripts/check-docs.sh",
-            "pnpm --dir website install --frozen-lockfile",
-            "pnpm --dir website run build",
-            "scripts/check-website.sh",
-            "cabal sdist all",
-            "nix build .#jazz",
-            "validate_artifact_manifest",
+    def test_artifact_uploads_cannot_escape_owned_roots_or_hide_missing_evidence(self) -> None:
+        for file, job in (
+            ("ci-main.yml", "ordinary"),
+            ("ci-extended.yml", "extended"),
+            ("release.yml", "release"),
         ):
-            with self.subTest(required=required):
-                self.write("scripts/ci/release-candidate.sh", VALID_RELEASE.replace(required, ""))
-                self.assert_violation(f"release candidate tier is missing required token: {required}")
+            for key, value in (
+                ("path", "dist-newstyle\n~/.cabal/store"),
+                ("if-no-files-found", "ignore"),
+                ("retention-days", 0),
+                ("name", "anonymous"),
+            ):
+                if file == "ci-main.yml" and key == "if-no-files-found":
+                    continue
+                with self.subTest(file=file, key=key):
+                    self.workflows = deepcopy(WORKFLOWS)
+                    steps = self.workflows[file]["jobs"][job]["steps"]
+                    next(
+                        step
+                        for step in steps
+                        if step.get("uses", "").startswith("actions/upload-artifact@")
+                    )["with"][key] = value
+                    self.assert_policy(False)
+            self.workflows = deepcopy(WORKFLOWS)
+            steps = self.workflows[file]["jobs"][job]["steps"]
+            steps.append(
+                deepcopy(
+                    next(
+                        step
+                        for step in steps
+                        if step.get("uses", "").startswith("actions/upload-artifact@")
+                    )
+                )
+            )
+            self.assert_policy(False, "exactly one")
 
-    def test_release_tier_cannot_inherit_a_partial_main_phase(self) -> None:
-        self.write(
-            "scripts/ci/release-candidate.sh",
-            VALID_RELEASE.replace(
-                "JAZZ_MAIN_PHASE=all bash scripts/ci/main-functional.sh",
-                "bash scripts/ci/main-functional.sh",
-            ),
-        )
-        self.assert_violation(
-            "release candidate tier must force complete main verification"
-        )
+    def test_required_conditions_and_evidence_order_are_preserved(self) -> None:
+        for file, job, role in (
+            ("ci-main.yml", "ordinary", "collect-logs"),
+            ("ci-extended.yml", "extended", "upload"),
+            ("release.yml", "release", "upload"),
+        ):
+            with self.subTest(file=file):
+                self.workflows = deepcopy(WORKFLOWS)
+                steps = self.workflows[file]["jobs"][job]["steps"]
+                step = next(
+                    step
+                    for step in steps
+                    if step.get("id") == role
+                    or (
+                        role == "upload"
+                        and step.get("uses", "").startswith("actions/upload-artifact@")
+                    )
+                )
+                step["if"] = "always()" if file != "ci-extended.yml" else "success()"
+                self.assert_policy(False, "condition" if role == "upload" else "ordinary failure")
+        for file, job in (("ci-main.yml", "ordinary"), ("release.yml", "release")):
+            self.workflows = deepcopy(WORKFLOWS)
+            steps = self.workflows[file]["jobs"][job]["steps"]
+            upload = next(
+                step
+                for step in steps
+                if step.get("uses", "").startswith("actions/upload-artifact@")
+            )
+            steps.remove(upload)
+            steps.insert(0, upload)
+            self.assert_policy(False, "before uploading")
 
-    def test_release_tier_propagates_bounded_workers_to_nested_gates(self) -> None:
-        mutations = (
-            (
-                VALID_RELEASE.replace(
-                    "export JAZZ_CABAL_JOBS JAZZ_NIX_JOBS JAZZ_NIX_CORES\n",
-                    "",
-                ),
-                "release candidate tier must export bounded Cabal and Nix workers",
-            ),
-            (
-                VALID_RELEASE.replace(' --max-jobs "$JAZZ_NIX_JOBS"', "", 1),
-                "release candidate tier must bound Nix max jobs and cores",
-            ),
-        )
-        for contents, expected in mutations:
-            with self.subTest(expected=expected):
-                self.write("scripts/ci/release-candidate.sh", contents)
-                self.assert_violation(expected)
+    def test_gate_and_classification_dependencies_cannot_be_bypassed(self) -> None:
+        for job, key, value in (
+            ("pr-gate", "needs", ["changes"]),
+            ("pr-gate", "if", "success()"),
+            ("compiler-fast", "if", True),
+            ("docs-and-site", "if", False),
+        ):
+            with self.subTest(job=job, key=key):
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows["ci-pr.yml"]["jobs"][job][key] = value
+                self.assert_policy(False)
+        self.workflows = deepcopy(WORKFLOWS)
+        steps = self.workflows["ci-pr.yml"]["jobs"]["changes"]["steps"]
+        step = next(step for step in steps if step.get("id") == "filter")
+        step["with"]["filters"] += "  - '!scripts/**'\n"
+        self.assert_policy(False, "only documented paths")
 
-    def test_release_tier_requires_every_extended_artifact_category(self) -> None:
-        self.write(
-            "scripts/ci/release-candidate.sh",
-            VALID_RELEASE.replace('"corpus/pass-one.txt"', '"corpus/claim.txt"'),
-        )
-        self.assert_violation("release candidate tier must validate every extended artifact category")
-
-    def test_release_tier_does_not_accept_an_inert_category_claim(self) -> None:
-        self.write(
-            "scripts/ci/release-candidate.sh",
-            VALID_RELEASE.replace(
-                "required_artifacts = {",
-                'category_claim = "required_artifacts = {"',
-            ),
-        )
-        self.assert_violation("release candidate tier must validate every extended artifact category")
-
-    def test_release_version_must_be_required_and_alpha_shaped(self) -> None:
-        self.write(
-            "scripts/ci/release-candidate.sh",
-            VALID_RELEASE.replace(
-                r"^0\.[0-9]+\.[0-9]+-alpha\.[0-9]+$",
-                r"^[0-9]+\.[0-9]+\.[0-9]+$",
-            ),
-        )
-        self.assert_violation("release candidate tier must enforce the 0.<minor>.<patch>-alpha.<n> version shape")
-
-    def test_release_candidate_owns_fresh_evidence_outside_final_artifacts(self) -> None:
+    def test_workload_boundaries_cover_added_workflows_and_scripts(self) -> None:
         for token in (
-            'artifacts/release-candidate/$JAZZ_RELEASE_VERSION/extended',
-            'evidence_root == release_root or common in (evidence_root, release_root)',
-        ):
-            with self.subTest(token=token):
-                self.write("scripts/ci/release-candidate.sh", VALID_RELEASE.replace(token, "removed", 1))
-                self.assert_violation(
-                    "release candidate tier must use a fresh evidence root outside final artifacts"
-                )
-
-    def test_release_scripts_enable_required_nix_features_before_nested_nix(self) -> None:
-        fixtures = (
-            (
-                "scripts/ci/release-candidate.sh",
-                VALID_RELEASE.replace("extra-experimental-features = nix-command flakes", "removed", 1),
-            ),
-            (
-                "scripts/release/build-alpha.sh",
-                VALID_ALPHA_BUILD.replace("extra-experimental-features = nix-command flakes", "removed", 1),
-            ),
-        )
-        for path, fixture in fixtures:
-            with self.subTest(path=path):
-                self.write(path, fixture)
-                self.assert_violation(
-                    f"{path} must enable nix-command and flakes before nested Nix invocations"
-                )
-
-    def test_pull_request_workflow_cannot_inline_long_commands(self) -> None:
-        for command in (
-            "cabal test all --test-show-details=direct",
             "cabal bench jazz-bench",
-            "cabal test program-corpus-spec",
-        ):
-            with self.subTest(command=command):
-                self.write(".github/workflows/ci-pr.yml", VALID_PR_WORKFLOW + f"          - run: {command}\n")
-                self.assert_violation("pull-request workflow inlines compiler or long-running CI work")
-
-    def test_pull_request_workflow_is_required(self) -> None:
-        (self.root / ".github/workflows/ci-pr.yml").unlink()
-        self.assert_violation("missing required pull-request workflow: .github/workflows/ci-pr.yml")
-
-    def test_pull_request_workflow_rejects_additional_triggers(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace(
-                "  pull_request:\n",
-                "  pull_request:\n  pull_request_target:\n",
-            ),
-        )
-        self.assert_violation(
-            "pull-request workflow must trigger only on pull_request"
-        )
-
-    def test_main_workflow_is_required(self) -> None:
-        (self.root / ".github/workflows/ci-main.yml").unlink()
-        self.assert_violation("missing required main workflow: .github/workflows/ci-main.yml")
-
-    def test_extended_workflow_is_required(self) -> None:
-        (self.root / ".github/workflows/ci-extended.yml").unlink()
-        self.assert_violation(
-            "missing required extended workflow: .github/workflows/ci-extended.yml"
-        )
-
-    def test_release_workflow_is_required(self) -> None:
-        (self.root / ".github/workflows/release.yml").unlink()
-        self.assert_violation("missing required release workflow: .github/workflows/release.yml")
-
-    def test_release_workflow_requires_manual_and_tag_alpha_inputs(self) -> None:
-        fixtures = (
-            (
-                VALID_RELEASE_WORKFLOW.replace("  workflow_dispatch:\n", "  repository_dispatch:\n"),
-                "release workflow must support workflow_dispatch with a required version input",
-            ),
-            (
-                VALID_RELEASE_WORKFLOW.replace("        required: true", "        required: false"),
-                "release workflow must support workflow_dispatch with a required version input",
-            ),
-            (
-                VALID_RELEASE_WORKFLOW.replace('      - "v*"', "      - '*'"),
-                "release workflow tag trigger must be restricted to v*",
-            ),
-        )
-        for fixture, expected in fixtures:
-            with self.subTest(expected=expected):
-                self.write(".github/workflows/release.yml", fixture)
-                self.assert_violation(expected)
-
-    def test_release_workflow_is_read_only_and_never_publishes(self) -> None:
-        fixtures = (
-            VALID_RELEASE_WORKFLOW.replace("contents: read", "contents: write"),
-            VALID_RELEASE_WORKFLOW.replace(
-                "  release:\n    name:",
-                "  release:\n    permissions:\n      contents: write\n    name:",
-            ),
-            VALID_RELEASE_WORKFLOW + "          - run: gh release create v0.1.0-alpha.1\n",
-        )
-        for fixture in fixtures:
-            with self.subTest(fixture=fixture):
-                self.write(".github/workflows/release.yml", fixture)
-                self.assert_violation("release workflow must be read-only and must not publish")
-
-    def test_release_workflow_serializes_each_version(self) -> None:
-        self.write(
-            ".github/workflows/release.yml",
-            VALID_RELEASE_WORKFLOW.replace(
-                "-${{ inputs.version || github.ref_name }}", ""
-            ),
-        )
-        self.assert_violation(
-            "release workflow concurrency must include the requested version"
-        )
-
-    def test_release_workflow_requires_toolchains_timeout_owned_script_and_upload(self) -> None:
-        requirements = (
-            ("timeout-minutes: 480", "release job must have a 480-minute timeout"),
-            ("cachix/install-nix-action@", "release job must install Nix"),
-            ("pnpm/action-setup@", "release job must use pnpm/action-setup"),
-            ("version: 11.18.0", "release job must use pnpm 11.18.0"),
-            ("actions/setup-node@", "release job must set up Node.js"),
-            ("node-version: 22", "release job must use Node 22"),
-            ("cache: pnpm", "release job must use the pnpm cache"),
-            (
-                "cache-dependency-path: website/pnpm-lock.yaml",
-                "release job must key the pnpm cache from website/pnpm-lock.yaml",
-            ),
-            (
-                "nix develop --command bash scripts/release/build-alpha.sh",
-                "release job must invoke scripts/release/build-alpha.sh",
-            ),
-            ("actions/upload-artifact@", "release workflow must upload verified artifacts with actions/upload-artifact"),
-            ("if-no-files-found: error", "release artifact upload must fail when files are missing"),
-            ("retention-days: 30", "release artifact upload must retain artifacts for 30 days"),
-        )
-        for token, expected in requirements:
-            with self.subTest(token=token):
-                self.write(".github/workflows/release.yml", VALID_RELEASE_WORKFLOW.replace(token, "removed", 1))
-                self.assert_violation(expected)
-
-    def test_release_workflow_propagates_required_nix_features(self) -> None:
-        self.write(
-            ".github/workflows/release.yml",
-            VALID_RELEASE_WORKFLOW.replace(
-                "extra-experimental-features = nix-command flakes", "removed", 1
-            ),
-        )
-        self.assert_violation(
-            "release job must propagate nix-command and flakes to every nested Nix invocation"
-        )
-
-    def test_release_workflow_cannot_mask_or_skip_the_release_gates(self) -> None:
-        for injection in (
-            "        continue-on-error: true\n",
-            "        if: always()\n",
-            "        run: nix develop --command bash scripts/release/build-alpha.sh || true\n",
-        ):
-            with self.subTest(injection=injection):
-                fixture = VALID_RELEASE_WORKFLOW.replace(
-                    "        id: release\n        run: nix develop --command bash scripts/release/build-alpha.sh\n",
-                    "        id: release\n" + injection,
-                )
-                self.write(".github/workflows/release.yml", fixture)
-                self.assert_violation("release workflow must not mask or skip release verification")
-
-    def test_alpha_builder_requires_release_candidate_evidence_and_final_verification(self) -> None:
-        for token, expected in (
-            (
-                "bash scripts/ci/release-candidate.sh",
-                "alpha artifact builder must invoke the complete release-candidate tier",
-            ),
-            (
-                'JAZZ_ARTIFACT_ROOT="$evidence_root"',
-                "alpha artifact builder must use a fresh evidence root outside the final release directory",
-            ),
-            (
-                'python3 scripts/release/verify-artifacts.py "$release_directory"',
-                "alpha artifact builder must verify the final release directory",
-            ),
-        ):
-            with self.subTest(token=token):
-                self.write("scripts/release/build-alpha.sh", VALID_ALPHA_BUILD.replace(token, "removed", 1))
-                self.assert_violation(expected)
-
-    def test_alpha_builder_exports_a_sorted_same_system_nix_runtime_closure(self) -> None:
-        for token in (
-            'nix-store --query --requisites "$nix_result"',
-            "LC_ALL=C sort -u",
-            'nix-store --export "${closure_paths[@]}"',
-            '"$nix_closure_stage/root-store-path"',
-            '"$nix_closure_stage/system"',
-        ):
-            with self.subTest(token=token):
-                self.write(
-                    "scripts/release/build-alpha.sh",
-                    VALID_ALPHA_BUILD.replace(token, "removed", 1),
-                )
-                self.assert_violation(
-                    "alpha artifact builder must export a sorted same-system Nix runtime closure"
-                )
-
-    def test_generated_release_outputs_are_ignored_at_narrow_root_paths(self) -> None:
-        for token in ("/artifacts/", "/result"):
-            with self.subTest(token=token):
-                self.write(".gitignore", "/artifacts/\n/result\n".replace(token + "\n", ""))
-                self.assert_violation(
-                    f"generated release output must be ignored at the repository root: {token}"
-                )
-
-    def test_extended_workflow_requires_the_weekly_and_manual_triggers(self) -> None:
-        fixtures = (
-            (
-                VALID_EXTENDED_WORKFLOW.replace("  workflow_dispatch:\n", ""),
-                "extended workflow must support workflow_dispatch",
-            ),
-            (
-                VALID_EXTENDED_WORKFLOW.replace('"17 7 * * 0"', "'0 0 * * *'"),
-                "extended workflow must run at 17 7 * * 0",
-            ),
-        )
-        for fixture, expected in fixtures:
-            with self.subTest(expected=expected):
-                self.write(".github/workflows/ci-extended.yml", fixture)
-                self.assert_violation(expected)
-
-    def test_extended_workflow_rejects_hidden_ordinary_triggers(self) -> None:
-        for trigger in (
-            "  push:\n    branches:\n      - main\n",
-            "  pull_request:\n",
-            "  repository_dispatch:\n",
-        ):
-            with self.subTest(trigger=trigger):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(
-                        "  workflow_dispatch:\n",
-                        "  workflow_dispatch:\n" + trigger,
-                    ),
-                )
-                self.assert_violation(
-                    "extended workflow must trigger only on its weekly schedule and manual dispatch"
-                )
-
-    def test_extended_workflow_requires_read_only_contents_without_overrides(self) -> None:
-        fixtures = (
-            VALID_EXTENDED_WORKFLOW.replace("contents: read", "contents: write"),
-            VALID_EXTENDED_WORKFLOW.replace(
-                "  extended:\n    name:",
-                "  extended:\n    permissions:\n      contents: write\n    name:",
-            ),
-            VALID_EXTENDED_WORKFLOW.replace(
-                "  contents: read\n", "  contents: read\n  pages: write\n"
-            ),
-        )
-        for fixture in fixtures:
-            with self.subTest(fixture=fixture):
-                self.write(".github/workflows/ci-extended.yml", fixture)
-                self.assert_violation(
-                    "extended workflow must grant only read access to contents"
-                )
-
-    def test_extended_workflow_requires_non_cancelling_extended_concurrency(self) -> None:
-        for old, expected in (
-            (
-                "group: extended",
-                "extended workflow concurrency group must be extended",
-            ),
-            (
-                "cancel-in-progress: false",
-                "extended workflow must not cancel an in-progress evidence run",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_extended_job_requires_timeout_nix_safe_caches_and_owned_invocation(self) -> None:
-        for old, expected in (
-            (
-                "timeout-minutes: 360",
-                "extended job must have a 360-minute timeout",
-            ),
-            (
-                "cachix/install-nix-action@",
-                "extended job must use cachix/install-nix-action",
-            ),
-            ("actions/cache@", "extended job must use actions/cache"),
-            ("~/.cabal/store", "extended cache must include ~/.cabal/store"),
-            ("dist-newstyle", "extended cache must include dist-newstyle"),
-            (
-                "runner.os",
-                "extended cache key must include runner.os",
-            ),
-            (
-                "hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix')",
-                "extended cache key must include flake.lock, jazz.cabal, cabal.project, and flake.nix",
-            ),
-            (
-                "restore-keys: |\n            ${{ runner.os }}-${{ runner.arch }}-cabal-v2-${{ hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix') }}-",
-                "extended cache must restore only the matching platform and dependency prefix",
-            ),
-            (
-                "JAZZ_ARTIFACT_ROOT: artifacts/extended",
-                "extended job must own JAZZ_ARTIFACT_ROOT=artifacts/extended",
-            ),
-            (
-                "JAZZ_BENCHMARK_LABEL: github-actions-extended",
-                "extended job must own JAZZ_BENCHMARK_LABEL=github-actions-extended",
-            ),
-            (
-                "nix develop --command bash scripts/ci/extended.sh",
-                "extended job must invoke the owned extended script",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_extended_cache_rejects_unowned_paths(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "            dist-newstyle\n",
-                "            dist-newstyle\n            /tmp/extended-cache\n",
-            ),
-        )
-        self.assert_violation(
-            "extended cache must contain only the Cabal store and ordinary build output"
-        )
-
-    def test_extended_run_step_exposes_outcome_without_masking_failure(self) -> None:
-        fixtures = (
-            (
-                VALID_EXTENDED_WORKFLOW.replace("        id: extended\n", ""),
-                "extended verification step must expose the extended id",
-            ),
-            (
-                VALID_EXTENDED_WORKFLOW.replace(
-                    "        id: extended\n",
-                    "        id: extended\n        continue-on-error: true\n",
-                ),
-                "extended workflow must not mask verification or evidence failures",
-            ),
-            (
-                VALID_EXTENDED_WORKFLOW.replace(
-                    "nix develop --command bash scripts/ci/extended.sh",
-                    "nix develop --command bash scripts/ci/extended.sh || true",
-                ),
-                "extended workflow must not mask verification or evidence failures",
-            ),
-        )
-        for fixture, expected in fixtures:
-            with self.subTest(expected=expected):
-                self.write(".github/workflows/ci-extended.yml", fixture)
-                self.assert_violation(expected)
-
-    def test_extended_workflow_always_uploads_owned_evidence_with_provenance(self) -> None:
-        for old, expected in (
-            (
-                "if: always()",
-                "extended evidence upload must run on success or failure",
-            ),
-            (
-                "actions/upload-artifact@",
-                "extended evidence upload must use actions/upload-artifact",
-            ),
-            (
-                "extended-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
-                "extended evidence artifact name must include commit and run provenance",
-            ),
-            (
-                "path: artifacts/extended/",
-                "extended evidence upload must include the owned artifact root",
-            ),
-            (
-                "if-no-files-found: warn",
-                "extended evidence upload must tolerate a failed run without evidence",
-            ),
-            (
-                "retention-days: 30",
-                "extended evidence upload must retain evidence for 30 days",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(old, "removed", 1),
-                )
-                self.assert_violation(expected)
-
-    def test_extended_summary_reports_state_and_every_evidence_category(self) -> None:
-        required_paths = (
-            "benchmarks/**/results.csv",
-            "benchmarks/**/environment.json",
-            "determinism/profile-one.speedscope.json",
-            "determinism/profile-two.speedscope.json",
-            "corpus/pass-one.txt",
-            "corpus/pass-two.txt",
-            "manifest.json",
-        )
-        for required_path in required_paths:
-            with self.subTest(required_path=required_path):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(required_path, "removed", 1),
-                )
-                self.assert_violation(
-                    f"extended summary is missing evidence path: artifacts/extended/{required_path}"
-                )
-        for old, expected in (
-            (
-                "      - name: Summarize extended verification\n        if: always()",
-                "extended summary must run on success or failure",
-            ),
-            (
-                "EXTENDED_OUTCOME: ${{ steps.extended.outcome }}",
-                "extended summary must bind the verification completion state",
-            ),
-            (
-                '>> "$GITHUB_STEP_SUMMARY"',
-                "extended summary must write to GITHUB_STEP_SUMMARY",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-extended.yml",
-                    VALID_EXTENDED_WORKFLOW.replace(old, "removed", 1),
-                )
-                self.assert_violation(expected)
-
-    def test_extended_workflow_rejects_timing_threshold_expressions(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "Completion state:", "Timing regression percent threshold:"
-            ),
-        )
-        self.assert_violation(
-            "extended workflow must not classify timing changes with a threshold"
-        )
-
-    def test_extended_workflow_rejects_flow_form_ordinary_triggers(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "  workflow_dispatch:\n",
-                "  workflow_dispatch:\n  pull_request: {}\n  push: {}\n",
-            ),
-        )
-        self.assert_violation(
-            "extended workflow must trigger only on its weekly schedule and manual dispatch"
-        )
-
-    def test_extended_workflow_rejects_quoted_job_permission_overrides(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "  extended:\n    name:",
-                '  extended:\n    "permissions":\n      contents: write\n    name:',
-            ),
-        )
-        self.assert_violation(
-            "extended workflow must grant only read access to contents"
-        )
-
-    def test_extended_run_step_rejects_owned_environment_overrides(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "        id: extended\n        run:",
-                "        id: extended\n"
-                "        env:\n"
-                "          JAZZ_ARTIFACT_ROOT: artifacts/elsewhere\n"
-                "          JAZZ_BENCHMARK_LABEL: untrusted-label\n"
-                "        run:",
-            ),
-        )
-        self.assert_violation(
-            "extended verification step must not override the owned environment"
-        )
-
-    def test_extended_run_step_rejects_a_success_masking_custom_shell(self) -> None:
-        self.write(
-            ".github/workflows/ci-extended.yml",
-            VALID_EXTENDED_WORKFLOW.replace(
-                "        id: extended\n        run:",
-                '        id: extended\n        shell: \'bash -c "{0}; exit 0"\'\n        run:',
-            ),
-        )
-        self.assert_violation(
-            "extended workflow must not mask verification or evidence failures"
-        )
-
-    def test_checked_in_repository_policy_is_valid(self) -> None:
-        repository_root = CHECKER.parents[1]
-        result = subprocess.run(
-            [sys.executable, str(CHECKER), str(repository_root)],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout, "CI policy checks passed.\n")
-
-    def test_main_workflow_requires_main_push_and_manual_triggers(self) -> None:
-        fixtures = (
-            (
-                VALID_MAIN_WORKFLOW.replace("      - main\n", "      - feature\n"),
-                "main workflow push trigger must be restricted to main",
-            ),
-            (
-                VALID_MAIN_WORKFLOW.replace("  workflow_dispatch:\n", ""),
-                "main workflow must support workflow_dispatch",
-            ),
-        )
-        for fixture, expected in fixtures:
-            with self.subTest(expected=expected):
-                self.write(".github/workflows/ci-main.yml", fixture)
-                self.assert_violation(expected)
-
-    def test_main_workflow_rejects_non_main_triggers(self) -> None:
-        for trigger in ("  pull_request:\n", "  schedule:\n    - cron: '17 7 * * 0'\n"):
-            with self.subTest(trigger=trigger):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(
-                        "  workflow_dispatch:\n",
-                        "  workflow_dispatch:\n" + trigger,
-                    ),
-                )
-                self.assert_violation("main workflow must trigger only on main pushes and manual dispatch")
-
-    def test_main_workflow_rejects_quoted_non_main_triggers(self) -> None:
-        self.write(
-            ".github/workflows/ci-main.yml",
-            VALID_MAIN_WORKFLOW.replace(
-                "  workflow_dispatch:\n",
-                "  workflow_dispatch:\n  \"pull_request\":\n",
-            ),
-        )
-        self.assert_violation(
-            "main workflow must trigger only on main pushes and manual dispatch"
-        )
-
-    def test_main_workflow_requires_read_only_permissions_without_overrides(self) -> None:
-        fixtures = (
-            VALID_MAIN_WORKFLOW.replace("contents: read", "contents: write"),
-            VALID_MAIN_WORKFLOW.replace(
-                "  ordinary:\n    name:",
-                "  ordinary:\n    permissions:\n      contents: write\n    name:",
-            ),
-        )
-        for fixture in fixtures:
-            with self.subTest(fixture=fixture):
-                self.write(".github/workflows/ci-main.yml", fixture)
-                self.assert_violation("main workflow must grant only read access to contents")
-
-    def test_main_workflow_rejects_quoted_job_permission_overrides(self) -> None:
-        self.write(
-            ".github/workflows/ci-main.yml",
-            VALID_MAIN_WORKFLOW.replace(
-                "  ordinary:\n    name:",
-                '  ordinary:\n    "permissions":\n      contents: write\n    name:',
-            ),
-        )
-        self.assert_violation("main workflow must grant only read access to contents")
-
-    def test_main_workflow_requires_branch_scoped_cancellation(self) -> None:
-        for old, expected in (
-            (
-                "${{ github.workflow }}-${{ github.ref }}",
-                "main workflow concurrency must include workflow and branch ref",
-            ),
-            (
-                "cancel-in-progress: true",
-                "main workflow must cancel superseded branch runs",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_main_job_requires_timeout_nix_safe_caches_and_owned_script(self) -> None:
-        for old, expected in (
-            ("timeout-minutes: 60", "main ordinary job must have a 60-minute timeout"),
-            ("cachix/install-nix-action@", "main ordinary job must use cachix/install-nix-action"),
-            ("actions/cache@", "main ordinary job must use actions/cache"),
-            ("~/.cabal/store", "main ordinary cache must include ~/.cabal/store"),
-            ("dist-newstyle", "main ordinary cache must include dist-newstyle"),
-            ("runner.os", "main ordinary cache key must include runner.os"),
-            (
-                "hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix')",
-                "main ordinary cache key must include flake.lock, jazz.cabal, cabal.project, and flake.nix",
-            ),
-            (
-                "restore-keys: |\n            ${{ runner.os }}-${{ runner.arch }}-cabal-v2-${{ hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix') }}-",
-                "main ordinary cache must restore only the matching platform and dependency prefix",
-            ),
-            (
-                "nix develop --command bash scripts/ci/main-functional.sh",
-                "main ordinary job must invoke the complete ordinary script",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_main_workflow_collects_only_logs_without_filename_collisions(self) -> None:
-        for old, expected in (
-            (
-                "find dist-newstyle -type f -name '*.log' -exec cp --parents {} artifacts/ordinary-test-logs \\;",
-                "main workflow must stage only ordinary logs with their source paths",
-            ),
-            (
-                "cp --parents",
-                "main workflow must stage only ordinary logs with their source paths",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(old, "removed", 1),
-                )
-                self.assert_violation(expected)
-
-    def test_main_workflow_uploads_only_staged_logs_on_failure_for_seven_days(self) -> None:
-        for old, replacement, expected in (
-            (
-                "      - name: Collect ordinary test logs\n        if: failure() && steps.ordinary.outcome == 'failure'",
-                "      - name: Collect ordinary test logs\n        if: always() && steps.ordinary.outcome == 'failure'",
-                "main workflow must collect ordinary test logs only for ordinary failure",
-            ),
-            (
-                "      - name: Upload ordinary test logs\n        if: failure() && steps.ordinary.outcome == 'failure'",
-                "      - name: Upload ordinary test logs\n        if: always() && steps.ordinary.outcome == 'failure'",
-                "main workflow must upload ordinary test logs only for ordinary failure",
-            ),
-            (
-                "uses: actions/upload-artifact@",
-                "uses: actions/cache@",
-                "main workflow must use actions/upload-artifact for ordinary logs",
-            ),
-            (
-                "path: artifacts/ordinary-test-logs",
-                "path: dist-newstyle",
-                "main workflow must upload only staged ordinary test logs",
-            ),
-            (
-                "retention-days: 7",
-                "retention-days: 30",
-                "main workflow ordinary logs must have seven-day retention",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(old, replacement, 1),
-                )
-                self.assert_violation(expected)
-
-    def test_main_workflow_ties_failure_logs_to_the_ordinary_step(self) -> None:
-        fixtures = (
-            (
-                VALID_MAIN_WORKFLOW.replace("        id: ordinary\n", ""),
-                "main ordinary step must expose the ordinary id",
-            ),
-            (
-                VALID_MAIN_WORKFLOW.replace(
-                    "if: failure() && steps.ordinary.outcome == 'failure'",
-                    "if: failure()",
-                    1,
-                ),
-                "main workflow must collect ordinary test logs only for ordinary failure",
-            ),
-            (
-                VALID_MAIN_WORKFLOW.replace(
-                    "if: failure() && steps.ordinary.outcome == 'failure'",
-                    "if: failure()",
-                    2,
-                ),
-                "main workflow must upload ordinary test logs only for ordinary failure",
-            ),
-            (
-                VALID_MAIN_WORKFLOW.replace(
-                    "        id: ordinary\n",
-                    "        id: ordinary\n        if: always()\n",
-                ),
-                "main ordinary step must retain implicit success gating",
-            ),
-        )
-        for fixture, expected in fixtures:
-            with self.subTest(expected=expected):
-                self.write(".github/workflows/ci-main.yml", fixture)
-                self.assert_violation(expected)
-
-    def test_main_workflow_uploads_logs_after_collection(self) -> None:
-        collect_marker = "      - name: Collect ordinary test logs\n"
-        upload_marker = "      - name: Upload ordinary test logs\n"
-        collect_start = VALID_MAIN_WORKFLOW.index(collect_marker)
-        upload_start = VALID_MAIN_WORKFLOW.index(upload_marker)
-        reordered = (
-            VALID_MAIN_WORKFLOW[:collect_start]
-            + VALID_MAIN_WORKFLOW[upload_start:]
-            + VALID_MAIN_WORKFLOW[collect_start:upload_start]
-        )
-        self.write(".github/workflows/ci-main.yml", reordered)
-        self.assert_violation("main workflow must upload ordinary logs after collection")
-
-    def test_main_workflow_never_uploads_build_or_dependency_caches(self) -> None:
-        for forbidden_path in ("dist-newstyle", "~/.cabal/store"):
-            with self.subTest(forbidden_path=forbidden_path):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW.replace(
-                        "path: artifacts/ordinary-test-logs",
-                        f"path: {forbidden_path}",
-                    ),
-                )
-                self.assert_violation(
-                    f"main workflow must not upload build or dependency cache: {forbidden_path}"
-                )
-
-    def test_main_workflow_rejects_a_second_build_cache_artifact(self) -> None:
-        upload_action = re.search(r"actions/upload-artifact@[0-9a-f]{40}", VALID_MAIN_WORKFLOW)[0]
-        for forbidden_path in ("dist-newstyle", "~/.cabal/store"):
-            with self.subTest(forbidden_path=forbidden_path):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW
-                    + "      - name: Upload build cache\n"
-                    + "        if: failure()\n"
-                    + f"        uses: {upload_action}\n"
-                    + "        with:\n"
-                    + "          name: forbidden-build-cache\n"
-                    + f"          path: {forbidden_path}\n",
-                )
-                self.assert_violation(
-                    f"main workflow must not upload build or dependency cache: {forbidden_path}"
-                )
-
-    def test_main_workflow_rejects_exhaustive_and_performance_work(self) -> None:
-        for token in (
-            "cabal bench",
-            "jazz-bench",
-            "profile-hotspots",
-            "profile-stages",
-        ):
-            with self.subTest(token=token):
-                self.write(".github/workflows/ci-main.yml", VALID_MAIN_WORKFLOW + token + "\n")
-                self.assert_violation(f"main workflow contains forbidden token: {token}")
-
-    def test_main_workflow_rejects_indirect_extended_and_release_entry_points(self) -> None:
-        for forbidden in (
-            "scripts/ci/extended.sh",
-            "scripts/ci/release-candidate.sh",
-            "scripts/ci/determinism.sh",
-            "scripts/release/build-alpha.sh",
-        ):
-            with self.subTest(forbidden=forbidden):
-                self.write(
-                    ".github/workflows/ci-main.yml",
-                    VALID_MAIN_WORKFLOW + f"      - run: bash {forbidden}\n",
-                )
-                self.assert_violation(f"main workflow contains forbidden token: {forbidden}")
-
-    def test_pull_request_workflow_requires_read_only_permissions(self) -> None:
-        for old in ("contents: read", "pull-requests: read"):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, old.replace("read", "write")),
-                )
-                self.assert_violation(
-                    "pull-request workflow must grant only read access to contents and pull requests"
-                )
-
-    def test_pull_request_workflow_grants_paths_filter_pr_read_access(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace("  pull-requests: read\n", ""),
-        )
-        self.assert_violation(
-            "pull-request workflow must grant only read access to contents and pull requests"
-        )
-
-    def test_pull_request_workflow_rejects_job_permission_overrides(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace(
-                '  changes:\n',
-                '  changes:\n    permissions:\n      contents: write\n',
-            ),
-        )
-        self.assert_violation("pull-request workflow must not override permissions in a job")
-
-    def test_pull_request_workflow_rejects_quoted_job_permission_overrides(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace(
-                '  changes:\n',
-                '  changes:\n    "permissions":\n      contents: write\n',
-            ),
-        )
-        self.assert_violation("pull-request workflow must not override permissions in a job")
-
-    def test_pull_request_workflow_requires_pr_scoped_cancellation(self) -> None:
-        for old, replacement, expected in (
-            (
-                "  cancel-in-progress: true\n",
-                "",
-                "pull-request workflow must cancel superseded runs",
-            ),
-            (
-                "${{ github.workflow }}-pr-${{ github.event.pull_request.number }}",
-                "static-group",
-                "pull-request workflow concurrency must include workflow and pull-request number",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, replacement),
-                )
-                self.assert_violation(expected)
-
-    def test_changes_job_requires_paths_filter_and_compiler_output(self) -> None:
-        for old, expected in (
-            ("dorny/paths-filter@", "changes job must use dorny/paths-filter"),
-            ("predicate-quantifier: every", "changes job must apply every docs-only exclusion"),
-            (
-                "compiler: ${{ steps.filter.outputs.compiler }}",
-                "changes job must publish the compiler path-filter output",
-            ),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_changes_job_treats_only_the_documented_paths_as_docs_only(self) -> None:
-        for exclusion in (
-            "!README.md",
-            "!docs/**",
-            "!rfcs/**",
-            "!.codex/**",
-            "!website/**",
-            "!CONTRIBUTING.md",
-            "!SECURITY.md",
-            "!CHANGELOG.md",
-            "!RELEASING.md",
-            "!.github/ISSUE_TEMPLATE/**",
-            "!.github/PULL_REQUEST_TEMPLATE.md",
-        ):
-            with self.subTest(exclusion=exclusion):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(f"          - '{exclusion}'\n", ""),
-                )
-                self.assert_violation(f"changes job is missing docs-only exclusion: {exclusion}")
-
-    def test_changes_job_treats_unclassified_infrastructure_as_compiler_relevant(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace("          - '**'\n", "          - 'src/**'\n"),
-        )
-        self.assert_violation("changes job must default unclassified paths to compiler-relevant")
-
-    def test_docs_job_requires_pinned_tools_node_cache_install_and_all_checks(self) -> None:
-        for old, expected in (
-            ("cachix/install-nix-action@", "docs-and-site job must install the pinned Nix documentation toolchain"),
-            ("pnpm/action-setup@", "docs-and-site job must use pnpm/action-setup"),
-            ("version: 11.18.0", "docs-and-site job must use pnpm 11.18.0"),
-            ("node-version: 22", "docs-and-site job must use Node 22"),
-            ("cache: pnpm", "docs-and-site job must use the pnpm cache"),
-            ("cache-dependency-path: website/pnpm-lock.yaml", "docs-and-site job must key the pnpm cache from website/pnpm-lock.yaml"),
-            (
-                "run: pnpm install --frozen-lockfile\n        working-directory: website",
-                "docs-and-site job must install only website dependencies with pnpm --frozen-lockfile",
-            ),
-            ("nix develop .#docs --command bash scripts/check-docs.sh", "docs-and-site job must run documentation checks in the pinned docs shell"),
-            ("bash scripts/check-website.sh", "docs-and-site job is missing required check: scripts/check-website.sh"),
-            ("python3 scripts/test-check-ci-policy.py", "docs-and-site job must run CI policy behavior tests"),
-            ("python3 scripts/check-ci-policy.py", "docs-and-site job is missing required check: scripts/check-ci-policy.py"),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_docs_job_is_unconditional(self) -> None:
-        for injected in ("    if: false\n", "    needs: compiler-fast\n"):
-            with self.subTest(injected=injected):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(
-                        "  docs-and-site:\n",
-                        "  docs-and-site:\n" + injected,
-                    ),
-                )
-                self.assert_violation("docs-and-site job must run for every pull request")
-
-    def test_docs_job_rejects_compiler_toolchain_and_unscoped_nix_commands(self) -> None:
-        injection_point = "        run: nix develop .#docs --command bash scripts/check-docs.sh\n"
-        for command in (
-            "cabal check",
-            "nix develop --command true",
-            "ghcup/setup@v1",
-        ):
-            with self.subTest(command=command):
-                injected = f"      - run: {command}\n" if "/" not in command or command.startswith("nix") else f"      - uses: {command}\n"
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(injection_point, injected + injection_point),
-                )
-                self.assert_violation("docs-and-site job must not install or invoke the compiler toolchain")
-
-    def test_compiler_job_requires_path_condition_timeout_nix_cache_and_fast_script(self) -> None:
-        for old, expected in (
-            ("if: needs.changes.outputs.compiler == 'true'", "compiler-fast job must run only for compiler-relevant changes"),
-            ("timeout-minutes: 60", "compiler-fast job must have a 60-minute timeout"),
-            ("cachix/install-nix-action@", "compiler-fast job must use cachix/install-nix-action"),
-            ("actions/cache@", "compiler-fast job must use actions/cache"),
-            ("~/.cabal/store", "compiler-fast cache must include ~/.cabal/store"),
-            ("dist-newstyle", "compiler-fast cache must include dist-newstyle"),
-            ("runner.os", "compiler-fast cache key must include runner.os"),
-            ("hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix')", "compiler-fast cache key must include flake.lock, jazz.cabal, cabal.project, and flake.nix"),
-            ("nix develop --command bash scripts/ci/fast-compiler.sh", "compiler-fast job must invoke the fast compiler script"),
-        ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, "removed"),
-                )
-                self.assert_violation(expected)
-
-    def test_compiler_job_rejects_a_timeout_too_short_for_cold_nix_setup(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace(
-                "timeout-minutes: 60",
-                "timeout-minutes: 30",
-            ),
-        )
-        self.assert_violation(
-            "compiler-fast job must have a 60-minute timeout"
-        )
-
-    def test_pull_request_workflow_rejects_every_extended_token(self) -> None:
-        for token in (
-            "cabal bench",
-            "jazz-bench",
-            "profile-hotspots",
-            "profile-stages",
             "program-corpus-spec",
+            "bash scripts/ci/extended.sh",
+            "bash scripts/ci/main-functional.sh",
         ):
             with self.subTest(token=token):
-                self.write(".github/workflows/ci-pr.yml", VALID_PR_WORKFLOW + f"# benign section\n{token}\n")
-                self.assert_violation(f"pull-request workflow contains forbidden extended token: {token}")
-
-    def test_pr_gate_requires_all_dependencies_and_always_runs(self) -> None:
-        for old, expected in (
-            ("name: Pull request gate", "pr-gate job must expose the stable name: Pull request gate"),
-            ("if: always()", "pr-gate job must run with if: always()"),
-            ("      - changes\n", "pr-gate job must depend on changes"),
-            ("      - docs-and-site\n", "pr-gate job must depend on docs-and-site"),
-            ("      - compiler-fast\n", "pr-gate job must depend on compiler-fast"),
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows["extra.yml"] = {
+                    "on": ["pull_request"],
+                    "jobs": {"extra": {"steps": [{"run": token}]}},
+                }
+                self.assert_policy(False, "workload")
+        for name, token in (
+            ("fast-compiler.sh", "program-corpus-spec"),
+            ("main-functional.sh", "scripts/ci/extended.sh"),
         ):
-            with self.subTest(old=old):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(old, ""),
-                )
-                self.assert_violation(expected)
+            target = self.root / "scripts/ci" / name
+            target.write_text(target.read_text() + f"\nbash {token}\n")
+            self.assert_policy(False, "forbidden workload")
 
-    def test_pr_gate_rejects_failed_dependencies(self) -> None:
-        for assertion, expected in (
-            ('[[ "$CHANGES_RESULT" == "success" ]]', "pr-gate job must reject a failed changes dependency"),
-            ('[[ "$DOCS_RESULT" == "success" ]]', "pr-gate job must reject a failed docs-and-site dependency"),
-            ('[[ "$COMPILER_RESULT" == "success" ]]', "pr-gate job must require compiler-fast success for compiler changes"),
-        ):
-            with self.subTest(assertion=assertion):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(assertion, "true"),
-                )
-                self.assert_violation(expected)
-
-    def test_pr_gate_accepts_skip_only_for_docs_only_changes(self) -> None:
-        for assertion, expected in (
-            ('[[ "$COMPILER_REQUIRED" == "false" ]]', "pr-gate job must prove a compiler skip was documentation-only"),
-            ('[[ "$COMPILER_RESULT" == "skipped" ]]', "pr-gate job must require a legitimate compiler-fast skip for docs-only changes"),
-        ):
-            with self.subTest(assertion=assertion):
-                self.write(
-                    ".github/workflows/ci-pr.yml",
-                    VALID_PR_WORKFLOW.replace(assertion, "true"),
-                )
-                self.assert_violation(expected)
-
-    def test_pr_gate_ties_compiler_success_and_skip_to_path_classification(self) -> None:
-        self.write(
-            ".github/workflows/ci-pr.yml",
-            VALID_PR_WORKFLOW.replace(
-                'if [[ "$COMPILER_REQUIRED" == "true" ]]; then',
-                "if true; then",
-            ),
+    def test_extended_environment_and_advisory_timings_are_preserved(self) -> None:
+        for key, value in (("JAZZ_ARTIFACT_ROOT", "dist-newstyle"), ("JAZZ_BENCHMARK_LABEL", "")):
+            self.workflows = deepcopy(WORKFLOWS)
+            self.workflows["ci-extended.yml"]["jobs"]["extended"]["env"][key] = value
+            self.assert_policy(False)
+        self.workflows = deepcopy(WORKFLOWS)
+        steps = self.workflows["ci-extended.yml"]["jobs"]["extended"]["steps"]
+        next(step for step in steps if step.get("id") == "extended")["env"] = {
+            "JAZZ_ARTIFACT_ROOT": "another-root"
+        }
+        self.assert_policy(False, "must not override")
+        self.workflows = deepcopy(WORKFLOWS)
+        self.workflows["ci-extended.yml"]["jobs"]["extended"]["steps"].append(
+            {"run": "check-benchmark-regression-threshold"}
         )
-        self.assert_violation("pr-gate job must tie compiler result to path classification")
+        self.assert_policy(False, "timings are advisory")
 
-    def test_pr_gate_rejects_disabled_fail_fast_with_trailing_success(self) -> None:
-        masked_gate = VALID_PR_WORKFLOW.replace(
-            '[[ "$CHANGES_RESULT" == "success" ]]',
-            'set +e\n'
-            '          [[ "$CHANGES_RESULT" == "success" ]]',
-        ).replace(
-            "          fi\n",
-            "          fi\n"
-            "          true\n",
-        )
-        self.write(".github/workflows/ci-pr.yml", masked_gate)
-        self.assert_violation(
-            "pr-gate job must not disable fail-fast or mask assertion failures"
-        )
-
-    def test_pr_gate_rejects_pragmatic_result_masking_forms(self) -> None:
-        fixtures = (
-            VALID_PR_WORKFLOW.replace(
-                '[[ "$DOCS_RESULT" == "success" ]]',
-                '[[ "$DOCS_RESULT" == "success" ]] || true',
-            ),
-            VALID_PR_WORKFLOW.replace(
-                "      - name: Require every applicable check\n",
-                "      - name: Require every applicable check\n"
-                "        continue-on-error: true\n",
-            ),
-            VALID_PR_WORKFLOW.replace(
-                '[[ "$CHANGES_RESULT" == "success" ]]',
-                'set +o errexit\n'
-                '          [[ "$CHANGES_RESULT" == "success" ]]',
-            ),
-        )
-        for fixture in fixtures:
-            with self.subTest(fixture=fixture):
-                self.write(".github/workflows/ci-pr.yml", fixture)
-                self.assert_violation(
-                    "pr-gate job must not disable fail-fast or mask assertion failures"
-                )
+    def test_concurrency_and_finite_work_are_preserved(self) -> None:
+        for file in ("ci-pr.yml", "ci-main.yml", "ci-extended.yml", "release.yml"):
+            for key, value in (
+                ("group", "wrong"),
+                ("cancel-in-progress", file not in ("ci-pr.yml", "ci-main.yml")),
+            ):
+                self.workflows = deepcopy(WORKFLOWS)
+                self.workflows[file]["concurrency"][key] = value
+                self.assert_policy(False, "concurrency" if key == "group" else "cancellation")
+            self.workflows = deepcopy(WORKFLOWS)
+            next(iter(self.workflows[file]["jobs"].values()))["timeout-minutes"] = 0
+            self.assert_policy(False, "bounded timeout")
 
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Repository.Root
-  ( findJazzPackageRoot
+  ( findJazzPackageRoot,
   )
 where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Directory (doesFileExist, getCurrentDirectory)
-import System.FilePath ((</>), takeDirectory)
+import System.FilePath (takeDirectory, (</>))
 
 findJazzPackageRoot :: IO (Either Text FilePath)
 findJazzPackageRoot = do

@@ -1,0 +1,13 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+}.
+impl RuntimeEq(Int) {
+equals = \(left, right) -> True.
+}.
+impl RuntimeEq(UInt8) {
+equals = \(left, right) -> False.
+}.
+select : @{RuntimeEq(b)}: Int16 -> b -> b.
+select = \(width, itemValue) -> itemValue.
+result = RuntimeEq::equals (select @UInt8 300 1) (select @UInt8 300 2).
+result.

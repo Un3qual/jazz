@@ -1,0 +1,4 @@
+class C(a) {
+m : a -> Bool.
+}.
+(\(x) -> C::m x) 1.

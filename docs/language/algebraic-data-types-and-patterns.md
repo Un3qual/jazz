@@ -14,10 +14,10 @@ This checked program defines a generic result type and matches both branches:
 
 ```jazz
 data Result e a = Err e | Ok a.
-unwrapOr :: Int -> Result(Int, Int) -> Int.
-unwrapOr = \(fallback, result) -> case result {
-  | Err _ -> fallback
-  | Ok item -> item
+unwrapOr : Int -> Result(Int, Int) -> Int.
+unwrapOr = \(fallback, result) -> case result of {
+  | Err _ -> fallback.
+  | Ok item -> item.
 }.
 unwrapOr 0 (Ok 41).
 ```
@@ -40,9 +40,11 @@ types. Nested alternatives and guards on pattern-lambda parameters are not
 currently supported; case arms support one guard after the complete pattern.
 
 The compiler checks each pattern against the value being matched. Constructors
-must belong to its type and carry the expected number of fields. Tuple and list
-shapes, duplicate binders, alternative binders, guard types, and branch result
-types are checked before evaluation.
+must belong to its type and carry the expected number of fields. A nested value
+binding can shadow a constructor in expressions while the same spelling still
+selects that constructor in patterns. Tuple and list shapes, duplicate binders,
+alternative binders, guard types, and branch result types are checked before
+evaluation.
 
 Case arms are tried in source order and must cover the complete resolved input
 type. Unguarded constructor arms can exhaust a closed ADT; guarded arms do not

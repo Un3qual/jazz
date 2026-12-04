@@ -11,11 +11,6 @@ where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.DiagnosticCatalog
-  ( DiagnosticSeverity (..),
-    diagnosticCodeText,
-    warningToken,
-  )
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     DiagnosticContext (..),
@@ -33,6 +28,12 @@ import Jazz.Compiler.Diagnostics
     labelMessage,
     labelSpan,
   )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( DiagnosticSeverity (..),
+    diagnosticCodeText,
+    warningToken,
+  )
+import Jazz.Compiler.SourceSpan (sourcePathFilePath)
 
 renderDiagnostic :: Diagnostic -> Text
 renderDiagnostic diagnostic =
@@ -54,11 +55,7 @@ renderSourceSpan spanValue =
     <> Text.pack (show (spanColumn spanValue))
   where
     renderSourcePath sourceSpan =
-      case sourceSpan of
-        SourceSpan {} -> ""
-        SourceRange {} -> ""
-        SourceRangeIn sourcePath _ _ _ _ -> Text.pack sourcePath <> ":"
-        SourceSpanIn sourcePath _ _ -> Text.pack sourcePath <> ":"
+      maybe "" ((<> ":") . Text.pack . sourcePathFilePath) (spanSourcePath sourceSpan)
 
 renderSeverity :: DiagnosticSeverity -> Text
 renderSeverity severity =
@@ -108,5 +105,5 @@ renderSecondaryLabel diagnosticLabel =
 renderContext :: DiagnosticContext -> Text
 renderContext context = case context of
   CheckingBinding binding -> "while checking binding '" <> binding <> "'"
-  CheckingImplMethod method -> "while checking impl method '" <> method <> "'"
+  CheckingMethod method -> "while checking method '" <> method <> "'"
   SatisfyingConstraint constraint -> "while satisfying constraint '" <> constraint <> "'"

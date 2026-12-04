@@ -55,6 +55,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cabal-v2-${{ hashFiles('flake.lock', 'jazz.cabal', 'cabal.project', 'flake.nix') }}-
 
       - name: Remove cached test logs
+        id: clear-logs
         run: |
           if [[ -d dist-newstyle ]]; then
             find dist-newstyle -type f -name '*.log' -delete
@@ -67,12 +68,21 @@ jobs:
         run: nix develop --command bash scripts/ci/main-functional.sh
 
       - name: Collect ordinary test logs
+        id: collect-logs
         if: failure() && steps.ordinary.outcome == 'failure'
         run: |
-          mkdir -p artifacts/ordinary-test-logs
-          if [[ -d dist-newstyle ]]; then
-            find dist-newstyle -type f -name '*.log' -exec cp --parents {} artifacts/ordinary-test-logs \;
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          from shutil import copyfile
+
+          destination = Path("artifacts/ordinary-test-logs")
+          destination.mkdir(parents=True, exist_ok=True)
+          for source in Path("dist-newstyle").rglob("*.log"):
+              if source.is_file() and not source.is_symlink():
+                  target = destination / source
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  copyfile(source, target)
+          PY
 
       - name: Upload ordinary test logs
         if: failure() && steps.ordinary.outcome == 'failure'

@@ -1,0 +1,11 @@
+class RuntimeEq(a) {
+equals : a -> a -> Bool.
+}.
+impl RuntimeEq(Float64) {
+equals = __kernel_equalsFloat64.
+}.
+left : Float64.
+left = toFloat64 1.
+right : Float64.
+right = toFloat64 1.
+RuntimeEq::equals left right.

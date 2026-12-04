@@ -1,0 +1,6 @@
+
+  left = if True then \(x) -> x else right.
+  right = if False then \(x) -> x else left.
+
+intValue = left 1.
+boolValue = right True.

@@ -1,642 +1,195 @@
 {-# LANGUAGE DataKinds #-}
-{-# LANGUAGE DerivingStrategies #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving #-}
-{-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.TypeInference.Pattern
-  ( inferPatternCaseType,
-    inferPatternType,
-    instantiateConstructorBinding,
+  ( PatternBindings,
+    PatternProduct,
+    inferPatterns,
+    extendTypeEnvWithPatternBindings,
   )
 where
 
-import Control.Monad (foldM)
-import qualified Control.Monad.Trans.State.Strict as State
-import Data.Foldable (toList)
+import Control.Monad (zipWithM)
+import Control.Monad.Trans.Class (lift)
+import qualified Control.Monad.Trans.State.Strict as PatternState
+import Data.Bifunctor (bimap, first)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Sequence (Seq)
-import qualified Data.Sequence as Seq
-import Data.Set (Set)
-import qualified Data.Set as Set
+import Data.Tuple (swap)
 import Jazz.Compiler.AST
-  ( CaseArm (..),
-    CoreNode (..),
-    CorePhase (..),
-    Literal (..),
+  ( FrontendPhase (Resolved),
     Pattern (..),
     patternNode,
   )
-import Jazz.Compiler.CoreIdentity (ResolvedNodeFacts, resolvedNodeBinder)
-import Jazz.Compiler.Diagnostics (Diagnostic)
-import Jazz.Compiler.Name (ResolvedName, identifierText)
-import Jazz.Compiler.Pattern
-  ( commonPatternBinderNames,
-    patternBinderNames,
+import Jazz.Compiler.CheckedSyntax
+import Jazz.Compiler.Diagnostics (mkTypeErrorDiagnostic)
+import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..))
+import Jazz.Compiler.Identity
+  ( BinderId,
+    Declaration (..),
+    ResolvedBinder (..),
+    binderIdentity,
   )
-import Jazz.Compiler.SemanticFacts
-  ( PatternConstructorFact (..),
-    PatternFacts (..),
-    PatternRefutability (..),
-    SemanticFactInvariantFailure (MissingPatternFacts),
+import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.Literal (patternLiteralValue)
+import Jazz.Compiler.Name (renderName, renderResolvedNameIn)
+import Jazz.Compiler.SemanticDeclarations
+  ( SemanticBinding (..),
+    monomorphicScheme,
   )
-import Jazz.Compiler.TypeInference.Analyzed (draftCaseArmNode)
-import Jazz.Compiler.TypeInference.Capabilities (defaultLiteralTypes)
-import Jazz.Compiler.TypeInference.Diagnostics
-import Jazz.Compiler.TypeInference.Draft (Attachment (..), Draft (..), checkedExprTree, checkedExprType)
-import Jazz.Compiler.TypeInference.Environment (insertResolvedTypeBinding)
+import Jazz.Compiler.TypeInference.Computation
+import Jazz.Compiler.TypeInference.Schemes (instantiateConstructorBinding)
 import Jazz.Compiler.TypeInference.Solver
-  ( freshIntegerLiteralType,
-    freshTypeVar,
+  ( freshTypeVar,
     freshTypeVars,
+    literalExpressionType,
     resolveType,
-    unifyTypes,
+    resolveTypeHead,
   )
 import Jazz.Compiler.TypeInference.State
-  ( InferState,
-    inferErrorCount,
-    rejectPatternAttempt,
+  ( CheckContext (contextOwner),
   )
-import Jazz.Compiler.TypeInference.Traversal (InferExprFn)
 import Jazz.Compiler.TypeInference.Types
-  ( ConstructorArgumentType (..),
-    ExpressionType,
-    IntegerLiteralRange (..),
-    SemanticBinding (..),
-    SemanticType (..),
-    TypeBinding,
+  ( ExpressionType,
     TypeEnv,
-    instantiateDeclarationType,
-    typeEnvReferenceKey,
+    insertResolvedTypeBinding,
+  )
+import Jazz.Compiler.TypeRepresentation
+  ( SemanticType (..),
+  )
+import Jazz.Compiler.Validation.PatternCoverage.Pattern
+  ( CoverageConstructor (..),
+    CoveragePattern (..),
+    NominalConstructor (..),
+    coverageList,
+    coverageLiteral,
   )
 
-inferPatternCaseType ::
-  InferExprFn ->
-  TypeEnv ->
-  ExpressionType ->
-  InferState ->
-  [CaseArm 'Resolved] ->
-  (Maybe ExpressionType, Draft [CaseArm 'Analyzed], InferState)
-inferPatternCaseType inferExpression env scrutineeType initialState caseArms =
-  let (result, reversedArms, finalState) = foldl' step (Nothing, [], initialState) caseArms
-   in (result, sequenceA (reverse reversedArms), finalState)
-  where
-    step (expected, arms, prior) (CaseArm armNode pattern guardExpr bodyExpr) =
-      let (rawTyping, afterCheck) = inferPatternType env scrutineeType pattern prior
-          (typing, afterPattern) = rejectDuplicatePatternBinders pattern rawTyping prior afterCheck
-       in if patternSkipsBranchType typing
-            then (expected, rejectedArm pattern : arms, afterPattern)
-            else
-              let armEnv = extendTypeEnvWithPatternBindings (patternBindings typing) env
-                  (guardDraft, afterGuard) = checkGuard armEnv afterPattern guardExpr
-                  (bodyCheck, afterBody) = inferExpression armEnv afterGuard bodyExpr
-                  bodyType = checkedExprType bodyCheck
-                  (result, finalState) = mergeArmTypes expected bodyType afterBody
-                  arm = CaseArm <$> draftCaseArmNode bodyType armNode <*> checkedPattern typing pattern <*> guardDraft <*> checkedExprTree bodyCheck
-               in (result, arm : arms, finalState)
+type PatternBindings = Map BinderId (ResolvedBinder, ExpressionType)
 
-    rejectedArm pattern = Draft (const (AttachmentFailed (MissingPatternFacts (coreNodeId (patternNode pattern))) Seq.empty))
-
-    mergeArmTypes expected actual state = case (expected, actual) of
-      (Nothing, _) -> (resolveType state <$> actual, state)
-      (_, Nothing) -> (expected, state)
-      (Just expectedType, Just actualType) -> case unifyTypes expectedType actualType state of
-        Just unified -> (Just (resolveType unified expectedType), unified)
-        Nothing -> (Just expectedType, addTypeError state (mkPatternBranchTypeMismatchError (diagnosticType state expectedType) (diagnosticType state actualType)))
-
-    checkGuard armEnv state guardExpr = case guardExpr of
-      Nothing -> (pure Nothing, state)
-      Just condition ->
-        let (checked, afterGuard) = inferExpression armEnv state condition
-            finalState = case checkedExprType checked of
-              Just conditionType -> case unifyTypes conditionType SemanticBool afterGuard of
-                Just unified -> unified
-                Nothing -> addTypeError afterGuard (mkCaseGuardTypeError (diagnosticType afterGuard conditionType))
-              Nothing -> afterGuard
-         in (Just <$> checkedExprTree checked, finalState)
-
-checkedPattern :: PatternTyping -> Pattern 'Resolved -> Draft (Pattern 'Analyzed)
-checkedPattern typing pattern = case toList (patternDrafts typing) of
-  [draft] -> draft
-  _ -> Draft (const (AttachmentFailed (MissingPatternFacts (coreNodeId (patternNode pattern))) Seq.empty))
-
-newtype PatternBindings = PatternBindings (Map ResolvedName (ResolvedNodeFacts, ExpressionType))
-  deriving stock (Eq, Show)
-  deriving newtype (Semigroup, Monoid)
-
-singletonPatternBinding :: ResolvedNodeFacts -> ResolvedName -> ExpressionType -> PatternBindings
-singletonPatternBinding facts name expressionType =
-  PatternBindings (Map.singleton name (facts, expressionType))
-
-lookupPatternBinding :: ResolvedName -> PatternBindings -> Maybe ExpressionType
-lookupPatternBinding name (PatternBindings bindings) = snd <$> Map.lookup name bindings
-
-insertPatternBinding :: ResolvedNodeFacts -> ResolvedName -> ExpressionType -> PatternBindings -> PatternBindings
-insertPatternBinding facts name expressionType (PatternBindings bindings) =
-  PatternBindings (Map.insert name (facts, expressionType) bindings)
-
-updatePatternBinding :: ResolvedName -> ExpressionType -> PatternBindings -> PatternBindings
-updatePatternBinding name expressionType (PatternBindings bindings) =
-  PatternBindings (Map.adjust (\(facts, _) -> (facts, expressionType)) name bindings)
-
-patternBindingNames :: PatternBindings -> Set ResolvedName
-patternBindingNames (PatternBindings bindings) = Map.keysSet bindings
+type PatternProduct = (CheckedPattern, CoveragePattern)
 
 extendTypeEnvWithPatternBindings :: PatternBindings -> TypeEnv -> TypeEnv
-extendTypeEnvWithPatternBindings (PatternBindings bindings) env =
-  Map.foldlWithKey'
-    ( \extended name (facts, expressionType) ->
-        insertResolvedTypeBinding facts name (PlainTypeBinding expressionType) extended
+extendTypeEnvWithPatternBindings bindings env =
+  Map.foldl'
+    ( \extended (binder, target) ->
+        insertResolvedTypeBinding
+          binder
+          (SchemeTypeBinding (monomorphicScheme target))
+          extended
     )
     env
     bindings
 
-data PatternTyping = PatternTyping
-  { patternBindings :: PatternBindings,
-    patternSkipsBranchType :: Bool,
-    patternDrafts :: Seq (Draft (Pattern 'Analyzed))
-  }
+checkedPatternShape ::
+  ([CheckedPattern] -> CheckedPattern) ->
+  ([CoveragePattern] -> CoveragePattern) ->
+  [PatternProduct] ->
+  PatternProduct
+checkedPatternShape syntax coverage = bimap syntax coverage . unzip
 
-instance Semigroup PatternTyping where
-  left <> right =
-    PatternTyping
-      { patternBindings = patternBindings left <> patternBindings right,
-        patternSkipsBranchType =
-          patternSkipsBranchType left || patternSkipsBranchType right,
-        patternDrafts = patternDrafts left <> patternDrafts right
-      }
+type PatternCheck = PatternState.StateT PatternBindings Check
 
-instance Monoid PatternTyping where
-  mempty =
-    PatternTyping
-      { patternBindings = mempty,
-        patternSkipsBranchType = False,
-        patternDrafts = Seq.empty
-      }
+inferPatterns :: TypeEnv -> [ExpressionType] -> [Pattern 'Resolved] -> Check (PatternBindings, [PatternProduct])
+inferPatterns env arguments patterns =
+  swap <$> PatternState.runStateT (zipWithM (inferPatternType env) arguments patterns) Map.empty
 
-skipBranchPatternTyping :: PatternTyping
-skipBranchPatternTyping =
-  mempty {patternSkipsBranchType = True}
+inferPatternType :: TypeEnv -> ExpressionType -> Pattern 'Resolved -> PatternCheck PatternProduct
+inferPatternType env target pattern =
+  PatternState.mapStateT
+    (withDiagnosticSpan (patternNode pattern))
+    (inferPatternShape env target pattern)
 
-patternTypeError :: InferState -> Diagnostic -> (PatternTyping, InferState)
-patternTypeError state diagnostic = (skipBranchPatternTyping, addTypeError state diagnostic)
-
-rejectDuplicatePatternBinders :: Pattern 'Resolved -> PatternTyping -> InferState -> InferState -> (PatternTyping, InferState)
-rejectDuplicatePatternBinders pattern typing stableState checkedState =
-  case patternDuplicateBinderNames pattern of
-    [] -> (typing, checkedState)
-    duplicateNames ->
-      let stateWithDuplicateErrors =
-            foldl' addDuplicateError checkedState duplicateNames
-       in ( typing {patternSkipsBranchType = True},
-            rejectPatternAttempt stableState stateWithDuplicateErrors
-          )
+inferPatternShape :: TypeEnv -> ExpressionType -> Pattern 'Resolved -> PatternCheck PatternProduct
+inferPatternShape env scrutineeType pattern = case pattern of
+  PVariable _ binder -> do
+    bindPattern scrutineeType binder
+    pure (CheckedVariable (binderIdentity binder), CoverageWildcard)
+  PWildcard _ -> pure (CheckedWildcard, CoverageWildcard)
+  PLiteral _ literal -> lift $ do
+    literalType <- step (literalExpressionType spanValue (patternLiteralValue literal))
+    checkRelation (Just (PatternTypeMismatch literalType scrutineeType)) scrutineeType literalType
+    pure (CheckedPatternLiteral literal, coverageLiteral literal)
+  PConstructor _ selected patterns ->
+    let name = declarationName selected
+     in shaped
+          (CheckedConstructor name)
+          (CoverageConstructor (CoverageData (NominalConstructor name True)))
+          $ do
+            arguments <- lift (constructorPatternArguments env scrutineeType selected (length patterns))
+            zipWithM (inferPatternType env) arguments patterns
+  PList _ patterns -> shaped CheckedPatternList coverageList $ do
+    element <- lift (listPatternElement scrutineeType)
+    traverse (inferPatternType env element) patterns
+  PConsList _ headPattern tailPattern -> do
+    element <- lift (listPatternElement scrutineeType)
+    (headTree, headCoverage) <- inferPatternType env element headPattern
+    (tailTree, tailCoverage) <- inferPatternType env (SemanticList element) tailPattern
+    pure (CheckedCons headTree tailTree, CoverageConstructor CoverageListCons [headCoverage, tailCoverage])
+  PTuple _ patterns ->
+    shaped
+      CheckedPatternTuple
+      (CoverageConstructor (if null patterns then CoverageUnit else CoverageTuple (length patterns)))
+      $ do
+        arguments <- lift (tuplePatternElements scrutineeType (length patterns))
+        zipWithM (inferPatternType env) arguments patterns
+  PAs _ binder nested -> do
+    tree <- inferPatternType env scrutineeType nested
+    bindPattern scrutineeType binder
+    pure (first (CheckedAs (binderIdentity binder)) tree)
+  POr _ [] -> lift (typeError (mkTypeErrorDiagnostic EmptyOrPattern))
+  POr _ alternatives ->
+    shaped CheckedOr CoverageOr (traverse (inferPatternType env scrutineeType) alternatives)
   where
-    addDuplicateError stateAcc duplicateName =
-      addTypeError stateAcc (mkDuplicatePatternBinderError duplicateName)
+    spanValue = patternNode pattern
+    shaped syntax coverage = fmap (checkedPatternShape syntax coverage)
 
-patternDuplicateBinderNames :: Pattern 'Resolved -> [ResolvedName]
-patternDuplicateBinderNames pattern =
-  Set.toList duplicates
-  where
-    (_, duplicates) = collect pattern Set.empty Set.empty
+-- Each resolved binder has one slot for the whole row. Alternative occurrences
+-- constrain that slot; they never build another binding environment to merge.
+bindPattern :: ExpressionType -> ResolvedBinder -> PatternCheck ()
+bindPattern target binder = do
+  let identity = binderIdentity binder
+      name = declarationName (binderDeclaration binder)
+  previous <- PatternState.gets (Map.lookup identity)
+  case previous of
+    Nothing -> do
+      state <- lift get
+      PatternState.modify' (Map.insert identity (binder, resolveType state target))
+    Just (_, priorType) ->
+      lift (checkRelation (Just (OrPatternBinderTypeMismatch (renderName name) priorType target)) priorType target)
 
-    collect :: Pattern 'Resolved -> Set ResolvedName -> Set ResolvedName -> (Set ResolvedName, Set ResolvedName)
-    collect candidate seen duplicatesAcc =
-      case candidate of
-        PVariable _ name ->
-          if Set.member name seen
-            then (seen, Set.insert name duplicatesAcc)
-            else (Set.insert name seen, duplicatesAcc)
-        PWildcard _ -> (seen, duplicatesAcc)
-        PLiteral {} -> (seen, duplicatesAcc)
-        PConstructor _ _ nestedPatterns ->
-          collectNested seen duplicatesAcc nestedPatterns
-        PList _ nestedPatterns ->
-          collectNested seen duplicatesAcc nestedPatterns
-        PConsList _ headPattern tailPattern ->
-          collectNested seen duplicatesAcc [headPattern, tailPattern]
-        PTuple _ nestedPatterns ->
-          collectNested seen duplicatesAcc nestedPatterns
-        PAs _ name nestedPattern ->
-          let (seenAfterName, duplicatesAfterName) =
-                if Set.member name seen
-                  then (seen, Set.insert name duplicatesAcc)
-                  else (Set.insert name seen, duplicatesAcc)
-           in collect nestedPattern seenAfterName duplicatesAfterName
-        POr _ alternatives ->
-          let duplicatesAfterAlternatives =
-                foldl'
-                  ( \duplicatesAcc' alternative ->
-                      Set.union duplicatesAcc' (Set.intersection seen (patternBinderNames alternative))
-                  )
-                  duplicatesAcc
-                  alternatives
-           in (Set.union seen (commonPatternBinderNames alternatives), duplicatesAfterAlternatives)
+constructorPatternArguments ::
+  TypeEnv -> ExpressionType -> Declaration -> Int -> Check [ExpressionType]
+constructorPatternArguments env scrutineeType declaration arity = do
+  owner <- context contextOwner
+  let nameText = renderResolvedNameIn owner (declarationName declaration)
+  case Map.lookup (declarationReference declaration) env of
+    Just (ConstructorTypeBinding definition) -> do
+      (arguments, result) <- step (instantiateConstructorBinding definition)
+      if length arguments /= arity
+        then typeError (mkTypeErrorDiagnostic (ConstructorPatternArityMismatch nameText (length arguments) arity))
+        else do
+          checkRelation (Just (PatternTypeMismatch result scrutineeType)) scrutineeType result
+          pure arguments
+    _ -> invariantFailure "resolved constructor missing from type environment"
 
-    collectNested seen duplicatesAcc =
-      foldl'
-        ( \(seenAcc, duplicatesAcc') nestedPattern ->
-            collect nestedPattern seenAcc duplicatesAcc'
-        )
-        (seen, duplicatesAcc)
+listPatternElement :: ExpressionType -> Check ExpressionType
+listPatternElement scrutineeType = do
+  state <- get
+  case resolveTypeHead state scrutineeType of
+    SemanticList element -> pure element
+    _ -> do
+      element <- step freshTypeVar
+      checkRelation (Just (ListPatternTypeMismatch scrutineeType)) scrutineeType (SemanticList element)
+      pure element
 
-inferPatternType :: TypeEnv -> ExpressionType -> Pattern 'Resolved -> InferState -> (PatternTyping, InferState)
-inferPatternType env scrutineeType pattern state =
-  let (typing, inferredState) = inferPatternTypeRaw env scrutineeType pattern state
-      facts =
-        PatternFacts
-          { patternResolution = coreNodeFacts (patternNode pattern),
-            patternBindingTypes = resolvedPatternBindingMap inferredState (patternBindings typing),
-            patternConstructorFact = patternConstructor pattern,
-            patternRefutability = patternRefutabilityFact pattern
-          }
-      draft = draftPattern pattern facts (reverse (toList (patternDrafts typing)))
-   in (typing {patternDrafts = Seq.singleton draft}, inferredState)
-
--- Each constructor consumes only the children returned by its own checks.
--- The finalizer substitutes binding types; it does not revisit pattern typing.
-draftPattern :: Pattern 'Resolved -> PatternFacts -> [Draft (Pattern 'Analyzed)] -> Draft (Pattern 'Analyzed)
-draftPattern pattern facts children =
-  let CoreNode nodeId spanValue _ = patternNode pattern
-      node = Draft (\solved -> pure (CoreNode nodeId spanValue (facts {patternBindingTypes = Map.map (resolveType solved) (patternBindingTypes facts)})))
-      missing = Draft (const (AttachmentFailed (MissingPatternFacts nodeId) Seq.empty))
-   in case pattern of
-        PWildcard _ -> PWildcard <$> node
-        PVariable _ name | Just _ <- resolvedNodeBinder (patternResolution facts) -> PVariable <$> node <*> pure name
-        PVariable {} -> missing
-        PLiteral _ literal -> PLiteral <$> node <*> pure literal
-        PConstructor _ name _ -> PConstructor <$> node <*> pure name <*> sequenceA children
-        PList _ _ -> PList <$> node <*> sequenceA children
-        PTuple _ _ -> PTuple <$> node <*> sequenceA children
-        POr _ _ -> POr <$> node <*> sequenceA children
-        PAs _ name _ -> case children of
-          [child] | Just _ <- resolvedNodeBinder (patternResolution facts) -> PAs <$> node <*> pure name <*> child
-          _ -> missing
-        PConsList {} -> case children of
-          [headPattern, tailPattern] -> PConsList <$> node <*> headPattern <*> tailPattern
-          _ -> missing
-
-inferPatternTypeRaw :: TypeEnv -> ExpressionType -> Pattern 'Resolved -> InferState -> (PatternTyping, InferState)
-inferPatternTypeRaw env scrutineeType pattern state =
-  case pattern of
-    PVariable node name ->
-      ( mempty
-          { patternBindings =
-              singletonPatternBinding
-                (coreNodeFacts node)
-                name
-                (resolveType state scrutineeType)
-          },
-        state
-      )
-    PWildcard _ -> (mempty, state)
-    PLiteral _ literal ->
-      let (literalType, stateAfterLiteral) = literalExpressionType literal state
-       in case unifyTypes scrutineeType literalType stateAfterLiteral of
-            Just unifiedState -> (mempty, unifiedState)
-            Nothing ->
-              patternTypeError stateAfterLiteral $
-                mkPatternTypeMismatchError
-                  (diagnosticType stateAfterLiteral scrutineeType)
-                  (diagnosticType stateAfterLiteral literalType)
-    PConstructor node constructorName patterns ->
-      inferConstructorPatternType env scrutineeType (coreNodeFacts node) constructorName patterns state
-    PList _ patterns ->
-      inferListPatternType scrutineeType (\elementType -> inferSubpatterns env (repeat elementType) patterns) state
-    PConsList _ headPattern tailPattern ->
-      inferListPatternType scrutineeType (\elementType -> inferConsListSubpatterns env elementType headPattern tailPattern) state
-    PTuple _ patterns ->
-      inferTuplePatternType env scrutineeType patterns state
-    PAs node name nestedPattern ->
-      let (typing, stateAfterPattern) =
-            inferPatternType env scrutineeType nestedPattern state
-       in if patternSkipsBranchType typing
-            then (typing, stateAfterPattern)
-            else
-              ( typing
-                  { patternBindings =
-                      insertPatternBinding
-                        (coreNodeFacts node)
-                        name
-                        (resolveType stateAfterPattern scrutineeType)
-                        (patternBindings typing)
-                  },
-                stateAfterPattern
-              )
-    POr _ alternatives ->
-      inferOrPatternType env scrutineeType alternatives state
-
-resolvedPatternBindingMap :: InferState -> PatternBindings -> Map ResolvedName ExpressionType
-resolvedPatternBindingMap state (PatternBindings bindings) = Map.map (resolveType state . snd) bindings
-
-patternConstructor :: Pattern 'Resolved -> PatternConstructorFact
-patternConstructor pattern =
-  case pattern of
-    PConstructor _ constructorName _ -> PatternConstructor constructorName
-    _ -> PatternHasNoConstructor
-
-patternRefutabilityFact :: Pattern phase -> PatternRefutability
-patternRefutabilityFact pattern =
-  case pattern of
-    PWildcard {} -> IrrefutablePattern
-    PVariable {} -> IrrefutablePattern
-    PAs _ _ nestedPattern -> patternRefutabilityFact nestedPattern
-    PTuple _ patterns
-      | all ((== IrrefutablePattern) . patternRefutabilityFact) patterns -> IrrefutablePattern
-    _ -> RefutablePattern
-
-inferOrPatternType ::
-  TypeEnv ->
-  ExpressionType ->
-  [Pattern 'Resolved] ->
-  InferState ->
-  (PatternTyping, InferState)
-inferOrPatternType env scrutineeType alternatives initialState =
-  case alternatives of
-    [] -> patternTypeError initialState mkEmptyOrPatternError
-    firstAlternative : rest ->
-      let (firstTyping, stateAfterFirst) =
-            inferOrPatternAlternative firstAlternative initialState
-       in if patternSkipsBranchType firstTyping
-            then (firstTyping, rejectPatternAttempt initialState stateAfterFirst)
-            else
-              let expectedBinderNames = patternBindingNames (patternBindings firstTyping)
-               in inferRemainingAlternatives
-                    expectedBinderNames
-                    (patternBindings firstTyping)
-                    (patternDrafts firstTyping)
-                    stateAfterFirst
-                    rest
-  where
-    inferOrPatternAlternative alternativePattern stateAcc =
-      let (rawTyping, stateAfterPatternCheck) =
-            inferPatternType env scrutineeType alternativePattern stateAcc
-       in rejectDuplicatePatternBinders
-            alternativePattern
-            rawTyping
-            stateAcc
-            stateAfterPatternCheck
-
-    inferRemainingAlternatives expectedBinderNames bindingsAcc draftsAcc stateAcc remainingAlternatives =
-      case remainingAlternatives of
-        [] ->
-          ( mempty
-              { patternBindings = resolvePatternBindings stateAcc bindingsAcc,
-                patternDrafts = draftsAcc
-              },
-            stateAcc
-          )
-        alternativePattern : restAlternatives ->
-          let (alternativeTyping, stateAfterAlternative) =
-                inferOrPatternAlternative alternativePattern stateAcc
-           in if patternSkipsBranchType alternativeTyping
-                then (alternativeTyping, rejectPatternAttempt initialState stateAfterAlternative)
-                else
-                  let alternativeBindings = patternBindings alternativeTyping
-                      alternativeBinderNames = patternBindingNames alternativeBindings
-                   in if alternativeBinderNames /= expectedBinderNames
-                        then
-                          ( skipBranchPatternTyping,
-                            rejectPatternAttempt
-                              initialState
-                              ( addTypeError
-                                  stateAfterAlternative
-                                  (mkOrPatternBinderSetMismatchError expectedBinderNames alternativeBinderNames)
-                              )
-                          )
-                        else case unifyOrPatternBinders bindingsAcc alternativeBindings stateAfterAlternative of
-                          Left failedState ->
-                            (skipBranchPatternTyping, rejectPatternAttempt initialState failedState)
-                          Right (mergedBindings, stateAfterBinders) ->
-                            inferRemainingAlternatives
-                              expectedBinderNames
-                              mergedBindings
-                              (patternDrafts alternativeTyping <> draftsAcc)
-                              stateAfterBinders
-                              restAlternatives
-
-    unifyOrPatternBinders bindingsAcc alternativeBindings stateAcc =
-      foldM
-        unifyBinder
-        (bindingsAcc, stateAcc)
-        (Set.toList (patternBindingNames bindingsAcc))
-      where
-        unifyBinder (mergedBindings, stateForBinder) binderName =
-          case (lookupPatternBinding binderName mergedBindings, lookupPatternBinding binderName alternativeBindings) of
-            (Just leftType, Just rightType) ->
-              case unifyTypes leftType rightType stateForBinder of
-                Just unifiedState ->
-                  Right
-                    ( updatePatternBinding
-                        binderName
-                        (resolveType unifiedState leftType)
-                        mergedBindings,
-                      unifiedState
-                    )
-                Nothing ->
-                  Left
-                    ( addTypeError
-                        stateForBinder
-                        ( mkOrPatternBinderTypeMismatchError
-                            binderName
-                            (diagnosticType stateForBinder leftType)
-                            (diagnosticType stateForBinder rightType)
-                        )
-                    )
-            _ ->
-              Left
-                ( addTypeError
-                    stateForBinder
-                    (mkOrPatternBinderSetMismatchError (patternBindingNames mergedBindings) (patternBindingNames alternativeBindings))
-                )
-
-resolvePatternBindings :: InferState -> PatternBindings -> PatternBindings
-resolvePatternBindings state (PatternBindings bindings) =
-  PatternBindings (Map.map (fmap (resolveType state)) bindings)
-
-inferConstructorPatternType ::
-  TypeEnv ->
-  ExpressionType ->
-  ResolvedNodeFacts ->
-  ResolvedName ->
-  [Pattern 'Resolved] ->
-  InferState ->
-  (PatternTyping, InferState)
-inferConstructorPatternType env scrutineeType facts constructorName patterns state =
-  case Map.lookup (typeEnvReferenceKey facts constructorName) env >>= (`instantiateConstructorBinding` state) of
-    Just (argumentTypes, constructorResultType, stateAfterConstructor) ->
-      let expectedArity = length argumentTypes
-       in if expectedArity /= length patterns
-            then
-              patternTypeError stateAfterConstructor $
-                mkConstructorPatternArityError constructorNameText expectedArity (length patterns)
-            else case unifyTypes scrutineeType constructorResultType stateAfterConstructor of
-              Just stateAfterResultCheck ->
-                inferSubpatterns
-                  env
-                  (map (resolveType stateAfterResultCheck) argumentTypes)
-                  patterns
-                  stateAfterResultCheck
-              Nothing ->
-                patternTypeError stateAfterConstructor $
-                  mkPatternTypeMismatchError
-                    (diagnosticType stateAfterConstructor scrutineeType)
-                    (diagnosticType stateAfterConstructor constructorResultType)
-    Nothing -> patternTypeError state (mkUnknownConstructorPatternError constructorNameText)
-  where
-    constructorNameText = identifierText constructorName
-
-inferSubpatterns ::
-  TypeEnv ->
-  [ExpressionType] ->
-  [Pattern 'Resolved] ->
-  InferState ->
-  (PatternTyping, InferState)
-inferSubpatterns env argumentTypes patterns initialState =
-  go mempty initialState (zip argumentTypes patterns)
-  where
-    go typingAcc stateAcc remainingPatterns =
-      case remainingPatterns of
-        [] -> (typingAcc, stateAcc)
-        (argumentType, pattern) : rest ->
-          let (typing, stateAfterPattern) =
-                inferPatternType env argumentType pattern stateAcc
-              mergedTyping = typing <> typingAcc
-           in if patternSkipsBranchType mergedTyping
-                then (mergedTyping, rejectPatternAttempt initialState stateAfterPattern)
-                else go mergedTyping stateAfterPattern rest
-
-inferListPatternType ::
-  ExpressionType ->
-  (ExpressionType -> InferState -> (PatternTyping, InferState)) ->
-  InferState ->
-  (PatternTyping, InferState)
-inferListPatternType scrutineeType inferElements state =
-  let (elementType, stateWithElementType) = freshTypeVar state
-      listPatternType = SemanticList elementType
-      stateAfterListCheck =
-        case unifyTypes scrutineeType listPatternType stateWithElementType of
-          Just unifiedState -> unifiedState
-          Nothing ->
-            addTypeError
-              stateWithElementType
-              ( mkListPatternTypeMismatchError
-                  (diagnosticType stateWithElementType scrutineeType)
-              )
-   in if hasNewPatternError stateWithElementType stateAfterListCheck
-        then (skipBranchPatternTyping, rejectPatternAttempt state stateAfterListCheck)
-        else
-          inferElements
-            (resolveType stateAfterListCheck elementType)
-            stateAfterListCheck
-
-inferConsListSubpatterns ::
-  TypeEnv ->
-  ExpressionType ->
-  Pattern 'Resolved ->
-  Pattern 'Resolved ->
-  InferState ->
-  (PatternTyping, InferState)
-inferConsListSubpatterns env elementType headPattern tailPattern initialState =
-  let (headTyping, stateAfterHeadPattern) =
-        inferPatternType env elementType headPattern initialState
-   in if patternSkipsBranchType headTyping
-        then (headTyping, rejectPatternAttempt initialState stateAfterHeadPattern)
-        else
-          let tailListType = SemanticList (resolveType stateAfterHeadPattern elementType)
-              (tailTyping, stateAfterTailPattern) =
-                inferPatternType env tailListType tailPattern stateAfterHeadPattern
-              mergedTyping = tailTyping <> headTyping
-           in if patternSkipsBranchType mergedTyping
-                then (mergedTyping, rejectPatternAttempt initialState stateAfterTailPattern)
-                else (mergedTyping, stateAfterTailPattern)
-
-inferTuplePatternType ::
-  TypeEnv ->
-  ExpressionType ->
-  [Pattern 'Resolved] ->
-  InferState ->
-  (PatternTyping, InferState)
-inferTuplePatternType env scrutineeType patterns state =
-  case resolveType state scrutineeType of
-    SemanticTuple elementTypes
-      | length elementTypes == length patterns ->
-          inferSubpatterns env elementTypes patterns state
-      | otherwise ->
-          patternTypeError state $
-            mkTuplePatternArityMismatchError (length patterns) (length elementTypes)
-    resolvedScrutineeType ->
-      let (elementTypes, stateWithElementTypes) =
-            freshTypeVars (length patterns) state
-          tuplePatternType = SemanticTuple elementTypes
-          stateAfterTupleCheck =
-            case unifyTypes scrutineeType tuplePatternType stateWithElementTypes of
-              Just unifiedState -> unifiedState
-              Nothing ->
-                addTypeError
-                  stateWithElementTypes
-                  (mkTuplePatternTypeMismatchError (diagnosticType stateWithElementTypes resolvedScrutineeType))
-       in if hasNewPatternError stateWithElementTypes stateAfterTupleCheck
-            then (skipBranchPatternTyping, rejectPatternAttempt state stateAfterTupleCheck)
-            else
-              inferSubpatterns
-                env
-                (map (resolveType stateAfterTupleCheck) elementTypes)
-                patterns
-                stateAfterTupleCheck
-
-hasNewPatternError :: InferState -> InferState -> Bool
-hasNewPatternError previousState nextState =
-  inferErrorCount nextState > inferErrorCount previousState
-
-literalExpressionType :: Literal -> InferState -> (ExpressionType, InferState)
-literalExpressionType literal state =
-  case literal of
-    LInt value -> freshIntegerLiteralType (IntegerLiteralRange value value) state
-    LFloat _ _ maybeTargetType ->
-      (maybe SemanticFloat SemanticNumeric maybeTargetType, state)
-    LBool _ -> (SemanticBool, state)
-    LChar _ -> (SemanticChar, state)
-    LText _ -> (SemanticText, state)
-
-diagnosticType :: InferState -> ExpressionType -> ExpressionType
-diagnosticType state = defaultLiteralTypes state . resolveType state
-
-instantiateConstructorBinding :: TypeBinding -> InferState -> Maybe ([ExpressionType], ExpressionType, InferState)
-instantiateConstructorBinding binding state =
-  case binding of
-    ConstructorTypeBinding typeName typeParameters argumentTypes ->
-      Just (instantiateConstructorType typeName typeParameters argumentTypes state)
-    _ -> Nothing
-
-instantiateConstructorType ::
-  ResolvedName ->
-  [ResolvedName] ->
-  [ConstructorArgumentType] ->
-  InferState ->
-  ([ExpressionType], ExpressionType, InferState)
-instantiateConstructorType typeName typeParameters argumentTypes initialState =
-  let (parameterTypes, stateAfterParameters) = freshTypeVars (length typeParameters) initialState
-      typeParameterBindings = Map.fromList (zip (map identifierText typeParameters) parameterTypes)
-      (constructorArgumentTypes, stateAfterArguments) =
-        State.runState (traverse (State.state . instantiateArgument typeParameterBindings) argumentTypes) stateAfterParameters
-   in ( constructorArgumentTypes,
-        SemanticData typeName parameterTypes,
-        stateAfterArguments
-      )
-  where
-    instantiateArgument typeParameterBindings argumentType stateAcc =
-      case argumentType of
-        ConstructorArgumentType fieldType ->
-          case instantiateDeclarationType typeParameterBindings fieldType of
-            Just expressionType ->
-              (resolveType stateAcc expressionType, stateAcc)
-            Nothing ->
-              let (freshArgumentType, nextState) = freshTypeVar stateAcc
-               in ( freshArgumentType,
-                    addTypeError
-                      nextState
-                      (mkInvalidConstructorPayloadTypeError "missing structured constructor type-parameter binding")
-                  )
-        ConstructorArgumentFresh -> freshTypeVar stateAcc
+tuplePatternElements :: ExpressionType -> Int -> Check [ExpressionType]
+tuplePatternElements scrutineeType arity = do
+  state <- get
+  case resolveTypeHead state scrutineeType of
+    SemanticTuple elements
+      | length elements == arity -> pure elements
+      | otherwise -> typeError (mkTypeErrorDiagnostic (TuplePatternArityMismatch arity (length elements)))
+    resolved -> do
+      elements <- step (freshTypeVars arity)
+      checkRelation (Just (TuplePatternTypeMismatch resolved)) scrutineeType (SemanticTuple elements)
+      pure elements
