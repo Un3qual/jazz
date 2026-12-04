@@ -156,11 +156,8 @@ jobs:
           COMPILER_REQUIRED: ${{ needs.changes.outputs.compiler }}
           COMPILER_RESULT: ${{ needs.compiler-fast.result }}
         run: |
-          [[ "$CHANGES_RESULT" == "success" ]]
-          [[ "$DOCS_RESULT" == "success" ]]
-          if [[ "$COMPILER_REQUIRED" == "true" ]]; then
-            [[ "$COMPILER_RESULT" == "success" ]]
-          else
-            [[ "$COMPILER_REQUIRED" == "false" ]]
-            [[ "$COMPILER_RESULT" == "skipped" ]]
-          fi
+          [[ "$CHANGES_RESULT" == "success" && "$DOCS_RESULT" == "success" ]] || exit 1
+          case "$COMPILER_REQUIRED:$COMPILER_RESULT" in
+            true:success | false:skipped) ;;
+            *) exit 1 ;;
+          esac

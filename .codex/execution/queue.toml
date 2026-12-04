@@ -55,9 +55,9 @@ notes = ".codex/execution/blocker-contracts.md"
 [[blocked]]
 id = "JN-PRIMITIVE-SURFACE-EXPANSION-PLAN-001"
 title = "Plan primitive semantics expansion beyond the v1 runtime subset"
-blocked_on = "No accepted primitive delta after host text I/O"
-reason = "The v1 primitive/runtime subset includes integer and floating arithmetic/comparison/equality, ordinary operator functions with explicit mixed numeric conversions and Equatable evidence for list/tuple/ADT equality, validated single-line `Char`/`Text` literals, signatures, literal patterns, strict `Char`/`Text` equality, source rendering, module transport, explicit-import scalar `Text` length/emptiness/uncons, strict UTF-8 host text I/O, arguments, and exit, plus `map`, `filter`, `hd`, `tl`, numeric conversions, defaults, and suffixes. Indexing, slicing, classification, ordering, concatenation/builders, search, bytes/binary I/O, handles, implicit `Char`/`Text` conversion, implicit numeric mixed-width behavior, `Float16`/`Float32` promotion, and broader numeric solver work remain blocked until separate contracts are accepted."
-last_verified = "2026-09-14"
+blocked_on = "No further accepted primitive delta"
+reason = "The active subset includes same-width numeric operations with explicit mixed-width conversion, UTF-8 host text I/O, and the published Char classification and Text indexing, slicing, concatenation, and search APIs. Bytes and binary I/O, handles, implicit Char/Text conversion, implicit numeric promotion, and broader solver work require separate accepted contracts."
+last_verified = "2026-12-03"
 notes = ".codex/execution/blocker-contracts.md"
 
 [[blocked]]

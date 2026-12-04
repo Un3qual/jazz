@@ -123,12 +123,9 @@ export function inspectMarkdown(source) {
         node.position.start.offset >= start && node.position.start.offset < end,
     );
   const text = (node) => {
-    if (
-      !visible(node) ||
-      ["html", "code", "definition", "yaml"].includes(node.type)
-    )
-      return "";
-    return node.value ?? node.alt ?? (node.children ?? []).map(text).join("");
+    if (["html", "code", "definition", "yaml"].includes(node.type)) return "";
+    if (node.children) return node.children.map(text).join("");
+    return visible(node) ? (node.value ?? node.alt ?? "") : "";
   };
   const headings = [];
   const fragments = new Set(html.fragments);

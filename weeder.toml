@@ -7,7 +7,7 @@ roots = [
   '^Jazz\.Benchmark\.Stages\.runBenchmarkMain$',
   # Shared benchmark/corpus API; each Cabal component uses only a subset.
   # benchmark/Jazz/Benchmark/Metadata.hs
-  '^Jazz\.Benchmark\.Metadata\.(BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode|EnvironmentFact|benchmarkArtifactPaths|benchmarkBuildModeForProfiling|benchmarkEnvironmentJson|benchmarkRunIdentity|benchmarkTimeModeFromArguments|captureBenchmarkEnvironment|classifyProcessFact|createBenchmarkArtifactDirectory|writeBenchmarkEnvironment)$',
+  '^Jazz\.Benchmark\.Metadata\.(BenchmarkArtifactPaths|BenchmarkBuildMode|BenchmarkEnvironment|BenchmarkEnvironmentCapture|BenchmarkTimeMode|EnvironmentFact|benchmarkArtifactPaths|benchmarkBuildModeForProfiling|benchmarkEnvironmentJson|benchmarkRunIdentity|benchmarkTimeModeFromName|captureBenchmarkEnvironment|classifyProcessFact|createBenchmarkArtifactDirectory|writeBenchmarkEnvironment)$',
   # Shared benchmark inspection API; component usage differs.
   '^Jazz\.Benchmark\.ScaleCases\.compilerScaleCaseSourceCount$',
   # Shared benchmark/corpus API; each Cabal component uses only a subset.

@@ -48,6 +48,7 @@ extra-source-files:
     editors/vscode-jazz/fixtures/*.jz.txt
     test/fixtures/runtime-observation/**/*.jz
     test/fixtures/semantics/**/*.jz
+    test/fixtures/stdlib/**/*.jz
     AGENTS.md
     flake.nix
     flake.lock

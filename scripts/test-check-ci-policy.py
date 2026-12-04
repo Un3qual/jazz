@@ -448,10 +448,9 @@ class CiScriptTests(unittest.TestCase):
                 "release-candidate.sh",
                 [
                     "python3",
-                    "pnpm",
-                    "scripts/check-docs.sh",
-                    "scripts/check-website.sh",
                     "scripts/ci/main-functional.sh",
+                    "pnpm",
+                    "scripts/check-website.sh",
                     "scripts/ci/extended.sh",
                     "cabal",
                     "nix",
@@ -470,6 +469,20 @@ class CiScriptTests(unittest.TestCase):
                         ),
                         self.logged_commands(),
                     )
+
+    def test_release_candidate_reuses_ordinary_setup_and_builds_the_site_once(self) -> None:
+        result = self.run_script(REPOSITORY_ROOT / "scripts/ci/release-candidate.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = self.logged_commands()
+        self.assertEqual(
+            [command for command in commands if command.startswith(("bash scripts/", "pnpm "))],
+            [
+                "bash scripts/ci/main-functional.sh",
+                "pnpm --dir website run clear",
+                "bash scripts/check-website.sh",
+                "bash scripts/ci/extended.sh",
+            ],
+        )
 
     def test_extended_rejects_reused_evidence_before_running_tools(self) -> None:
         evidence = self.root / "reused"

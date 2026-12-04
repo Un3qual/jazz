@@ -17,8 +17,11 @@ select a width explicitly. Validate authored literal overflow before rounding.
 After rounding, a float has one represented binary value. Conversions use that
 value, independent of its original decimal spelling or intervening arithmetic.
 Float-to-integer conversion requires a finite, integral, in-range represented
-value. Known-invalid literal conversions still fail at compile time; dynamic
-failures remain E3024. No truncating conversion is introduced.
+value. Under the accepted conversion amendment, conversion calls check their
+argument values at runtime, including literal arguments. An invalid conversion
+reports E3024 when evaluated. Authored literal validity remains a compile-time
+check. No truncating conversion is introduced. See the
+[runtime values reference](../../docs/reference/runtime-values.md).
 
 Bundled and custom Preludes are ambient imports, not the source unit's lexical
 scope. Replacing an ambient name does not emit the special same-scope rebinding

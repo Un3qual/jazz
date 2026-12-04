@@ -37,10 +37,11 @@ unifier and inference for unsigned recursive bindings. Sealed method schemes
 carry their receiver constraints. Coherence is checked when combining visible
 implementations.
 
-The library migration verified 183 public renames, including `Eq` to `Equatable`,
-`Ord` to `Comparable`, and removing redundant collection-module prefixes from
-public functions. See the [standard library](../../docs/standard-library/overview.md)
-for current use. The archive retains the exact rename inventory and test evidence.
+The library migration verified 183 public value renames, including the removal
+of redundant collection-module prefixes from public functions. Two capability
+names also changed, from `Eq` to `Equatable` and from `Ord` to `Comparable`.
+See the [standard library](../../docs/standard-library/overview.md) for current
+use. The archive retains the exact rename inventory and test evidence.
 
 ## Module APIs and operators
 
@@ -70,6 +71,12 @@ showed repeatable peak RSS increases of roughly 1–2 MiB with a 4 MiB nursery.
 That tradeoff was accepted for integration. Held dense checked functions and
 active linked executables matched in size. The held class-interface increase
 reflects published receiver-bearing schemes.
+
+In the archived cumulative tables, the held roots labeled as tokens for
+`class-import-512` and `audit-literals` are a fully forced module interface and
+a fully forced parsed source, respectively. The byte readings measure those
+products. The RTS mutator and GC deltas include the final forced collection,
+which runs after the loop's wall and process CPU timers stop.
 
 The retained compiler passed 46 optimized suites, six executable examples,
 and the Haskell quality gate. The cumulative diagnostic and runtime verification

@@ -161,15 +161,11 @@ Each blocked item should answer these questions:
 
 ### JN-PRIMITIVE-SURFACE-EXPANSION-PLAN-001
 
-- Smallest unblocker: none currently promotion-ready after the direct typed
-  integer-to-`Float`/`Float64` promotion child landed.
-- Decision needed: choose a later primitive delta separately. Direct binary
-  typed integral promotion is now implemented only for arithmetic, comparison,
-  and equality with a `Float`/`Float64` peer.
-- Recommended default: keep mixed-width float behavior, `Float16`/`Float32`
-  promotion, operator-value or section promotion, user-defined operator
-  behavior, and broader solver/defaulting behavior blocked behind their own
-  contracts.
+- Smallest unblocker: none currently promotion-ready.
+- Decision needed: choose a later primitive delta separately. Concrete numeric
+  operands of different types require explicit conversion in all operator forms.
+- Recommended default: keep binary I/O, handles, implicit promotion, and
+  broader solver/defaulting behavior behind their own contracts.
 - Candidate child: none currently.
 - Target paths: not set until the next primitive contract is accepted.
 - Verification: `bash scripts/check-execution-queue.sh`;

@@ -894,8 +894,9 @@ testDatatypePreparation = do
       ("data Broken f = Broken f(f). data Dependent = Dependent Broken(Int). data Good = Good Int.", ["E2013"]),
       ("data Box a = Box a. data Wrong = Wrong Box(Int, Bool).", ["E2013"])
     ]
-  future <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x : Future. x = 1. data Future = Future."
-  assertSingleDiagnosticContains "ordinary signatures cannot see future headers" "Future" (compileErrors future)
+  future <-
+    compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x : Future. x = Future. data Future = Future."
+  assertCompiles "ordinary signatures resolve later datatype headers" future
   where
     check (source, codes) = do
       result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source

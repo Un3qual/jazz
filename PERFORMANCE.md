@@ -166,14 +166,14 @@ for verification. The `runtime` group prepares executable code before timing;
 checked-tree preparation pass. The former `module-preparation` name described
 complete compilation and has been removed; old measurements retain their original labels.
 
-For runtime changes, take `checkedExecutable` from a fully compiled program before
-timing `interpretPreparedProgram`. Closure/address/evidence preparation is part of
-analysis; the accessor performs no further compilation. Measure resumed execution
-with the same initialized environment and `RuntimeSession`, and render an already
-computed value separately. Force execution results without rendering or traversing
-captured environments. Keep the composite measurement for comparison, and use RTS
-allocation, GC and retained-heap measurements alongside timings. Keep the runtime
-result and its exports alive across a full GC when investigating lifetime leaks.
+For runtime changes, obtain the executable with `compiledExecutable` before
+timing `interpretExecutableProgram`. Compilation prepares addresses, captures,
+and evidence. Every interpreter call initializes a fresh invocation. Render an
+already computed value separately. Force execution results without rendering or
+traversing captured environments. Keep the composite measurement for comparison,
+and use RTS allocation, GC and retained-heap measurements alongside timings.
+Keep the relevant escaped values alive across a full GC when investigating
+lifetime leaks.
 
 Smoke mode executes one fast case
 for every group once without collecting meaningful timing:
@@ -279,9 +279,8 @@ families isolate these growth curves:
 | Wide constructor applications     | 32, 64, 128, 256 fields             | `compilation`, `runtime`, `whole-program` | `(<function>, (0, midpoint, last))` |
 | Capability candidate width        | 16, 32, 64, 128 candidates          | `compilation`, `runtime`, `whole-program` | last candidate index                |
 | Host-free opaque environments     | 64, 256, 1024, 4096 bindings        | `runtime`, `whole-program`                | `1`                                 |
-| Interleaved recursive groups      | 16, 32, 64, 128 groups              | `compilation`                             | `(1, True)`                         |
-| Recursive preview bursts          | 16, 32, 64, 128 groups              | `compilation`                             | `(1, True)`                         |
-| Recursive rebinding bursts        | 128, 256, 512, 1024                 | `compilation`                             | final rebound value                 |
+| Recursive components              | 16, 32, 64, 128 groups              | `compilation`                             | `(1, True)`                         |
+| Forward binding chains            | 128, 256, 512, 1024                 | `compilation`                             | chain length minus one              |
 | Constrained signatures            | 32, 64, 128, 256                    | `source-preparation`, `compilation`       | `(1, True)`                         |
 | Deferred constraint bursts        | 128, 256, 512, 1024                 | `compilation`                             | exact result list                   |
 | Deep nested lambdas               | 16, 32, 64, 128 levels              | `compilation`, `whole-program`            | `(1, depth)`                        |
@@ -486,13 +485,11 @@ Successful and runtime-failed evaluations produce reports; a runtime failure is
 marked failed and contains work collected before failure. Compilation failure
 does not start evaluation and therefore has no runtime report.
 
-The September 28 machine rewrite makes annotation unwrapping and deferred forcing
-explicit controls. Symbolic differentiation records 4,100 force controls; its
-former 4,000 limit was raised to 4,500. Tak records 1,042,094 force controls;
-its 1,030,000 limit was raised to 1,150,000. Tree transformations records 9,176;
-its 9,000 limit was raised to 10,000. Other ceilings remain unchanged. These
-counts are intentionally tied to machine work, not a fixed source-level operation
-count or an elapsed-time target.
+The September 28 machine rewrite made annotation unwrapping and deferred forcing
+explicit controls. The integration audit recorded 3,811 force controls for
+symbolic differentiation, 930,788 for Tak, and 8,172 for tree transformations.
+Those results fit the earlier ceilings of 4,000, 1,030,000, and 9,000, which are
+restored. These limits track interpreter work.
 
 The earlier operator-to-function migration rebased exceeded corpus and parser work
 ceilings from measured runs, with 10% headroom rounded up to two significant
@@ -558,30 +555,23 @@ boundaries. Pure sub-stages retain the same stable names as manual SCC frames in
 the `.prof` file; they do not manufacture eventlog intervals by changing pure
 compiler APIs or evaluation order.
 
-Stable stages are:
+Eventlog intervals include the following:
 
-| Stage                                     | Boundary                                                        |
-| ----------------------------------------- | --------------------------------------------------------------- |
-| `source-loading`                          | Read requested source text                                      |
-| `lexing`, `parsing`, `source-preparation` | Parse source syntax and validate source-unit metadata           |
-| `module-resolution`                       | Resolve one source unit against its published dependencies      |
-| `analysis`                                | Check and emit one dependency-ready module                      |
-| `type-inference`                          | Infer types at the public inference boundary                    |
-| `constraint-solving`                      | Solve accumulated type constraints                              |
-| `capability-solving`                      | Resolve capability requirements                                 |
-| `core-emission`                           | Close checked evidence and emit executable code during analysis |
-| `evaluation`                              | Execute Jazz evaluator work                                     |
-| `host-operation`                          | Invoke validated host effects                                   |
-| `diagnostic-rendering`                    | Render a user-facing diagnostic where measured                  |
+| Stage                | Boundary                                                       |
+| -------------------- | -------------------------------------------------------------- |
+| `source-loading`     | Read one named module source candidate                         |
+| `module-resolution`  | Resolve a prepared source against already-available interfaces |
+| `module-compilation` | Check a resolved module and lower it for executable builds     |
+| `evaluation`         | Execute one linked program and finish its runtime observations |
+| `host-operation`     | Invoke a validated host effect                                 |
 
-The integrated module-resolution interval includes source loading and preparation. Analysis
-includes its nested inference and semantic checks; these inclusive intervals must
-not be summed with their child intervals. Profiling-only forcing is not ordinary
-production work.
-
-Use the stage `.prof` file, rather than assuming every catalogue entry is an
-eventlog interval, to compare time and allocation for pure stages such as
-module resolution, static analysis, constraint solving, and capability solving.
+Lexing, parsing, and source preparation precede the module-resolution interval.
+Use the stage `.prof` file for pure cost centres such as `lexing`, `parsing`,
+`type-inference`, `constraint-solving`, `validation`, `core-emission`, and
+`diagnostic-rendering`. Validation covers late purity, pattern coverage, and
+warning completion. Inference still collects the facts those checks consume.
+Nested intervals and cost centres contribute to their parents' inclusive totals.
+Profiling builds additionally force selected phase results at the marker boundaries.
 For discovery below those stable frames, use the late-cost-centre hotspot
 preset:
 

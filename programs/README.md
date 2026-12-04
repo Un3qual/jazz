@@ -73,7 +73,7 @@ The version-1 feature vocabulary is:
   `queues`; and
 - `deterministic-runtime`.
 
-The benchmark groups are `parse-lower`, `analysis`, `compilation`,
+The benchmark groups are `source-preparation`, `compilation`,
 `runtime`, and `whole-program`. Only declare a group when the case is useful at
 that boundary. The corpus as a whole must cover every feature, workload class,
 and benchmark group.

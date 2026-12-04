@@ -12,6 +12,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Jazz.Benchmark.Metadata (BenchmarkEnvironmentCapture (captureTimeMode), BenchmarkTimeMode (..))
 import Jazz.Benchmark.ScaleCases
   ( CompilerScaleCase,
     CompilerScaleScenario (..),
@@ -37,6 +38,7 @@ import Jazz.Benchmark.Stages
   ( BenchmarkCommand (benchmarkCommandImplementations, benchmarkCommandSelectedCases, benchmarkCommandSelectedScaleCases),
     benchmarkIngredientsWithFinalizer,
     parseBenchmarkCommand,
+    runBenchmarkMainWithEnvironmentCapture,
   )
 import Jazz.Compiler.AST (Expr (..), FrontendPhase (Parsed), Literal (..), MatchRow (..), Pattern (..), Statement (..), parsedSourceBody)
 import Jazz.Compiler.BundledPrelude (Implementation (..), LibraryImplementations (..), defaultLibraryImplementations)
@@ -49,6 +51,8 @@ import Jazz.ProgramCorpus.Manifest (loadProgramCorpus, programCaseById, renderPr
 import Jazz.ProgramCorpus.Types (ProgramCase (..), ProgramCorpus (..))
 import Jazz.TestHarness (NamedTest, assertEqual, failTest, runTestSuite, testModulePath)
 import System.Directory (createDirectory, getTemporaryDirectory, removeFile, removePathForcibly)
+import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
 import Test.Tasty.Ingredients (tryIngredients)
@@ -89,6 +93,7 @@ tests =
     ("compilation uses module-aware imported interfaces", testModuleAwareCompilation),
     ("prepared module benchmarks defer work and rerun it on each invocation", testPreparedModuleBenchmarkReruns),
     ("runtime benchmarks reject unexpected results", testRuntimeResultValidation),
+    ("recorded benchmark clock follows Tasty option precedence", testRecordedBenchmarkClock),
     ("failed benchmark runs do not finalize recorded artifacts", testFailedBenchmarkDoesNotFinalizeArtifacts),
     ("successful benchmark runs finalize recorded artifacts once", testSuccessfulBenchmarkFinalizesArtifactsOnce)
   ]
@@ -103,6 +108,29 @@ instance IsTest SyntheticBenchmark where
           else testFailed "synthetic benchmark failure"
       )
   testOptions = pure []
+
+testRecordedBenchmarkClock :: IO ()
+testRecordedBenchmarkClock =
+  bracket
+    (lookupEnv "TASTY_TIME_MODE")
+    (maybe (unsetEnv "TASTY_TIME_MODE") (setEnv "TASTY_TIME_MODE"))
+    $ \_ -> do
+      setEnv "TASTY_TIME_MODE" "wall"
+      check WallBenchmarkTime []
+      check CpuBenchmarkTime ["--time-mode=cpu"]
+  where
+    check expected arguments = do
+      captured <- newIORef Nothing
+      let capture details = do
+            writeIORef captured (Just (captureTimeMode details))
+            exitSuccess
+      result <-
+        try $
+          runBenchmarkMainWithEnvironmentCapture
+            capture
+            (["--environment-label=clock-test", "--jazz-case=identifier-classifier", "--list-tests"] <> arguments)
+      assertEqual "capture exits without a timed run" (Left ExitSuccess) result
+      assertEqual "effective clock" (Just expected) =<< readIORef captured
 
 testFailedBenchmarkDoesNotFinalizeArtifacts :: IO ()
 testFailedBenchmarkDoesNotFinalizeArtifacts = do

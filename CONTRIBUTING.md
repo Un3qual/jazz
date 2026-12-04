@@ -164,8 +164,9 @@ To also compile documented Jazz fragments, run
 `bash scripts/check-public-docs.sh --jazz-bin "$(cabal list-bin jazz)"` after
 building Jazz and installing the website dependencies.
 
-Run commands inside `nix develop` so tool versions match CI. The CI entry points
-are also available locally:
+Run commands inside `nix develop` so tool versions match CI. Use
+`nix develop .#editor` to include the GHC-matched Haskell Language Server.
+The CI entry points are also available locally:
 
 - `scripts/ci/fast-compiler.sh` runs warning-clean, focused pull-request checks.
 - `scripts/ci/main-functional.sh` runs the complete ordinary test matrix.

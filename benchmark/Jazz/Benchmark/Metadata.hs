@@ -11,7 +11,7 @@ module Jazz.Benchmark.Metadata
     benchmarkBuildModeForProfiling,
     benchmarkEnvironmentJson,
     benchmarkRunIdentity,
-    benchmarkTimeModeFromArguments,
+    benchmarkTimeModeFromName,
     captureBenchmarkEnvironment,
     classifyProcessFact,
     createBenchmarkArtifactDirectory,
@@ -220,23 +220,6 @@ captureBenchmarkEnvironment capture = do
         environmentTimeMode = captureTimeMode capture,
         environmentRunTimestamp = captureRunTimestamp capture
       }
-
-benchmarkTimeModeFromArguments :: [String] -> Either Text BenchmarkTimeMode
-benchmarkTimeModeFromArguments = go CpuBenchmarkTime
-  where
-    go current arguments =
-      case arguments of
-        [] -> Right current
-        ["--time-mode"] -> Left "--time-mode requires a value"
-        "--time-mode" : value : remaining -> parseMode value >>= \timeMode -> go timeMode remaining
-        argument : remaining ->
-          case Text.stripPrefix "--time-mode=" (Text.pack argument) of
-            Just value -> parseMode (Text.unpack value) >>= \timeMode -> go timeMode remaining
-            Nothing -> go current remaining
-    parseMode value =
-      case benchmarkTimeModeFromName (Text.pack value) of
-        Just timeMode -> Right timeMode
-        Nothing -> Left ("unknown benchmark time mode: " <> Text.pack value)
 
 benchmarkBuildModeName :: BenchmarkBuildMode -> Text
 benchmarkBuildModeName buildMode =

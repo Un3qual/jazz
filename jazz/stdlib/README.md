@@ -61,8 +61,9 @@ syntax used by runtime rendering, while defaults are zero-like values.
 The prelude also exposes `filter`, `hd`, `tl`, target-named
 numeric conversions from `toInt8` through `toFloat64`, and the aliases `toInt`
 and `toFloat`. Use generic methods for shared collection behavior and qualified
-module functions for specialized operations. Kernel bridge names are implementation details and are visible
-only through explicit no-prelude compiler entry points.
+module functions for specialized operations. Kernel bridge names are visible
+with or without a Prelude. They are implementation details outside the public
+standard-library API.
 
 ## List
 

@@ -28,10 +28,10 @@ emitAlias! = emit!.
 
 Naming either `direct!` or `emitAlias!` without the final `!` is an `E1010`
 error. Callable classification uses checked declaration identities and types,
-including forward and recursive references. A failed enclosing expression still
-allows independent declarations to be checked. Checking a rejected body can stop
-before collecting further callable facts, so secondary marker diagnostics can be
-omitted. The restrictions above still apply to every otherwise well-typed body.
+including forward and recursive references. A type error can stop checking the
+module before callable facts have been collected, so secondary marker
+diagnostics can be omitted. The restrictions above still apply to every
+otherwise well-typed body.
 
 Marked scalar values remain valid: `n! = 1. n = n!.` is accepted. Applying the
 scalar, as in `n! 0`, produces the ordinary application type error `E2006`,

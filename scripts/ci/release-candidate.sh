@@ -56,14 +56,12 @@ require_path() {
   fi
 }
 
-pnpm --dir website install --frozen-lockfile
-bash scripts/check-docs.sh
+JAZZ_MAIN_PHASE=all bash scripts/ci/main-functional.sh
+
 find docs website -type f -name .DS_Store -delete
 pnpm --dir website run clear
-pnpm --dir website run build
 bash scripts/check-website.sh
 
-JAZZ_MAIN_PHASE=all bash scripts/ci/main-functional.sh
 bash scripts/ci/extended.sh
 
 cabal sdist all --output-directory="$JAZZ_RELEASE_SDIST_ROOT"

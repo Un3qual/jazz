@@ -158,17 +158,23 @@
         devShells.default = pkgs.mkShell {
           inputsFrom = [ jazzBase.env ];
           packages = with pkgs; [
-            # Keep HLS's bare GHC behind Jazz's package-wrapped compiler.
-            (writeShellScriptBin "haskell-language-server" ''
-              # Nix's ABI wrapper tries GHCup before PATH unless GHC_BIN is set.
-              export GHC_BIN="$(command -v ghc)"
-              exec ${hls}/bin/haskell-language-server "$@"
-            '')
             cabal-install
             ormolu
             hlint
             actionlint
           ] ++ documentationTools;
+        };
+
+        devShells.editor = pkgs.mkShell {
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = [
+            # Keep HLS's bare GHC behind Jazz's package-wrapped compiler.
+            (pkgs.writeShellScriptBin "haskell-language-server" ''
+              # Nix's ABI wrapper tries GHCup before PATH unless GHC_BIN is set.
+              export GHC_BIN="$(command -v ghc)"
+              exec ${hls}/bin/haskell-language-server "$@"
+            '')
+          ];
         };
 
         devShells.quality = pkgs.mkShell {

@@ -23,7 +23,7 @@ import Jazz.Benchmark.Metadata
     benchmarkArtifactPaths,
     benchmarkBuildModeForProfiling,
     benchmarkRunIdentity,
-    benchmarkTimeModeFromArguments,
+    benchmarkTimeModeFromName,
     captureBenchmarkEnvironment,
     createBenchmarkArtifactDirectory,
     validateEnvironmentLabel,
@@ -64,10 +64,11 @@ import Jazz.ProgramCorpus.Types
     WorkloadClass (FastWorkload),
   )
 import System.Environment (getArgs, withArgs)
+import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
-import Test.Tasty (defaultMainWithIngredients)
 import Test.Tasty.Bench
   ( Benchmark,
+    TimeMode,
     bench,
     benchIngredients,
     bgroup,
@@ -75,7 +76,9 @@ import Test.Tasty.Bench
     env,
     nfIO,
   )
-import Test.Tasty.Ingredients (Ingredient (..))
+import Test.Tasty.Ingredients (Ingredient (..), tryIngredients)
+import Test.Tasty.Options (lookupOption, showDefaultValue)
+import Test.Tasty.Runners (installSignalHandlers, parseOptions)
 
 data BenchmarkCommand = BenchmarkCommand
   { benchmarkCommandSmoke :: Bool,
@@ -253,17 +256,23 @@ runRecordedBenchmarks ::
   [Benchmark] ->
   IO ()
 runRecordedBenchmarks captureEnvironment benchmarkCommand environmentLabel corpusSchemaVersion packageRoot selectedCaseIdentifiers benchmarks = do
-  timeMode <-
-    fromEitherText
-      (benchmarkTimeModeFromArguments (benchmarkCommandForwardedArguments benchmarkCommand))
   (runIdentifier, runTimestamp) <- benchmarkRunIdentity
   let implementations = benchmarkCommandImplementations benchmarkCommand
+      arguments = benchmarkCommandForwardedArguments benchmarkCommand
+      testTree = bgroup "All" benchmarks
       resultRoot =
         case benchmarkCommandResultRoot benchmarkCommand of
           Nothing -> packageRoot </> "benchmark-results"
           Just configuredRoot -> configuredRoot
   artifactPaths <-
     fromEitherText (benchmarkArtifactPaths resultRoot environmentLabel runIdentifier)
+  let tastyArguments = arguments <> ["--csv=" <> benchmarkArtifactResultsCsv artifactPaths]
+  installSignalHandlers
+  options <- withArgs tastyArguments (parseOptions benchIngredients testTree)
+  -- Use the same parsed option for metadata and measurement.
+  timeMode <-
+    maybe (ioError (userError "could not record the effective benchmark time mode")) pure $
+      showDefaultValue (lookupOption options :: TimeMode) >>= benchmarkTimeModeFromName . Text.pack
   environment <-
     captureEnvironment
       BenchmarkEnvironmentCapture
@@ -277,19 +286,18 @@ runRecordedBenchmarks captureEnvironment benchmarkCommand environmentLabel corpu
             [ "--list-implementation=" <> Text.unpack (implementationName (listImplementation implementations)),
               "--stdlib-implementation=" <> Text.unpack (implementationName (stdlibImplementation implementations))
             ]
-              <> benchmarkCommandForwardedArguments benchmarkCommand,
+              <> arguments,
           captureTimeMode = timeMode,
           captureRunTimestamp = runTimestamp
         }
   createBenchmarkArtifactDirectory artifactPaths
-  withArgs
-    ( benchmarkCommandForwardedArguments benchmarkCommand
-        <> ["--csv=" <> benchmarkArtifactResultsCsv artifactPaths]
-    )
-    ( defaultMainWithIngredients
-        (benchmarkIngredientsWithFinalizer (finalizeRecordedBenchmarks artifactPaths environment))
-        (bgroup "All" benchmarks)
-    )
+  let ingredients = benchmarkIngredientsWithFinalizer (finalizeRecordedBenchmarks artifactPaths environment)
+  withArgs tastyArguments $
+    case tryIngredients ingredients options testTree of
+      Nothing -> ioError (userError "no benchmark ingredient agreed to run")
+      Just run -> do
+        successful <- run
+        if successful then exitSuccess else exitFailure
 
 selectedProgramCasePackageRoot :: [ProgramCase] -> IO FilePath
 selectedProgramCasePackageRoot programCases =
