@@ -128,9 +128,12 @@ def validate(root: Path, queue: dict) -> list[str]:
                     if identity in owners:
                         fail(context, f"duplicate id: {identity}")
                     owners[identity] = row
+                last_verified = row.get("last_verified", "")
                 try:
-                    date.fromisoformat(row.get("last_verified", ""))
+                    valid_date = date.fromisoformat(last_verified).isoformat() == last_verified
                 except (TypeError, ValueError):
+                    valid_date = False
+                if not valid_date:
                     fail(context, "last_verified must be a calendar date in YYYY-MM-DD form")
             if section == "blocked":
                 path(context, row.get("notes"), document=True)
@@ -190,7 +193,7 @@ def main(arguments: list[str]) -> int:
     try:
         with (root / ".codex/execution/queue.toml").open("rb") as source:
             failures = validate(root, tomllib.load(source))
-    except (OSError, tomllib.TOMLDecodeError) as error:
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         failures = [str(error)]
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)

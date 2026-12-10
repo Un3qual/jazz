@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -556,11 +557,14 @@ def main(arguments: list[str]) -> int:
     try:
         if directory_mode:
             directory = Path(arguments[1]).resolve()
-            files = {
-                path.relative_to(directory).as_posix()
-                for path in directory.rglob("*")
-                if path.is_file()
-            }
+            files = set()
+            for path in directory.rglob("*"):
+                name = path.relative_to(directory).as_posix()
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode):
+                    files.add(name)
+                elif not stat.S_ISDIR(mode):
+                    raise VerificationError(f"unexpected evidence entry type: {name}")
             verify_evidence_contents(
                 files, lambda name: (directory / name).read_bytes(), arguments[2]
             )

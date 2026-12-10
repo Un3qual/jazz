@@ -731,6 +731,35 @@ cp -R fixtures/docs/. website/build/
 
 
 class EvidenceVerifierTests(unittest.TestCase):
+    def test_directory_rejects_symlinks_and_special_entries(self) -> None:
+        for kind in ("symlink", "fifo"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                evidence = root / "evidence"
+                for name, contents in evidence_files().items():
+                    destination = evidence / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(contents)
+                if kind == "symlink":
+                    entry = evidence / "corpus/pass-one.txt"
+                    entry.rename(root / "pass-one.txt")
+                    entry.symlink_to(root / "pass-one.txt")
+                else:
+                    entry = evidence / "unexpected"
+                    os.mkfifo(entry)
+
+                result = subprocess.run(
+                    [sys.executable, str(VERIFY), "--evidence-directory", str(evidence), f"release-{VERSION}"],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(1, result.returncode)
+                self.assertIn(
+                    f"unexpected evidence entry type: {entry.relative_to(evidence).as_posix()}",
+                    result.stderr,
+                )
+
     def test_directory_and_archive_share_validation(self) -> None:
         verifier = runpy.run_path(str(VERIFY))
         for mutation in ("valid", "digest", "missing", "determinism", "label"):

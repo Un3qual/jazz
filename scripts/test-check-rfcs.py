@@ -65,6 +65,14 @@ class RfcCheckerTests(unittest.TestCase):
         result = self.run_checker()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
+    def test_symlinked_accepted_index_supplies_links(self) -> None:
+        index = self.root / "rfcs/README.md"
+        index.rename(self.root / "accepted-index.md")
+        index.symlink_to("../accepted-index.md")
+
+        result = self.run_checker()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
     def test_metadata_inside_a_fence_cannot_satisfy_rfc_header(self) -> None:
         path = self.root / "rfcs/accepted/0001-fixture.md"
         path.write_text(

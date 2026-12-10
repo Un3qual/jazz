@@ -75,20 +75,23 @@ function htmlFacts(source) {
     );
     const suppressed =
       inert || inertTags.has(node.tagName) || inertAttributes(attributes);
-    if (suppressed && !inert && node.sourceCodeLocation) {
-      hidden.push([
-        node.sourceCodeLocation.startOffset,
-        node.sourceCodeLocation.endOffset,
-      ]);
-    }
     if (!suppressed) {
       if (node.tagName === "a" && attributes.href !== undefined)
         links.push(attributes.href);
       if (/^h[1-6]$/u.test(node.tagName ?? "") && attributes.id)
         fragments.push(attributes.id);
     }
-    for (const child of node.childNodes ?? []) visit(child, suppressed);
-    if (node.content) visit(node.content, suppressed);
+    const location = node.sourceCodeLocation;
+    let end = Math.max(location?.endOffset ?? 0, location?.startTag?.endOffset ?? 0);
+    for (const child of node.childNodes ?? []) {
+      end = Math.max(end, visit(child, suppressed));
+    }
+    if (node.content) end = Math.max(end, visit(node.content, suppressed));
+    // parse5 may end an unclosed template before its parsed content ends.
+    const endOffset = location?.endTag ? location.endOffset : end;
+    if (suppressed && !inert && location)
+      hidden.push([location.startOffset, endOffset]);
+    return endOffset;
   }
   visit(parseFragment(source, { sourceCodeLocationInfo: true }));
   return { hidden, links, fragments };

@@ -57,12 +57,13 @@ class QueueTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module.validate(self.root, self.queue if queue is None else queue)
 
-    def run_cli(self, contents: str | None) -> subprocess.CompletedProcess[str]:
+    def run_cli(self, contents: str | bytes | None) -> subprocess.CompletedProcess[str]:
         script = self.root / "scripts/check-execution-queue.py"
         script.parent.mkdir(exist_ok=True)
         shutil.copyfile(CHECKER, script)
         if contents is not None:
-            (self.root / ".codex/execution/queue.toml").write_text(contents)
+            data = contents.encode("utf-8") if isinstance(contents, str) else contents
+            (self.root / ".codex/execution/queue.toml").write_bytes(data)
         return subprocess.run([sys.executable, str(script)], text=True, capture_output=True)
 
     def test_toml_is_the_only_machine_state(self) -> None:
@@ -77,12 +78,21 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(before, self.queue)
 
     def test_cli_rejects_missing_malformed_and_duplicate_toml(self) -> None:
-        for source in (None, "[broken", BASE + "curation_exhausted = true\n"):
+        for source in (None, "[broken", BASE + "curation_exhausted = true\n", b"\xff"):
             with self.subTest(source=source):
                 result = self.run_cli(source)
                 self.assertEqual(1, result.returncode)
                 self.assertIn("FAIL:", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_last_verified_requires_calendar_date_spelling(self) -> None:
+        for value in ("20261020", "2026-W43-2"):
+            with self.subTest(value=value):
+                self.queue["ready"][0]["last_verified"] = value
+                self.assertIn(
+                    "ready[1]: last_verified must be a calendar date in YYYY-MM-DD form",
+                    self.validate(),
+                )
 
     def test_required_fields_have_real_types_and_values(self) -> None:
         changes = {

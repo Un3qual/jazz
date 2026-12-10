@@ -118,3 +118,19 @@ test("hidden attributes and escaped CSS hide contracts but visible HTML links su
     assert.deepEqual(facts.fragments, []);
   }
 });
+
+test("unclosed inert elements mask their parsed content and preserve siblings", () => {
+  const template = inspectMarkdown(
+    "## Decision\n\n<template>\n\n<div>Hidden element</div>\n\n## Hidden heading\n\nHidden text\n",
+  );
+  assert.deepEqual(template.headings, ["## Decision"]);
+  assert.equal(template.sections["## Decision"], "");
+  assert(!template.rendered.includes("Hidden"));
+
+  const paragraph = inspectMarkdown(
+    "<p hidden>\n\nHidden text\n\n<div>Visible element</div>\n\n## Visible heading\n\nVisible text\n",
+  );
+  assert(!paragraph.rendered.includes("Hidden"));
+  assert.deepEqual(paragraph.headings, ["## Visible heading"]);
+  assert.equal(paragraph.sections["## Visible heading"], "Visible text");
+});

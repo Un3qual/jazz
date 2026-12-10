@@ -25,16 +25,23 @@ def checked_environment() -> dict[str, str]:
     return environment
 
 
+# Keep in sync with keywordSpelling in src/Jazz/Compiler/Keywords.hs.
 RESERVED_WORDS = {
     "module",
     "import",
     "as",
     "data",
     "value",
+    "type",
+    "constructor",
+    "class",
+    "impl",
+    "operator",
     "if",
     "then",
     "else",
     "case",
+    "of",
 }
 
 
@@ -77,14 +84,15 @@ def invalid_source_selection(violation: str) -> ParsedSourceSelection:
 
 
 def module_path_violation(module_path: str) -> str | None:
-    """Mirror Modules.Identity.parseModulePathText before filesystem lookup."""
+    """Mirror Modules.Identity.parseModulePath before filesystem lookup."""
     if not module_path:
         return "entry module path cannot be empty"
     segments = module_path.split("::")
     if any(not segment for segment in segments):
         return f"invalid entry module path '{module_path}': empty path segment"
     if not all(
-        (segment[0].isalpha() or segment[0] == "_")
+        segment not in RESERVED_WORDS
+        and (segment[0].isalpha() or segment[0] == "_")
         and all(
             character.isalnum() or character in {"_", "'", "!"}
             for character in segment[1:]

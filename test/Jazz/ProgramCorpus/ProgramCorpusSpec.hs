@@ -67,7 +67,7 @@ import System.Directory
     removePathForcibly,
     withCurrentDirectory,
   )
-import System.FilePath (takeExtension, (</>))
+import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 
 main :: IO ()
@@ -89,6 +89,7 @@ tests =
     ("reports case-path canonicalization failures as corpus violations", testCasePathCanonicalizationFailure),
     ("reports every missing corpus path", testMissingCorpusPaths),
     ("rejects a source symlink that escapes the corpus root", testSymlinkEscape),
+    ("rejects invalid entry module paths when loading the manifest", testInvalidEntryModulePath),
     ("loads and runs the checked-in identifier classifier", testIdentifierClassifier),
     ("covers the production-shaped corpus contract", testCheckedInCorpusCoverage),
     ("registers the full algorithmic workloads", testAlgorithmicWorkloads),
@@ -319,6 +320,27 @@ testSymlinkEscape =
           [EscapingCorpusPath "linked" EntrySourcePath "linked/Main.jz"]
           violations
       Right corpus -> failTest ("expected symlink escape violation, loaded " <> Text.pack (show corpus))
+
+testInvalidEntryModulePath :: IO ()
+testInvalidEntryModulePath =
+  withTemporaryDirectory $ \root -> do
+    let caseRoot = root </> "missing-case"
+    createDirectory caseRoot
+    TextIO.writeFile (caseRoot </> "expected.stdout") "0\n"
+    forM_ ["class/Main.jz", "Parent/1Main.jz", "Parent/invalid-name.jz", "Parent::Main.jz"] $
+      \entry -> do
+        let source = caseRoot </> entry
+        createDirectoryIfMissing True (takeDirectory source)
+        TextIO.writeFile source validMainSource
+        writeManifest root (Text.replace "Main.jz" (Text.pack entry) missingPathsManifest)
+        result <- loadProgramCorpusAt root
+        case result of
+          Left [violation] ->
+            assertEqual
+              "invalid entry module violation"
+              ("program case missing: entry source does not name a valid module: " <> Text.pack entry)
+              (renderProgramCorpusViolation violation)
+          other -> failTest ("expected one invalid entry module violation, got " <> Text.pack (show other))
 
 testIdentifierClassifier :: IO ()
 testIdentifierClassifier = do

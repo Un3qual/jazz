@@ -27,15 +27,13 @@ import Data.Aeson.Types (Parser, parseEither)
 import qualified Data.ByteString as ByteString
 import Data.Either (lefts, partitionEithers)
 import Data.List (find, group, sort, sortOn)
-import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import Jazz.Compiler.Modules.Identity (ModulePath, mkModulePath)
-import Jazz.Compiler.Name (mkIdentifier)
+import Jazz.Compiler.Modules.Identity (ModulePath, modulePathTextSegments, parseModulePath)
 import Jazz.ProgramCorpus.Types
 import System.Directory
   ( canonicalizePath,
@@ -249,17 +247,18 @@ validateCase corpusRoot document = do
         [ InvalidEntrySourceExtension identifier (programCaseDocumentEntrySource document)
         | takeExtension (programCaseDocumentEntrySource document) /= ".jz"
         ]
-      moduleViolations =
+      entryModuleResult =
         case (entryResult, moduleRootResult) of
-          (Right entryPath, Right moduleRoot)
-            | not (isContainedBy moduleRoot entryPath) ->
-                [ EntrySourceOutsideModuleRoot
-                    identifier
-                    (programCaseDocumentModuleRoot document)
-                    (programCaseDocumentEntrySource document)
-                ]
-          _ -> []
-      violations = valueViolations <> pathViolations <> extensionViolations <> moduleViolations
+          (Right entryPath, Right moduleRoot) ->
+            Just $
+              (\path -> (entryPath, moduleRoot, path))
+                <$> validateEntryModulePath document moduleRoot entryPath
+          _ -> Nothing
+      violations =
+        valueViolations
+          <> pathViolations
+          <> extensionViolations
+          <> maybe [] leftValue entryModuleResult
   pure
     ValidatedCase
       { validatedCaseViolations = violations,
@@ -273,8 +272,7 @@ validateCase corpusRoot document = do
             features
             benchmarks
             directoryResult
-            entryResult
-            moduleRootResult
+            entryModuleResult
             expectedResult
             expectedContentsResult
             violations
@@ -290,33 +288,47 @@ buildCase ::
   [FeatureTag] ->
   [BenchmarkGroup] ->
   Either ProgramCorpusViolation FilePath ->
-  Either ProgramCorpusViolation FilePath ->
-  Either ProgramCorpusViolation FilePath ->
+  Maybe (Either ProgramCorpusViolation (FilePath, FilePath, ModulePath)) ->
   Either ProgramCorpusViolation FilePath ->
   Either ProgramCorpusViolation Text ->
   [ProgramCorpusViolation] ->
   Maybe ProgramCase
-buildCase corpusRoot document terminationResult workloadResult features benchmarks directoryResult entryResult moduleRootResult expectedResult expectedContentsResult violations =
-  case (terminationResult, workloadResult, directoryResult, entryResult, moduleRootResult, expectedResult, expectedContentsResult) of
-    (Right termination, Right workload, Right directory, Right entrySource, Right moduleRoot, Right expectedPath, Right expectedContents)
-      | null violations ->
-          Just
-            ProgramCase
-              { programCaseIdentifier = programCaseDocumentIdentifier document,
-                programCasePackageRoot = takeDirectory corpusRoot,
-                programCaseDirectory = directory,
-                programCaseEntrySource = entrySource,
-                programCaseModuleRoot = moduleRoot,
-                programCaseEntryModulePath = modulePathFromFile moduleRoot entrySource,
-                programCaseExpectedTermination = termination,
-                programCaseExpectedStdoutPath = expectedPath,
-                programCaseExpectedStdout = expectedContents,
-                programCaseWorkload = workload,
-                programCaseFeatures = features,
-                programCaseBenchmarks = benchmarks,
-                programCaseBudgets = programCaseDocumentBudgets document
-              }
-    _ -> Nothing
+buildCase
+  corpusRoot
+  document
+  terminationResult
+  workloadResult
+  features
+  benchmarks
+  directoryResult
+  entryModuleResult
+  expectedResult
+  expectedContentsResult
+  violations
+    | Right termination <- terminationResult,
+      Right workload <- workloadResult,
+      Right directory <- directoryResult,
+      Just (Right (entrySource, moduleRoot, entryModulePath)) <- entryModuleResult,
+      Right expectedPath <- expectedResult,
+      Right expectedContents <- expectedContentsResult,
+      null violations =
+        Just
+          ProgramCase
+            { programCaseIdentifier = programCaseDocumentIdentifier document,
+              programCasePackageRoot = takeDirectory corpusRoot,
+              programCaseDirectory = directory,
+              programCaseEntrySource = entrySource,
+              programCaseModuleRoot = moduleRoot,
+              programCaseEntryModulePath = entryModulePath,
+              programCaseExpectedTermination = termination,
+              programCaseExpectedStdoutPath = expectedPath,
+              programCaseExpectedStdout = expectedContents,
+              programCaseWorkload = workload,
+              programCaseFeatures = features,
+              programCaseBenchmarks = benchmarks,
+              programCaseBudgets = programCaseDocumentBudgets document
+            }
+    | otherwise = Nothing
 
 validateDirectoryPath :: FilePath -> Text -> ProgramPathField -> FilePath -> FilePath -> IO (Either ProgramCorpusViolation FilePath)
 validateDirectoryPath = validatePath doesDirectoryExist
@@ -399,11 +411,25 @@ isContainedBy parent child =
   let relative = makeRelative parent child
    in not (isAbsolute relative) && not (pathEscapes relative)
 
-modulePathFromFile :: FilePath -> FilePath -> ModulePath
-modulePathFromFile moduleRoot entrySource =
-  mkModulePath (fmap (mkIdentifier . Text.pack) (NonEmpty.prependList directories (takeBaseName entrySource :| [])))
+validateEntryModulePath ::
+  ProgramCaseDocument ->
+  FilePath ->
+  FilePath ->
+  Either ProgramCorpusViolation ModulePath
+validateEntryModulePath document moduleRoot entrySource
+  | not (isContainedBy moduleRoot entrySource) =
+      Left (EntrySourceOutsideModuleRoot identifier (programCaseDocumentModuleRoot document) rawSource)
+  -- A literal :: in a filename must not stand for two filesystem segments.
+  | Right modulePath <- parseModulePath (Text.intercalate "::" segments),
+    NonEmpty.toList (modulePathTextSegments modulePath) == segments =
+      Right modulePath
+  | otherwise = Left (InvalidEntryModulePath identifier rawSource)
   where
-    directories = filter (`notElem` ["", "."]) (splitDirectories (takeDirectory (makeRelative moduleRoot entrySource)))
+    identifier = programCaseDocumentIdentifier document
+    rawSource = programCaseDocumentEntrySource document
+    relativeSource = makeRelative moduleRoot entrySource
+    directories = filter (`notElem` ["", "."]) (splitDirectories (takeDirectory relativeSource))
+    segments = map Text.pack (directories <> [takeBaseName relativeSource])
 
 findPackageRoot :: (FilePath -> IO FilePath) -> IO (Either ProgramCorpusViolation FilePath)
 findPackageRoot canonicalizeRoot = do
@@ -470,6 +496,8 @@ renderProgramCorpusViolation violation =
         <> " is outside module root "
         <> Text.pack moduleRoot
     InvalidEntrySourceExtension identifier entrySource -> casePrefix identifier <> "entry source must use .jz: " <> Text.pack entrySource
+    InvalidEntryModulePath identifier entrySource ->
+      casePrefix identifier <> "entry source does not name a valid module: " <> Text.pack entrySource
 
 casePrefix :: Text -> Text
 casePrefix identifier = "program case " <> identifier <> ": "

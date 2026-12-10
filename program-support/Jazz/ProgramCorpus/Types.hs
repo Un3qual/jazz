@@ -184,6 +184,7 @@ data ProgramCorpusViolation
   | UnreadableCorpusPath Text ProgramPathField FilePath Text
   | EntrySourceOutsideModuleRoot Text FilePath FilePath
   | InvalidEntrySourceExtension Text FilePath
+  | InvalidEntryModulePath Text FilePath
   deriving (Eq, Ord, Show)
 
 parseBenchmarkGroup :: Text -> Maybe BenchmarkGroup

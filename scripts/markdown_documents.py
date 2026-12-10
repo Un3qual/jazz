@@ -12,7 +12,7 @@ def inspect_documents(texts: dict[str, str]) -> dict:
         result = subprocess.run(
             ["node", str(PARSER)],
             input=json.dumps(texts),
-            text=True,
+            encoding="utf-8",
             capture_output=True,
             check=True,
         )

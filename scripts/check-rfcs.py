@@ -117,31 +117,33 @@ def validate_rfc(root: Path, candidate: Path, status: str, documents: dict) -> l
 
 def validate(root: Path) -> list[str]:
     texts = {}
+    violations: list[str] = []
+    index_name = "rfcs/README.md"
+    accepted_index = root / index_name
+    try:
+        texts[index_name] = accepted_index.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        violations.append(f"{index_name}: cannot read RFC index: {exc}")
     for path in (root / "rfcs").rglob("*"):
+        if path == accepted_index:
+            continue
         if path.is_file() and not path.is_symlink() and path.suffix.lower() in {".md", ".mdx"}:
             try:
                 texts[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
             except (OSError, UnicodeError):
                 pass  # Boundary validation below owns the file diagnostic.
     documents = inspect_documents(texts)
-    violations: list[str] = []
     rfc_number_owners: dict[str, str] = {}
     accepted_targets: set[str] = set()
-    accepted_index = root / "rfcs/README.md"
-    try:
-        accepted_index.read_text(encoding="utf-8")
-        normalized_index_targets = {
-            normalized
-            for target in documents.get("rfcs/README.md", {}).get("links", [])
-            if (normalized := normalized_index_target(target)) is not None
-        }
-        accepted_index_targets = {target.path for target in normalized_index_targets}
-        for target in normalized_index_targets:
-            if (violation := index_fragment_violation(root, target, documents)) is not None:
-                violations.append(violation)
-    except (OSError, UnicodeError) as exc:
-        violations.append(f"rfcs/README.md: cannot read RFC index: {exc}")
-        accepted_index_targets = set()
+    normalized_index_targets = {
+        normalized
+        for target in documents.get(index_name, {}).get("links", [])
+        if (normalized := normalized_index_target(target)) is not None
+    }
+    accepted_index_targets = {target.path for target in normalized_index_targets}
+    for target in normalized_index_targets:
+        if (violation := index_fragment_violation(root, target, documents)) is not None:
+            violations.append(violation)
 
     for directory_name, status in (
         ("rfcs/accepted", "Accepted"),
