@@ -1,0 +1,10 @@
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag(Int) {
+flag = \(itemValue) -> True.
+}.
+impl RuntimeFlag(Int32) {
+flag = \(itemValue) -> False.
+}.
+(RuntimeFlag::flag) ((\(x) -> x) 1).

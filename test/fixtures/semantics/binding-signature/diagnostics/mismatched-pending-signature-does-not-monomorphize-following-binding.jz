@@ -1,0 +1,4 @@
+x : Int.
+id = \(candidate) -> candidate.
+intValue = id 1.
+boolValue = id True.

@@ -1,0 +1,4 @@
+choose : @{Equatable(a)}: a -> b -> a.
+choose = \(x, y) -> x.
+intBool = choose 1 True.
+intInt = choose 2 3.

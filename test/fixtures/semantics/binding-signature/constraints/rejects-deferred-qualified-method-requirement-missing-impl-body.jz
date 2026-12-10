@@ -1,0 +1,5 @@
+class Equatable(a) {
+equals : a -> a -> Bool.
+}.
+same = \(x) -> Equatable::equals x x.
+result = same 1.

@@ -1,0 +1,14 @@
+class C(a) {
+m : a -> Bool.
+}.
+impl C(Int) {
+m = \(x) -> True.
+}.
+outer = {
+
+    f = if True then \(x) -> g x else g.
+    g = if False then \(y) -> C::m y else f.
+
+  1.
+}.
+outer.

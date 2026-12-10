@@ -14,17 +14,17 @@ module GenericLibrary {
   impl Mappable(Crate) { map = \(change, Crate x) -> Crate (change x). }.
   convert = \(change, values) -> map change values.
   change = \(x) -> x == 1.
-  result :: Result::Result(Text, Int).
+  result : Result::Result(Text, Int).
   result = Result::Ok 1.
   data Token = Token Int.
   impl Equatable(Token) { equals = \(left, right) -> True. }.
-  tokenResult :: Result::Result(Token, Token).
+  tokenResult : Result::Result(Token, Token).
   tokenResult = Result::Ok (Token 1).
-  tokenError :: Result::Result(Token, Int).
+  tokenError : Result::Result(Token, Int).
   tokenError = Result::Err (Token 1).
-  tokenSuccess :: Result::Result(Token, Int).
+  tokenSuccess : Result::Result(Token, Int).
   tokenSuccess = Result::Ok 1.
-  empty :: [Int].
+  empty : [Int].
   empty = [].
   reduceAll = \(values) -> Reduce::reduce (\(left, right) -> left - right) values.
   checks = [

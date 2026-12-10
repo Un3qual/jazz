@@ -19,60 +19,60 @@ module NonEmpty (
 
   data NonEmpty a = NonEmpty a [a].
 
-  singleton :: a -> NonEmpty(a).
+  singleton : a -> NonEmpty(a).
   singleton = \(item) -> NonEmpty item [].
 
-  fromList :: [a] -> Maybe::Maybe(NonEmpty(a)).
-  fromList = \(values) -> case values {
-    | [] -> Nothing
-    | [first | rest] -> Just (NonEmpty first rest)
+  fromList : [a] -> Maybe::Maybe(NonEmpty(a)).
+  fromList = \(values) -> case values of {
+    | [] -> Nothing.
+    | [first | rest] -> Just (NonEmpty first rest).
   }.
 
-  toList :: NonEmpty(a) -> [a].
-  toList = \(nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> List::prepend first rest
+  toList : NonEmpty(a) -> [a].
+  toList = \(nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> List::prepend first rest.
   }.
 
-  head :: NonEmpty(a) -> a.
-  head = \(nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> first
+  head : NonEmpty(a) -> a.
+  head = \(nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> first.
   }.
 
-  tail :: NonEmpty(a) -> [a].
-  tail = \(nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> rest
+  tail : NonEmpty(a) -> [a].
+  tail = \(nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> rest.
   }.
 
-  last :: NonEmpty(a) -> a.
-  last = \(nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> case List::last rest {
-      | Nothing -> first
-      | Just item -> item
-    }
+  last : NonEmpty(a) -> a.
+  last = \(nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> case List::last rest of {
+      | Nothing -> first.
+      | Just item -> item.
+    }.
   }.
 
-  prepend :: a -> NonEmpty(a) -> NonEmpty(a).
+  prepend : a -> NonEmpty(a) -> NonEmpty(a).
   prepend = \(item, nonEmpty) -> NonEmpty item (toList nonEmpty).
 
-  appendList :: NonEmpty(a) -> [a] -> NonEmpty(a).
-  appendList = \(nonEmpty, suffix) -> case nonEmpty {
-    | NonEmpty first rest -> NonEmpty first (List::append rest suffix)
+  appendList : NonEmpty(a) -> [a] -> NonEmpty(a).
+  appendList = \(nonEmpty, suffix) -> case nonEmpty of {
+    | NonEmpty first rest -> NonEmpty first (List::append rest suffix).
   }.
 
-  map :: (a -> b) -> NonEmpty(a) -> NonEmpty(b).
-  map = \(transform, nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> NonEmpty (transform first) (List::map transform rest)
+  map : (a -> b) -> NonEmpty(a) -> NonEmpty(b).
+  map = \(transform, nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> NonEmpty (transform first) (List::map transform rest).
   }.
 
-  length :: NonEmpty(a) -> Int.
+  length : NonEmpty(a) -> Int.
   length = \(nonEmpty) -> 1 + (List::length (tail nonEmpty)).
 
-  foldLeft :: (b -> a -> b) -> b -> NonEmpty(a) -> b.
-  foldLeft = \(combine, initial, nonEmpty) -> case nonEmpty {
-    | NonEmpty first rest -> List::foldLeft combine (combine initial first) rest
+  foldLeft : (b -> a -> b) -> b -> NonEmpty(a) -> b.
+  foldLeft = \(combine, initial, nonEmpty) -> case nonEmpty of {
+    | NonEmpty first rest -> List::foldLeft combine (combine initial first) rest.
   }.
 
-  foldRight :: (a -> b -> b) -> b -> NonEmpty(a) -> b.
+  foldRight : (a -> b -> b) -> b -> NonEmpty(a) -> b.
   foldRight = \(combine, initial, nonEmpty) -> List::foldRight combine initial (toList nonEmpty).
 
   impl @{Equatable(a)}: Equatable(NonEmpty(a)) {

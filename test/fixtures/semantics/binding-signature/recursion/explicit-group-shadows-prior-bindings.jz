@@ -1,0 +1,11 @@
+right = 42.
+{
+
+  left = \(x) -> right x.
+  right = \(x) -> if True then x else left x.
+
+a = left True.
+b = right 1.
+
+(left True, right 1).
+}.

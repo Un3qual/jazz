@@ -37,8 +37,8 @@ fi
 if ! python3 scripts/test-check-stdlib-api-docs.py; then
   fail "scripts/test-check-stdlib-api-docs.py reported standard-library API checker regressions"
 fi
-if ! python3 scripts/test-markdown-visibility.py; then
-  fail "scripts/test-markdown-visibility.py reported rendered Markdown visibility regressions"
+if ! node --test website/scripts/test-markdown.mjs; then
+  fail "website/scripts/test-markdown.mjs reported rendered Markdown visibility regressions"
 fi
 if ! python3 scripts/test-check-examples.py; then
   fail "scripts/test-check-examples.py reported executable-example checker regressions"

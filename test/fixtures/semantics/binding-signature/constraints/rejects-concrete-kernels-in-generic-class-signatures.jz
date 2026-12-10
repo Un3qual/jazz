@@ -1,0 +1,5 @@
+class Num(a) { }.
+impl Num(Bool) { }.
+addSelf : @{Num(a)}: a -> a.
+addSelf = \(x) -> __kernel_addInt64 x x.
+bad = addSelf True.

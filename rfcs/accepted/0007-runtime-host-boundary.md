@@ -7,7 +7,7 @@ Supersedes: Runtime-host and stack-safe evaluation decisions dated 2026-07-10 an
 ## Decision
 
 All effectful interpreter execution passes through a typed `RuntimeHost m`
-capability record owned by `src/Jazz/Compiler/RuntimeHost.hs`. The host provides
+capability record owned by `src/Jazz/Compiler/Runtime/Host.hs`. The host provides
 only:
 
 - strict UTF-8 file text reads and writes;

@@ -1,0 +1,9 @@
+data Pair a b = Pair a b.
+class Tag(a) { tag : a -> Bool. }.
+impl Tag(Int) { tag = \(x) -> True. }.
+impl Tag(Bool) { tag = \(x) -> False. }.
+impl @{Tag(a)}: Tag(Pair(a,b)) { tag = \(Pair x y) -> Tag::tag x. }.
+class @{Tag(a)}: Child(a) {}.
+impl @{Tag(b),Tag(a)}: Child(Pair(a,b)) {}.
+check : @{Child(a)}: a -> Bool.
+check = \(x) -> Tag::tag x. (check (Pair 1 True), check (Pair False 1)).

@@ -1,0 +1,2 @@
+x : @{Unknown(Int)}: Int.
+x = 1.

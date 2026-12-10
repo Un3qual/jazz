@@ -1,56 +1,95 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE TupleSections #-}
 
 -- | Declaration-local kind inference. Solved metadata never contains variables.
-module Jazz.Compiler.KindInference (inferDataKinds, inferSignatureKindsAt) where
+module Jazz.Compiler.KindInference
+  ( DataKindDeclaration,
+    KindFailure (..),
+    inferDataKinds,
+    inferSignatureKinds,
+  )
+where
 
-import Control.Monad (foldM, replicateM, unless, zipWithM_)
+import Control.Applicative ((<|>))
+import Control.DeepSeq (NFData)
+import Control.Monad (foldM, replicateM, zipWithM_)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, modify')
+import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, mapStateT, modify')
 import Data.Bifoldable (bifoldMap)
 import Data.Bifunctor (first, second)
 import Data.Foldable (toList)
 import Data.Graph (flattenSCC, stronglyConnComp)
+import Data.IntMap.Strict (IntMap)
+import qualified Data.IntMap.Strict as IntMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.Text (Text)
 import Data.Void (Void, absurd)
-import Jazz.Compiler.Name (ResolvedName, identifierText)
+import GHC.Generics (Generic)
+import Jazz.Compiler.Name (ResolvedName)
 import Jazz.Compiler.TypeRepresentation (Kind (..), SemanticType (..))
 
-newtype KindVariableId = KindVariableId Int deriving (Eq, Ord)
+newtype KindVariableId = KindVariableId Int
+  deriving stock (Eq, Generic, Ord, Show)
+  deriving anyclass (NFData)
 
-type KindCheck = StateT (Int, Map KindVariableId (Kind KindVariableId)) (Either Text)
+data KindFailure
+  = IncompatibleKinds (Kind KindVariableId) (Kind KindVariableId)
+  | InfiniteKind KindVariableId (Kind KindVariableId)
+  | UnknownKindConstructor ResolvedName
+  | UnboundKindVariable
+  deriving stock (Eq, Generic, Ord, Show)
+  deriving anyclass (NFData)
+
+type KindCheck = StateT (Int, IntMap (Kind KindVariableId)) (Either KindFailure)
 
 freshKind :: KindCheck (Kind KindVariableId)
 freshKind = do
   (next, _) <- get
-  modify' (\(_, substitution) -> (next + 1, substitution))
+  let !next' = next + 1
+  modify' (\(_, substitution) -> (next', substitution))
   pure (KindVariable (KindVariableId next))
 
 resolveKind :: Kind KindVariableId -> KindCheck (Kind KindVariableId)
 resolveKind kind = case kind of
   TypeKind -> pure TypeKind
   FunctionKind argument result -> FunctionKind <$> resolveKind argument <*> resolveKind result
-  KindVariable variable -> do
+  KindVariable (KindVariableId variable) -> do
     (_, substitution) <- get
-    maybe (pure kind) resolveKind (Map.lookup variable substitution)
+    maybe (pure kind) resolveKind (IntMap.lookup variable substitution)
+
+-- Unification exposes one constructor; recursive pairs handle their children.
+dereferenceKind :: Kind KindVariableId -> KindCheck (Kind KindVariableId)
+dereferenceKind kind = case kind of
+  KindVariable (KindVariableId variable) -> do
+    (_, substitution) <- get
+    maybe (pure kind) dereferenceKind (IntMap.lookup variable substitution)
+  _ -> pure kind
 
 unifyKinds :: Kind KindVariableId -> Kind KindVariableId -> KindCheck ()
 unifyKinds left right = do
-  resolvedLeft <- resolveKind left
-  resolvedRight <- resolveKind right
-  unless (resolvedLeft == resolvedRight) $ case (resolvedLeft, resolvedRight) of
+  resolvedLeft <- dereferenceKind left
+  resolvedRight <- dereferenceKind right
+  case (resolvedLeft, resolvedRight) of
+    (TypeKind, TypeKind) -> pure ()
+    (KindVariable leftVariable, KindVariable rightVariable)
+      | leftVariable == rightVariable -> pure ()
     (KindVariable variable, replacement) -> bind variable replacement
     (replacement, KindVariable variable) -> bind variable replacement
     (FunctionKind leftArgument leftResult, FunctionKind rightArgument rightResult) ->
       unifyKinds leftArgument rightArgument >> unifyKinds leftResult rightResult
-    _ -> lift (Left "a complete type and a type constructor are not interchangeable")
+    _ -> do
+      failure <- IncompatibleKinds <$> resolveKind resolvedLeft <*> resolveKind resolvedRight
+      lift (Left failure)
   where
-    bind variable replacement
-      | variable `elem` replacement = lift (Left "infinite constructor kind")
-      | otherwise = modify' (second (Map.insert variable replacement))
+    bind variable@(KindVariableId index) replacement = do
+      resolved <- resolveKind replacement
+      if variable `elem` resolved
+        then lift (Left (InfiniteKind variable resolved))
+        else modify' (second (IntMap.insert index resolved))
 
 fixedKind :: Kind KindVariableId -> KindCheck (Kind Void)
 fixedKind kind = defaultKind <$> resolveKind kind
@@ -59,12 +98,17 @@ fixedKind kind = defaultKind <$> resolveKind kind
     defaultKind (FunctionKind argument result) = FunctionKind (defaultKind argument) (defaultKind result)
     defaultKind KindVariable {} = TypeKind
 
-typeKind :: (Ord variable) => Map ResolvedName (Kind KindVariableId) -> Map variable (Kind KindVariableId) -> SemanticType ResolvedName variable -> KindCheck (Kind KindVariableId)
+typeKind ::
+  (Ord variable) =>
+  (nominal -> Either KindFailure (Kind KindVariableId)) ->
+  Map variable (Kind KindVariableId) ->
+  SemanticType nominal variable ->
+  KindCheck (Kind KindVariableId)
 typeKind constructors variables = infer
   where
     infer expression = case expression of
-      SemanticVariable variable -> maybe (lift (Left "unbound kind variable")) pure (Map.lookup variable variables)
-      SemanticNamedConstructor name -> maybe (lift (Left ("unknown type constructor '" <> identifierText name <> "'"))) pure (Map.lookup name constructors)
+      SemanticVariable variable -> maybe (lift (Left UnboundKindVariable)) pure (Map.lookup variable variables)
+      SemanticNamedConstructor name -> lift (constructors name)
       SemanticListConstructor -> pure (FunctionKind TypeKind TypeKind)
       SemanticApplication constructor argument -> do
         constructorKind <- infer constructor
@@ -77,40 +121,74 @@ typeKind constructors variables = infer
       _ -> pure TypeKind
     complete expression = infer expression >>= unifyKinds TypeKind
 
-inferSignatureKindsAt :: (Ord variable) => Map ResolvedName (Kind Void) -> Map variable (Kind Void) -> [(SemanticType ResolvedName variable, Kind variable)] -> Either Text (Map variable (Kind Void))
-inferSignatureKindsAt constructors known requirements = flip evalStateT (0, Map.empty) $ do
-  variables <- traverse (const freshKind) (Map.fromSet (const ()) (Set.fromList (concatMap (\(expression, expected) -> toList expression <> toList expected) requirements) <> Map.keysSet known))
-  mapM_ (\(variable, kind) -> maybe (pure ()) (unifyKinds (fmap absurd kind)) (Map.lookup variable variables)) (Map.toList known)
+inferSignatureKinds ::
+  (Ord variable) =>
+  (nominal -> Either KindFailure (Kind Void)) ->
+  [(origin, (SemanticType nominal variable, Kind variable))] ->
+  Either (origin, KindFailure) (Map variable (Kind Void))
+inferSignatureKinds _ [] = Right Map.empty
+inferSignatureKinds constructors requirements@((firstOrigin, _) : _) = flip evalStateT (0, IntMap.empty) $ do
+  let requiredVariables = foldMap (\(_, (expression, expected)) -> toList expression <> toList expected) requirements
+      allVariables = Set.fromList requiredVariables
+  variables <- withOrigin firstOrigin $ traverse (const freshKind) (Map.fromSet (const ()) allVariables)
   let expectedKind TypeKind = pure TypeKind
       expectedKind (FunctionKind argument result) = FunctionKind <$> expectedKind argument <*> expectedKind result
-      expectedKind (KindVariable variable) = maybe (lift (Left "unbound kind variable")) pure (Map.lookup variable variables)
+      expectedKind (KindVariable variable) =
+        maybe (lift (Left UnboundKindVariable)) pure (Map.lookup variable variables)
   mapM_
-    ( \(expression, expected) -> do
-        actual <- typeKind (fmap (fmap absurd) constructors) variables expression
+    ( \(origin, (expression, expected)) -> withOrigin origin $ do
+        actual <- typeKind (\name -> fmap (fmap absurd) (constructors name)) variables expression
         expectedKind expected >>= unifyKinds actual
     )
     requirements
-  traverse fixedKind variables
-
-inferDataKinds :: Map ResolvedName (Kind Void) -> [(ResolvedName, [Text], [SemanticType ResolvedName Text])] -> Either (ResolvedName, Text) (Map ResolvedName [Kind Void])
-inferDataKinds existing declarations = foldM inferGroup Map.empty groups
+  withOrigin firstOrigin (traverse fixedKind variables)
   where
-    groups = map flattenSCC (stronglyConnComp [(declaration, name, Set.toList (foldMap (bifoldMap Set.singleton (const Set.empty)) fields)) | declaration@(name, _, fields) <- declarations])
-    inferGroup solved [] = Right solved
-    inferGroup solved group@((name, _, _) : _) = do
-      kinds <- first (name,) (inferDataGroup (fmap (foldr FunctionKind TypeKind) solved <> existing) group)
-      pure (kinds <> solved)
+    withOrigin origin = mapStateT (first (origin,))
 
-inferDataGroup :: Map ResolvedName (Kind Void) -> [(ResolvedName, [Text], [SemanticType ResolvedName Text])] -> Either Text (Map ResolvedName [Kind Void])
-inferDataGroup existing declarations = flip evalStateT (0, Map.empty) $ do
-  skeletons <- traverse (\(name, parameters, _) -> (,) name <$> replicateM (length parameters) freshKind) declarations
+-- | Data name, ordered type parameters, and flattened constructor field types.
+type DataKindDeclaration variable = (ResolvedName, [variable], [SemanticType ResolvedName variable])
+
+-- Each SCC is solved and defaulted before its consumers, preserving the
+-- declaration-local defaulting boundary. Failure publishes no partial kind map.
+inferDataKinds ::
+  (Ord variable) =>
+  (ResolvedName -> Maybe (Kind Void)) ->
+  [DataKindDeclaration variable] ->
+  Either (ResolvedName, KindFailure) (Map ResolvedName [Kind Void])
+inferDataKinds inherited declarations = foldM inferGroup Map.empty groups
+  where
+    groups =
+      map flattenSCC $
+        stronglyConnComp
+          [declarationGraphNode declaration | declaration <- declarations]
+    inferGroup known group = (<> known) <$> inferDataGroup lookupKind group
+      where
+        lookupKind name = (foldr FunctionKind TypeKind <$> Map.lookup name known) <|> inherited name
+
+declarationGraphNode :: DataKindDeclaration variable -> (DataKindDeclaration variable, ResolvedName, [ResolvedName])
+declarationGraphNode declaration@(name, _, fields) =
+  (declaration, name, Set.toList (foldMap referencedConstructors fields))
+  where
+    referencedConstructors = bifoldMap Set.singleton (const Set.empty)
+
+inferDataGroup ::
+  (Ord variable) =>
+  (ResolvedName -> Maybe (Kind Void)) ->
+  [DataKindDeclaration variable] ->
+  Either (ResolvedName, KindFailure) (Map ResolvedName [Kind Void])
+inferDataGroup existing declarations = flip evalStateT (0, IntMap.empty) $ do
+  skeletons <- traverse allocateParameters declarations
   let parametersByName = Map.fromList skeletons
-      constructors = fmap (foldr FunctionKind TypeKind) parametersByName <> fmap (fmap absurd) existing
-  mapM_ (checkDeclaration constructors parametersByName) declarations
-  traverse (traverse fixedKind) parametersByName
+      recursive = fmap (foldr FunctionKind TypeKind) parametersByName
+      constructors name = Map.lookup name recursive <|> fmap (fmap absurd) (existing name)
+  zipWithM_ (checkDeclaration constructors) (map snd skeletons) declarations
+  Map.traverseWithKey (\name -> withOrigin name . traverse fixedKind) parametersByName
   where
-    checkDeclaration constructors parametersByName (name, parameters, fields) = do
-      let kinds = Map.findWithDefault [] name parametersByName
-          variables = Map.fromList (zip parameters kinds)
-      fieldKinds <- traverse (typeKind constructors variables) fields
-      zipWithM_ unifyKinds fieldKinds (repeat TypeKind)
+    withOrigin name = mapStateT (first (name,))
+    allocateParameters (name, parameters, _) =
+      (,) name <$> withOrigin name (replicateM (length parameters) freshKind)
+    checkDeclaration constructors kinds (name, parameters, fields) = withOrigin name $ do
+      let variables = Map.fromList (zip parameters kinds)
+          constructorKind target = maybe (Left (UnknownKindConstructor target)) Right (constructors target)
+      fieldKinds <- traverse (typeKind constructorKind variables) fields
+      mapM_ (`unifyKinds` TypeKind) fieldKinds

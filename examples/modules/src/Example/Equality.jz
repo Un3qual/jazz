@@ -1,6 +1,6 @@
 module Example::Equality (class Equal) {
   class Equal(a) {
-    equal :: a -> a -> Bool.
+    equal : a -> a -> Bool.
   }.
 
   impl Equal(Int) {

@@ -12,25 +12,20 @@ fail() {
   fail_count=$((fail_count + 1))
 }
 
-rendered_markdown() {
-  python3 "$SCRIPT_DIR/markdown_visibility.py" --preserve-inline-code "$1"
-}
-
 removed_identity_matches() {
   python3 -c '
 import re
 import sys
 from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from markdown_targets import decode_markdown_escapes_and_html_entities
+from html import unescape
+from string import punctuation
 
 pattern = re.compile(r"(jazz-next|jazz-hs|jazz2|jazznext)", re.IGNORECASE)
 paths = [Path("README.md"), *sorted(Path("docs").rglob("*.md"))]
 for path in paths:
     with path.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, 1):
-            decoded = decode_markdown_escapes_and_html_entities(line).rstrip("\r\n")
+            decoded = unescape(re.sub(r"\\([" + re.escape(punctuation) + r"])", r"\1", line)).rstrip("\r\n")
             if pattern.search(decoded):
                 print(f"{path.as_posix()}:{line_number}:{decoded}")
 ' "$SCRIPT_DIR"
@@ -68,10 +63,9 @@ fi
 
 rendered_root="$(mktemp -d "${TMPDIR:-/tmp}/jazz-authority.XXXXXX")"
 trap 'rm -r -- "$rendered_root"' EXIT
-governance_rendered="$rendered_root/governance.md"
-authority_rfc_rendered="$rendered_root/authority-rfc.md"
-rendered_markdown "$governance_file" > "$governance_rendered"
-rendered_markdown "$authority_rfc" > "$authority_rfc_rendered"
+node "$SCRIPT_DIR/../website/scripts/markdown.mjs" --render-cache "$rendered_root" "$governance_file" "$authority_rfc"
+governance_rendered="$rendered_root/inline-code/$governance_file"
+authority_rfc_rendered="$rendered_root/inline-code/$authority_rfc"
 
 require_pattern "$governance_rendered" "$governance_file" "public documentation authority" '^1\. curated public language and reference documentation;$'
 require_block "$governance_rendered" "$governance_file" "implementation and tests evidence" '^2\. current compiler, standard-library, and test behavior as implementation\r?\n[ \t]+evidence;$'

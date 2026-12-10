@@ -3,21 +3,45 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 
+CLI_OVERRIDE_ENV = (
+    "JAZZ_PRELUDE",
+    "JAZZ_WARNING_FLAGS",
+    "JAZZ_WARNING_ERROR_FLAGS",
+    "JAZZ_WARNING_CONFIG",
+)
+
+
+def checked_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    for name in CLI_OVERRIDE_ENV:
+        environment.pop(name, None)
+    environment["JAZZ_WARNING_CONFIG"] = os.devnull
+    return environment
+
+
+# Keep in sync with keywordSpelling in src/Jazz/Compiler/Keywords.hs.
 RESERVED_WORDS = {
     "module",
     "import",
     "as",
     "data",
     "value",
+    "type",
+    "constructor",
+    "class",
+    "impl",
+    "operator",
     "if",
     "then",
     "else",
     "case",
+    "of",
 }
 
 
@@ -36,10 +60,8 @@ RUNTIME_STATISTICS_OPTIONS = {
 }
 WARNING_CATEGORY_TOKENS = frozenset(
     {
-        "same-scope-rebinding",
         "shadowing-outer-scope",
         "unused-binding",
-        "deprecated-syntax",
     }
 )
 
@@ -61,14 +83,15 @@ def invalid_source_selection(violation: str) -> ParsedSourceSelection:
 
 
 def module_path_violation(module_path: str) -> str | None:
-    """Mirror ModuleResolver.parseModulePathText before filesystem lookup."""
+    """Mirror Modules.Identity.parseModulePath before filesystem lookup."""
     if not module_path:
         return "entry module path cannot be empty"
     segments = module_path.split("::")
     if any(not segment for segment in segments):
         return f"invalid entry module path '{module_path}': empty path segment"
     if not all(
-        (segment[0].isalpha() or segment[0] == "_")
+        segment not in RESERVED_WORDS
+        and (segment[0].isalpha() or segment[0] == "_")
         and all(
             character.isalnum() or character in {"_", "'", "!"}
             for character in segment[1:]
@@ -83,7 +106,7 @@ def module_path_violation(module_path: str) -> str | None:
 
 
 def warning_flag_violation(argument: str) -> str | None:
-    """Mirror WarningConfig.parseCliWarningDirective for manifest validation."""
+    """Mirror Diagnostics.Warnings.parseCliWarningDirective for manifest validation."""
     token = argument[2:].strip()
     if not token:
         return "empty warning token"

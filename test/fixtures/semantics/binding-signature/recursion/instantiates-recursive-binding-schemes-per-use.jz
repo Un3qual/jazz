@@ -1,0 +1,3 @@
+ choose = if True then \(x) -> x else choose.
+intValue = choose 1.
+boolValue = choose True.

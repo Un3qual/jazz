@@ -4,21 +4,20 @@ module Main (main) where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Jazz.Compiler.WarningConfig
+import Jazz.Compiler.Diagnostics.Catalog
+  ( WarningCategory (..),
+    diagnosticCodeText,
+    warningCode,
+    warningToken,
+  )
+import Jazz.Compiler.Diagnostics.Warnings
   ( WarningDirective (..),
     WarningSettings,
     isWarningEnabled,
     isWarningError,
     parseCliWarningDirective,
     parseWarningCategory,
-    resolveWarningSettings
-  )
-import Jazz.Compiler.DiagnosticCatalog
-  ( WarningCategory (..),
-    diagnosticCodeText,
-    warningCode,
-    warningHasAnalyzerEmitter,
-    warningToken
+    resolveWarningSettings,
   )
 import Jazz.TestHarness
   ( NamedTest,
@@ -26,7 +25,7 @@ import Jazz.TestHarness
     assertLeftContains,
     assertLeftDiagnosticCodeAndContains,
     assertRight,
-    runTestSuite
+    runTestSuite,
   )
 
 main :: IO ()
@@ -54,39 +53,32 @@ tests =
 testParseWarningCategoryKnown :: IO ()
 testParseWarningCategoryKnown =
   assertEqual
-    "same-scope-rebinding"
-    (Right SameScopeRebinding)
-    (parseWarningCategory "same-scope-rebinding")
+    "shadowing-outer-scope"
+    (Right ShadowingOuterScope)
+    (parseWarningCategory "shadowing-outer-scope")
 
 testParseWarningCategoryTextToken :: IO ()
 testParseWarningCategoryTextToken =
   let token :: Text
-      token = "same-scope-rebinding"
-   in
-    assertEqual
-      "same-scope-rebinding Text token"
-      (Right SameScopeRebinding)
-      (parseWarningCategory token)
+      token = "shadowing-outer-scope"
+   in assertEqual
+        "shadowing-outer-scope Text token"
+        (Right ShadowingOuterScope)
+        (parseWarningCategory token)
 
 testReservedWarningMetadataStable :: IO ()
 testReservedWarningMetadataStable = do
-  assertWarningMetadata ShadowingOuterScope "W0002" "shadowing-outer-scope" True
-  assertWarningMetadata UnusedBinding "W0003" "unused-binding" True
-  assertWarningMetadata DeprecatedSyntax "W0004" "deprecated-syntax" False
-  assertEqual "same-scope rebinding has analyzer emitter" True (warningHasAnalyzerEmitter SameScopeRebinding)
+  assertWarningMetadata ShadowingOuterScope "W0002" "shadowing-outer-scope"
+  assertWarningMetadata UnusedBinding "W0003" "unused-binding"
 
 testReservedWarningConfigParsing :: IO ()
 testReservedWarningConfigParsing =
   assertRight
     "warning config parsing"
-    (resolveWarningSettings [] Nothing Nothing (Just "shadowing-outer-scope\nunused-binding,deprecated-syntax\n"))
+    (resolveWarningSettings [] Nothing Nothing (Just "shadowing-outer-scope\nunused-binding\n"))
     ( \settings -> do
         assertCategoryState settings ShadowingOuterScope True False
         assertCategoryState settings UnusedBinding True False
-        assertCategoryState settings DeprecatedSyntax True False
-        assertEqual "shadowing analyzer emitter" True (warningHasAnalyzerEmitter ShadowingOuterScope)
-        assertEqual "unused analyzer emitter" True (warningHasAnalyzerEmitter UnusedBinding)
-        assertEqual "deprecated reserved emitter" False (warningHasAnalyzerEmitter DeprecatedSyntax)
     )
 
 testParseWarningCategoryUnknown :: IO ()
@@ -96,17 +88,17 @@ testParseWarningCategoryUnknown =
 testParseCliWarningDirectiveForms :: IO ()
 testParseCliWarningDirectiveForms = do
   assertEqual
-    "-Wsame-scope-rebinding"
-    (Right (EnableCategory SameScopeRebinding))
-    (parseCliWarningDirective "-Wsame-scope-rebinding")
+    "-Wshadowing-outer-scope"
+    (Right (EnableCategory ShadowingOuterScope))
+    (parseCliWarningDirective "-Wshadowing-outer-scope")
   assertEqual
-    "-Wno-same-scope-rebinding"
-    (Right (DisableCategory SameScopeRebinding))
-    (parseCliWarningDirective "-Wno-same-scope-rebinding")
+    "-Wno-shadowing-outer-scope"
+    (Right (DisableCategory ShadowingOuterScope))
+    (parseCliWarningDirective "-Wno-shadowing-outer-scope")
   assertEqual
-    "-Werror=same-scope-rebinding"
-    (Right (PromoteCategoryToError SameScopeRebinding))
-    (parseCliWarningDirective "-Werror=same-scope-rebinding")
+    "-Werror=shadowing-outer-scope"
+    (Right (PromoteCategoryToError ShadowingOuterScope))
+    (parseCliWarningDirective "-Werror=shadowing-outer-scope")
   assertEqual
     "-Werror"
     (Right PromoteAllEnabledToError)
@@ -121,10 +113,10 @@ testPrecedenceOrder =
   assertRight
     "resolve precedence"
     ( resolveWarningSettings
-        ["-Wsame-scope-rebinding"]
-        (Just "-same-scope-rebinding")
+        ["-Wshadowing-outer-scope"]
+        (Just "-shadowing-outer-scope")
         Nothing
-        (Just "same-scope-rebinding")
+        (Just "shadowing-outer-scope")
     )
     (\settings -> assertWarningState settings True False)
 
@@ -132,19 +124,17 @@ testCliPromoteCategoryStandalone :: IO ()
 testCliPromoteCategoryStandalone =
   assertRight
     "standalone -Werror promotion"
-    (resolveWarningSettings ["-Werror=same-scope-rebinding"] Nothing Nothing Nothing)
-    (\settings -> do
+    (resolveWarningSettings ["-Werror=shadowing-outer-scope"] Nothing Nothing Nothing)
+    ( \settings -> do
         assertWarningState settings True True
-        assertCategoryState settings ShadowingOuterScope False False
         assertCategoryState settings UnusedBinding False False
-        assertCategoryState settings DeprecatedSyntax False False
     )
 
 testPromoteAllEnabledToError :: IO ()
 testPromoteAllEnabledToError =
   assertRight
     "-Werror promotes enabled warnings"
-    (resolveWarningSettings ["-Wsame-scope-rebinding", "-Werror"] Nothing Nothing Nothing)
+    (resolveWarningSettings ["-Wshadowing-outer-scope", "-Werror"] Nothing Nothing Nothing)
     (\settings -> assertWarningState settings True True)
 
 testEnvErrorOverridesEnvWarning :: IO ()
@@ -153,8 +143,8 @@ testEnvErrorOverridesEnvWarning =
     "env error overrides env warning for same category"
     ( resolveWarningSettings
         []
-        (Just "-same-scope-rebinding")
-        (Just "same-scope-rebinding")
+        (Just "-shadowing-outer-scope")
+        (Just "shadowing-outer-scope")
         Nothing
     )
     (\settings -> assertWarningState settings True True)
@@ -171,7 +161,7 @@ testMalformedEnvWarningTokenList =
   assertLeftContains
     "malformed env warning token list"
     "empty warning token"
-    (resolveWarningSettings [] (Just "same-scope-rebinding,,unused-binding") Nothing Nothing)
+    (resolveWarningSettings [] (Just "shadowing-outer-scope,,unused-binding") Nothing Nothing)
 
 testUnknownCliCategory :: IO ()
 testUnknownCliCategory =
@@ -199,11 +189,11 @@ assertWarningState settings expectedEnabled expectedError = do
   assertEqual
     "enabled state"
     expectedEnabled
-    (isWarningEnabled settings SameScopeRebinding)
+    (isWarningEnabled settings ShadowingOuterScope)
   assertEqual
     "error state"
     expectedError
-    (isWarningError settings SameScopeRebinding)
+    (isWarningError settings ShadowingOuterScope)
 
 assertCategoryState :: WarningSettings -> WarningCategory -> Bool -> Bool -> IO ()
 assertCategoryState settings category expectedEnabled expectedError = do
@@ -216,8 +206,7 @@ assertCategoryState settings category expectedEnabled expectedError = do
     expectedError
     (isWarningError settings category)
 
-assertWarningMetadata :: WarningCategory -> Text -> Text -> Bool -> IO ()
-assertWarningMetadata category expectedCode expectedToken expectedEmitter = do
+assertWarningMetadata :: WarningCategory -> Text -> Text -> IO ()
+assertWarningMetadata category expectedCode expectedToken = do
   assertEqual ("warning code for " <> expectedToken) expectedCode (diagnosticCodeText (warningCode category))
   assertEqual ("warning token for " <> expectedToken) expectedToken (warningToken category)
-  assertEqual ("analyzer emitter for " <> expectedToken) expectedEmitter (warningHasAnalyzerEmitter category)

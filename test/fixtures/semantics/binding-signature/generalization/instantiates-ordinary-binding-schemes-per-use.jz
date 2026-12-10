@@ -1,0 +1,3 @@
+id = \(x) -> x.
+intValue = id 1.
+boolValue = id True.

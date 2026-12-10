@@ -1,0 +1,17 @@
+class RuntimeFlag(a) {
+flag : a -> Bool.
+}.
+impl RuntimeFlag(Int32) {
+flag = \(itemValue) -> True.
+}.
+impl RuntimeFlag(Int64) {
+flag = \(itemValue) -> False.
+}.
+headValue : Int.
+headValue = 1.
+tailValues : [Int64].
+tailValues = [2].
+case __kernel_listPrependRaw headValue tailValues of {
+| [] -> True.
+| [first | _] -> RuntimeFlag::flag first.
+}.

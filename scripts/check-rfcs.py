@@ -11,85 +11,13 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from markdown_targets import (
-    html_visible_text,
-    html_reference_targets,
-    rendered_heading_fragments,
-    unescape_markdown_punctuation,
-    used_reference_targets,
-    without_inert_html_subtrees,
-)
-from markdown_visibility import (
-    rendered_html_source_markdown,
-    rendered_prose_markdown,
-    visible_markdown,
-    without_indented_code_blocks,
-)
+from markdown_documents import inspect_documents
 
 
 RFC_NAME_RE = re.compile(r"^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 TITLE_RE = re.compile(r"^# RFC (\d{4}): .+$")
 DATE_RE = re.compile(r"^Date: (\d{4}-\d{2}-\d{2})$")
 REQUIRED_HEADINGS = ("## Decision", "## Context", "## Consequences")
-REFERENCE_DEFINITION_RE = re.compile(
-    r"^ {0,3}\[[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?"
-    r"(?:<[^>\n]+>|\S+)"
-    r"(?:[ \t]+|\n[ \t]*)?"
-    r"(?:\"[^\"\n]*\"|'[^'\n]*'|\([^\)\n]*\))?[ \t]*$",
-    re.MULTILINE,
-)
-MARKDOWN_LINK_RE = re.compile(
-    r"(?<!!)\[[^\]]+\]\((?:<([^>]+)>|([^\s)]+))(?:\s+[^)]*)?\)"
-)
-
-
-def visible_heading_lines(text: str) -> list[str]:
-    return [
-        line
-        for line in visible_markdown(text).splitlines()
-        if line.startswith("## ")
-    ]
-
-
-def required_section_body(text: str, heading: str) -> str | None:
-    structural_lines = visible_markdown(text).splitlines()
-    heading_lines = [
-        index for index, line in enumerate(structural_lines) if line == heading
-    ]
-    if len(heading_lines) != 1:
-        return None
-    start = heading_lines[0] + 1
-    end = next(
-        (
-            index
-            for index in range(start, len(structural_lines))
-            if structural_lines[index].startswith("## ")
-        ),
-        len(structural_lines),
-    )
-    rendered_body = "\n".join(
-        rendered_prose_markdown(text).splitlines()[start:end]
-    )
-    visible_body = without_inert_html_subtrees(rendered_body)
-    without_definitions = REFERENCE_DEFINITION_RE.sub("", visible_body)
-    return html_visible_text(without_definitions).strip()
-
-
-def visible_link_targets(text: str) -> set[str]:
-    visible = without_indented_code_blocks(
-        without_inert_html_subtrees(visible_markdown(text))
-    )
-    targets = {
-        match.group(1) or match.group(2)
-        for match in MARKDOWN_LINK_RE.finditer(visible)
-    }
-    targets.update(used_reference_targets(visible))
-    targets.update(
-        html_reference_targets(
-            rendered_html_source_markdown(text)
-        )
-    )
-    return targets
 
 
 @dataclass(frozen=True)
@@ -100,7 +28,6 @@ class IndexTarget:
 
 
 def normalized_index_target(target: str) -> IndexTarget | None:
-    target = unescape_markdown_punctuation(target)
     parsed = urlsplit(target)
     if parsed.scheme or parsed.netloc or not parsed.path:
         return None
@@ -115,7 +42,7 @@ def normalized_index_target(target: str) -> IndexTarget | None:
     )
 
 
-def index_fragment_violation(root: Path, target: IndexTarget) -> str | None:
+def index_fragment_violation(root: Path, target: IndexTarget, documents: dict) -> str | None:
     if not target.fragment:
         return None
     rfc_root = (root / "rfcs").resolve()
@@ -126,11 +53,11 @@ def index_fragment_violation(root: Path, target: IndexTarget) -> str | None:
         return None
     if candidate.suffix.casefold() not in {".md", ".mdx"} or not candidate.is_file():
         return None
-    try:
-        target_text = candidate.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+    if candidate.relative_to(root).as_posix() not in documents:
         return None
-    if target.fragment in rendered_heading_fragments(target_text):
+    if target.fragment in documents.get(candidate.relative_to(root).as_posix(), {}).get(
+        "fragments", []
+    ):
         return None
     return f"rfcs/README.md: link fragment does not exist: {target.raw}"
 
@@ -164,7 +91,7 @@ def validate_metadata(path: str, lines: list[str], status: str) -> list[str]:
     return violations
 
 
-def validate_rfc(root: Path, candidate: Path, status: str) -> list[str]:
+def validate_rfc(root: Path, candidate: Path, status: str, documents: dict) -> list[str]:
     display = candidate.relative_to(root).as_posix()
     if candidate.is_symlink() or not candidate.is_file():
         return [f"{display}: RFC must be a regular file"]
@@ -173,44 +100,50 @@ def validate_rfc(root: Path, candidate: Path, status: str) -> list[str]:
     except (OSError, UnicodeError) as exc:
         return [f"{display}: cannot read UTF-8 RFC: {exc}"]
     violations = validate_metadata(display, text.splitlines(), status)
-    headings = visible_heading_lines(text)
+    facts = documents.get(display, {})
+    headings = facts.get("headings", [])
     positions: list[int] = []
     for heading in REQUIRED_HEADINGS:
         if headings.count(heading) != 1:
             violations.append(f"{display}: missing required heading: {heading}")
         else:
             positions.append(headings.index(heading))
-            if not required_section_body(text, heading):
-                violations.append(
-                    f"{display}: required section is empty: {heading}"
-                )
+            if not facts.get("sections", {}).get(heading):
+                violations.append(f"{display}: required section is empty: {heading}")
     if len(positions) == len(REQUIRED_HEADINGS) and positions != sorted(positions):
         violations.append(f"{display}: required headings are out of order")
     return violations
 
 
 def validate(root: Path) -> list[str]:
+    texts = {}
     violations: list[str] = []
+    index_name = "rfcs/README.md"
+    accepted_index = root / index_name
+    try:
+        texts[index_name] = accepted_index.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        violations.append(f"{index_name}: cannot read RFC index: {exc}")
+    for path in (root / "rfcs").rglob("*"):
+        if path == accepted_index:
+            continue
+        if path.is_file() and not path.is_symlink() and path.suffix.lower() in {".md", ".mdx"}:
+            try:
+                texts[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                pass  # Boundary validation below owns the file diagnostic.
+    documents = inspect_documents(texts)
     rfc_number_owners: dict[str, str] = {}
     accepted_targets: set[str] = set()
-    accepted_index = root / "rfcs/README.md"
-    try:
-        normalized_index_targets = {
-            normalized
-            for target in visible_link_targets(
-                accepted_index.read_text(encoding="utf-8")
-            )
-            if (normalized := normalized_index_target(target)) is not None
-        }
-        accepted_index_targets = {
-            target.path for target in normalized_index_targets
-        }
-        for target in normalized_index_targets:
-            if (violation := index_fragment_violation(root, target)) is not None:
-                violations.append(violation)
-    except (OSError, UnicodeError) as exc:
-        violations.append(f"rfcs/README.md: cannot read RFC index: {exc}")
-        accepted_index_targets = set()
+    normalized_index_targets = {
+        normalized
+        for target in documents.get(index_name, {}).get("links", [])
+        if (normalized := normalized_index_target(target)) is not None
+    }
+    accepted_index_targets = {target.path for target in normalized_index_targets}
+    for target in normalized_index_targets:
+        if (violation := index_fragment_violation(root, target, documents)) is not None:
+            violations.append(violation)
 
     for directory_name, status in (
         ("rfcs/accepted", "Accepted"),
@@ -230,9 +163,7 @@ def validate(root: Path) -> list[str]:
                 continue
             name_match = RFC_NAME_RE.fullmatch(candidate.name)
             if name_match is None:
-                violations.append(
-                    f"{candidate.relative_to(root).as_posix()}: invalid RFC filename"
-                )
+                violations.append(f"{candidate.relative_to(root).as_posix()}: invalid RFC filename")
                 continue
             display = candidate.relative_to(root).as_posix()
             number = name_match.group(1)
@@ -244,19 +175,15 @@ def validate(root: Path) -> list[str]:
                     f"{display}: duplicate RFC number {number}; "
                     f"already used by {previous_owner}"
                 )
-            violations.extend(validate_rfc(root, candidate, status))
+            violations.extend(validate_rfc(root, candidate, status, documents))
             if status == "Accepted":
                 target = f"accepted/{candidate.name}"
                 accepted_targets.add(target)
                 if target not in accepted_index_targets:
-                    violations.append(
-                        f"rfcs/README.md: missing accepted RFC index entry: {target}"
-                    )
+                    violations.append(f"rfcs/README.md: missing accepted RFC index entry: {target}")
     for target in sorted(accepted_index_targets):
         if target.startswith("accepted/") and target not in accepted_targets:
-            violations.append(
-                f"rfcs/README.md: stale accepted RFC index entry: {target}"
-            )
+            violations.append(f"rfcs/README.md: stale accepted RFC index entry: {target}")
     return sorted(set(violations))
 
 

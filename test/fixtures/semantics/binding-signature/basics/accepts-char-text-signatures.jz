@@ -1,0 +1,5 @@
+character : Char.
+character = 'a'.
+message : Text.
+message = "Jazz".
+(message, character).

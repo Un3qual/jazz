@@ -1,0 +1,12 @@
+class Choice(a) {
+pick : a -> Bool.
+}.
+impl Choice(Int) {
+pick = \(candidate) -> True.
+}.
+impl Choice(Bool) {
+pick = \(candidate) -> False.
+}.
+result : Bool.
+result = ($) Choice::pick True.
+result.

@@ -1,0 +1,13 @@
+class Equatable(a) {
+equals : a -> a -> Bool.
+}.
+impl Equatable(Float) {
+equals = __kernel_equalsFloat64.
+}.
+left : Float.
+left = 1.5.
+right : Float.
+right = 2.25.
+result : Bool.
+result = Equatable::equals left right.
+result.

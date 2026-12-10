@@ -21,19 +21,19 @@ leaves older queue values valid.
 ### `empty`
 
 ```jazz jazz-signature
-empty :: Queue(a).
+empty : Queue(a).
 ```
 
 ### `singleton`
 
 ```jazz jazz-signature
-singleton :: a -> Queue(a).
+singleton : a -> Queue(a).
 ```
 
 ### `fromList`
 
 ```jazz jazz-signature
-fromList :: [a] -> Queue(a).
+fromList : [a] -> Queue(a).
 ```
 
 Constructs a queue whose FIFO order matches the input order in `O(n)` time.
@@ -41,7 +41,7 @@ Constructs a queue whose FIFO order matches the input order in `O(n)` time.
 ### `toList`
 
 ```jazz jazz-signature
-toList :: Queue(a) -> [a].
+toList : Queue(a) -> [a].
 ```
 
 Returns values from oldest to newest in `O(n)`.
@@ -49,13 +49,13 @@ Returns values from oldest to newest in `O(n)`.
 ### `size`
 
 ```jazz jazz-signature
-size :: Queue(a) -> Int.
+size : Queue(a) -> Int.
 ```
 
 ### `isEmpty`
 
 ```jazz jazz-signature
-isEmpty :: Queue(a) -> Bool.
+isEmpty : Queue(a) -> Bool.
 ```
 
 ## Updating and observing
@@ -63,13 +63,13 @@ isEmpty :: Queue(a) -> Bool.
 ### `enqueue`
 
 ```jazz jazz-signature
-enqueue :: Queue(a) -> a -> Queue(a).
+enqueue : Queue(a) -> a -> Queue(a).
 ```
 
 ### `enqueueAll`
 
 ```jazz jazz-signature
-enqueueAll :: Queue(a) -> [a] -> Queue(a).
+enqueueAll : Queue(a) -> [a] -> Queue(a).
 ```
 
 Adds values at the rear in list order. Enqueueing `m` values is `O(m)`.
@@ -77,7 +77,7 @@ Adds values at the rear in list order. Enqueueing `m` values is `O(m)`.
 ### `peek`
 
 ```jazz jazz-signature
-peek :: Queue(a) -> Maybe::Maybe(a).
+peek : Queue(a) -> Maybe::Maybe(a).
 ```
 
 Returns the oldest value as `Just`, or `Nothing` for an empty queue.
@@ -89,7 +89,7 @@ that `O(n)` work.
 ### `dequeue`
 
 ```jazz jazz-signature
-dequeue :: Queue(a) -> Maybe::Maybe((a, Queue(a))).
+dequeue : Queue(a) -> Maybe::Maybe((a, Queue(a))).
 ```
 
 Returns the oldest value and the remaining queue, or `Nothing` when empty. A
@@ -101,7 +101,7 @@ single call may spend `O(n)` normalizing the rear. `dequeue` is amortized
 ### `map`
 
 ```jazz jazz-signature
-map :: Queue(a) -> (a -> b) -> Queue(b).
+map : Queue(a) -> (a -> b) -> Queue(b).
 ```
 
 Transforms every value and preserves FIFO order in the returned queue. Callback
@@ -110,7 +110,7 @@ evaluation order is not guaranteed. This is `O(n)` plus callback work.
 ### `foldLeft`
 
 ```jazz jazz-signature
-foldLeft :: Queue(a) -> b -> (b -> a -> b) -> b.
+foldLeft : Queue(a) -> b -> (b -> a -> b) -> b.
 ```
 
 Folds from oldest to newest, beginning with the supplied accumulator. This is
@@ -119,7 +119,7 @@ Folds from oldest to newest, beginning with the supplied accumulator. This is
 ### `foldRight`
 
 ```jazz jazz-signature
-foldRight :: Queue(a) -> b -> (a -> b -> b) -> b.
+foldRight : Queue(a) -> b -> (a -> b -> b) -> b.
 ```
 
 Folds from newest to oldest, beginning with the supplied terminal value. This

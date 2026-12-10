@@ -1,344 +1,423 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main (main) where
 
-import qualified Data.Map as Map
-import Data.Maybe (listToMaybe)
+import Control.Monad (forM_)
+import Data.Foldable (toList)
+import qualified Data.IntSet as IntSet
+import Data.List (elemIndex)
+import qualified Data.Map.Lazy as Map
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Jazz.Compiler.AST
-  ( CoreNode (..),
-    CorePhase (Lowered, Resolved),
-    Expr (..),
-    Statement (..),
-    expressionNode,
-  )
-import Jazz.Compiler.CoreIdentity (ResolvedNodeFacts (..), ResolvedReference (..))
+import Jazz.Compiler.CheckedSyntax (CheckedScope (checkedActions))
+import Jazz.Compiler.Checking (checkResolvedModule, checkedModuleScope)
+import Jazz.Compiler.Checking.Result (CheckResult (..))
+import Jazz.Compiler.Diagnostics (diagnosticSummary)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
-import Jazz.Compiler.ModuleExports (exportInventory)
-import Jazz.Compiler.ModuleResolver.Names (resolveStandaloneExprNames)
-import Jazz.Compiler.Name
-  ( UnresolvedName,
-    identifierText,
-    mkIdentifier,
-    operatorBindingName,
-    sourceName,
+import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
+import Jazz.Compiler.Driver (PreludeSource (PreludeAbsent), buildSourceProgram, compileErrors, compileSource, defaultCompilerOptions, runCompileErrors, runOutput, runRuntimeErrors, runSource)
+import Jazz.Compiler.Identity (BinderId (..), Declaration (..), ResolvedBinder (..), ResolvedReference (..), binderIdentity, selectedReference)
+import Jazz.Compiler.LexicalScope (ReferenceSummary (..), reachableScopeBindingIds, summarizeScope)
+import Jazz.Compiler.Modules.Compiler (BuildResult (..))
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Interface (emptyCompileInputs)
+import Jazz.Compiler.Modules.Resolved
+  ( ResolvedModule,
+    resolvedModuleScope,
   )
-import Jazz.Compiler.Parser (parseSurfaceProgram)
-import Jazz.Compiler.Parser.Lower (lowerSurfaceExpr)
-import Jazz.Compiler.RecursiveBindings
-  ( PreparedRecursiveScope,
-    buildRecursiveScopeFacts,
-    collectBindingNames,
-    freeVarsExprWithBound,
-    freeVarsScopeWithBound,
-    inferRecursiveGroupsOrdered,
-    inferSelfRecursiveBindings,
-    prepareResolvedScope,
-    preparedRecursiveScopeBindingNames,
-    preparedRecursiveScopeGroups,
-    preparedRecursiveScopeStatements,
-    recursiveScopeBindingNames,
-    recursiveScopeGroups,
-  )
-import Jazz.TestHarness (NamedTest, assertEqual, runTestSuite)
+import Jazz.Compiler.Modules.Runtime (compiledExecutable)
+import Jazz.Compiler.Name (identifierText, resolvedNameIdentifier)
+import Jazz.Compiler.Parser (parseSourceUnit)
+import Jazz.Compiler.Runtime.Executable
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
+import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.TestCore (SourceEntry (..), resolveFixture, sourceEntries)
+import Jazz.TestHarness (NamedTest, assertContains, assertEqual, assertSingleDiagnosticCode, assertSingleDiagnosticContains, noPreludeOptions, runTestSuite)
 
 main :: IO ()
 main = runTestSuite "RecursiveBindings" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("collect binding names keeps let declaration indices", testCollectBindingNames),
-    ("recursive scope facts own binding names and ordered groups together", testRecursiveScopeFacts),
-    ("prepared recursive scopes own exact statements and derived maps", testPreparedRecursiveScope),
-    ("resolved lambdas own nested capture candidates", testLambdaCapturePlans),
-    ("resolved captures preserve first occurrence order", testLambdaCaptureOrder),
-    ("free vars treat lambda parameters as bound", testFreeVarsLambdaParameterBound),
-    ("ordinary binding initializers keep their own name free", testFreeVarsScopeKeepsOrdinaryInitializerNameFree),
-    ("ordinary binding initializers resolve an outer same-name binding", testFreeVarsScopeResolvesOuterInitializerName),
-    ("ordinary rebinding initializers resolve the nearest prior local binding", testFreeVarsScopeResolvesPriorLocalInitializerName),
+  [ ("scope-wide values support forward references, signatures, and automatic recursion", testScopeWideValues),
+    ("scope preparation rejects duplicate declarations and orphan signatures", testScopeDeclarations),
+    ("obvious initialization cycles fail statically while dynamic cycles use the runtime guard", testInitializationCycles),
+    ("dictionary-backed initializers only participate when demanded", testDeferredInitializationCycles),
+    ("scopes retain recursive groups and checked source execution order", testPreparedScope),
+    ("closed scope uses answer covered queries without revisiting the graph", testClosedScopeUses),
+    ("scope reachability retains only pending rows without forcing an unused graph", testRemainingScopeUses),
+    ("identical statement spans retain distinct source actions", testIdenticalStatementSpans),
+    ("prepared closures retain only their executable dependencies", testLambdaCapturePlans),
     ("recursive groups keep singleton self-recursive bindings", testRecursiveGroupsKeepSingletonSelfRecursion),
     ("recursive groups keep top-level self-recursive lambdas", testRecursiveGroupsKeepTopLevelSelfRecursiveLambda),
-    ("recursive groups keep top-level mutually recursive lambdas", testRecursiveGroupsKeepTopLevelMutualLambdas),
-    ("recursive groups ignore same-name non-alias references", testRecursiveGroupsIgnoreSameNameNonAliasReference),
-    ("recursive groups ignore mixed alias and eager self wrapper branches", testRecursiveGroupsIgnoreMixedAliasAndEagerSelfWrapper),
-    ("recursive groups ignore eager block statements before alias terminal", testRecursiveGroupsIgnoreEagerBlockStatementsBeforeAliasTerminal),
-    ("recursive groups ignore eager self use before an unrelated callable result", testRecursiveGroupsIgnoreEagerSelfBeforeCallableResult),
-    ("recursive groups keep pattern binders from resolving through prior callables", testRecursiveGroupsRespectPatternBinderFunctionShadowing),
-    ("recursive groups resolve aliases in their definition-site pattern scope", testRecursiveGroupsRespectAliasDefinitionPatternScope),
-    ("recursive groups keep a callable pattern case with a guarded self-reference", testRecursiveGroupsKeepCallablePatternGuardSelfReference),
-    ("recursive groups follow a block alias to the nearest prior callable rebinding", testRecursiveGroupsFollowPriorBlockCallableRebinding),
-    ("recursive groups follow forward aliases within a nested recursive group", testRecursiveGroupsFollowNestedRecursiveForwardAlias),
-    ("recursive groups reject ordinary nested forward callable aliases", testRecursiveGroupsRejectNestedNonRecursiveForwardAlias),
-    ("recursive groups use the latest callable block rebinding", testRecursiveGroupsUseLatestBlockCallableRebinding),
-    ("recursive groups let a scalar block rebinding hide a prior callable", testRecursiveGroupsPreferLatestScalarBlockRebinding),
-    ("recursive groups ignore eager self operator use in a conditional", testRecursiveGroupsIgnoreEagerOperatorConditional),
-    ("recursive groups retain alias-only operator self cycles", testRecursiveGroupsKeepAliasOnlyOperatorSelfCycle),
     ("recursive groups suppress singleton self edge when outer binding exists", testRecursiveGroupsPreferOuterBindingForSingletonName),
-    ("nested local self recursion stays local to the block", testFreeVarsScopeKeepsNestedSelfRecursionLocal),
-    ("nested block SCC free vars stay local to the block", testFreeVarsScopeKeepsNestedRecursivePeersLocal),
-    ("nested ordinary initializers retain enclosing mutual recursion", testRecursiveGroupsKeepNestedInitializerMutualRecursion),
-    ("nested aliases resolve a nearest prior outer declaration", testRecursiveGroupsKeepNestedPriorOuterAliasMutualRecursion),
-    ("nested conditional aliases resolve a nearest prior outer declaration", testRecursiveGroupsKeepNestedPriorOuterConditionalAliasMutualRecursion),
-    ("nested aliases without an outer declaration remain local self cycles", testRecursiveGroupsKeepNoOuterNestedAliasLocal),
-    ("nested aliases do not resolve to the current enclosing declaration", testRecursiveGroupsKeepCurrentNestedAliasLocal),
-    ("nested self-recursive lambdas stay out of enclosing SCCs", testRecursiveGroupsKeepNestedSelfRecursiveLambdaLocal),
-    ("nested conditional self-recursive lambdas stay out of enclosing SCCs", testRecursiveGroupsKeepNestedConditionalSelfRecursiveLambdaLocal),
-    ("recursive groups do not leak nested block SCC peers to outer scope", testRecursiveGroupsDoNotLeakNestedBlockPeers),
-    ("recursive groups preserve declaration order through alias bridge", testRecursiveGroupsPreserveDeclarationOrder),
-    ("recursive groups prefer nearest earlier rebinding over later declaration", testRecursiveGroupsPreferNearestEarlierRebinding),
-    ("self-recursive binding detection is parameterized by caller predicate", testInferSelfRecursiveBindingsIsParameterized),
-    ("self-recursive binding detection respects outer names", testInferSelfRecursiveBindingsRespectsOuterNames)
+    ("recursive groups preserve declaration order", testRecursiveGroupsPreserveDeclarationOrder),
+    ("nested aliases capture the enclosing recursive declaration", testNestedRecursiveCaptures),
+    ("nested recursive uses keep enclosing and independent dictionaries", testNestedRecursiveEvidence),
+    ("mutual recursion diagnoses missing dictionaries through recursive calls", testRecursiveDictionaryRequirements),
+    ("recursive constraints follow unsigned calls and signed promises survive either checking order", testRecursiveConstraintOwnership),
+    ("rebinding resolves the earlier declaration", testRebindingReference)
   ]
 
-testCollectBindingNames :: IO ()
-testCollectBindingNames =
-  assertEqual "binding names" (Map.fromList [(0, "x"), (2, "y")]) (collectBindingNames (indexedAt [0, 1, 2] "x = 1. x :: Int. y = x."))
+testClosedScopeUses :: IO ()
+testClosedScopeUses = do
+  let owner = SourceIdentity.StandaloneSourceUnit SourceIdentity.standaloneModulePath
+      binder index = BinderId (owner, NodeId index)
+      base = Set.fromList [binder 0, binder 1]
+      closed = ResolvedScope [] [] Nothing (error "covered query revisited its graph") base [] IntSet.empty
+      graph =
+        Map.fromList
+          [ (binder 0, error "late query revisited the closed base"),
+            (binder 1, error "late query revisited the closed base"),
+            (binder 2, Set.fromList [binder 1, binder 3]),
+            (binder 3, Set.fromList [binder 0, binder 2])
+          ]
+  assertEqual "empty query reuses the closed base" base (reachableScopeBindingIds Set.empty closed)
+  assertEqual
+    "covered extra root reuses the closed base"
+    base
+    (reachableScopeBindingIds (Set.singleton (binder 0)) closed)
+  assertEqual
+    "late cyclic roots visit only the extension, including external leaves"
+    (Set.fromList (map binder [0 .. 3] ++ [binder 99]))
+    ( reachableScopeBindingIds
+        (Set.fromList [binder 2, binder 99])
+        (ResolvedScope [] [] Nothing graph base [] IntSet.empty)
+    )
 
-testRecursiveScopeFacts :: IO ()
-testRecursiveScopeFacts = do
-  assertEqual "scope fact binding names" (Map.fromList [(0, "left"), (2, "right")]) (recursiveScopeBindingNames facts)
-  assertEqual "scope fact recursive groups" (Map.fromList [(0, [0, 2]), (2, [0, 2])]) (recursiveScopeGroups facts)
-  where
-    facts = buildRecursiveScopeFacts Set.empty (indexedAt [0, 1, 2] "left = \\(item) -> right. 0. right = \\(item) -> left.")
+testRemainingScopeUses :: IO ()
+testRemainingScopeUses = do
+  let scope =
+        resolvedModuleScope $
+          resolveFixture $
+            parsedProgram "used = \\(x) -> x. dormant = \\(y) -> used y. used True."
+      selected name =
+        Set.fromList
+          [ selectedId
+          | BindingGroup _ bindings <- scopeGroups scope,
+            binding <- toList bindings,
+            identifierText (resolvedNameIdentifier (resolvedBindingName binding)) == name,
+            let selectedId = binderIdentity (resolvedBindingBinder binding)
+          ]
+      owner = SourceIdentity.StandaloneSourceUnit SourceIdentity.standaloneModulePath
+      binder = BinderId (owner, NodeId 0)
+      node = WorkSite (NodeId 0) (pointSpan 1 1)
+      binderPayload = ResolvedBinder (Declaration (LexicalReference binder) (error "unused name")) Nothing
+      function = EFunction (error "unused function node") (error "unused slots") (error "unused constructor view") (error "unused rows")
+      fixtureBinding = ResolvedBinding node binderPayload Nothing function
+      references = ReferenceSummary Set.empty (error "unused reachability graph") Set.empty mempty
+      (_, unused, reachable, _) = summarizeScope (Set.singleton binder) mempty [(references, fixtureBinding)] [] Nothing
+  assertEqual
+    "only the unvisited declaration retains a graph row"
+    (selected "dormant")
+    (Map.keysSet (scopeBindingUses scope))
+  assertEqual "empty base ignores unused graph rows" Set.empty reachable
+  assertEqual "empty query keeps the graph unused" Set.empty (reachableScopeBindingIds Set.empty unused)
 
-testPreparedRecursiveScope :: IO ()
-testPreparedRecursiveScope = do
-  assertEqual "prepared statements" statements (preparedRecursiveScopeStatements preparedScope)
-  assertEqual "prepared binding names" (Map.fromList [(0, "left"), (2, "right")]) (Map.map identifierText (preparedRecursiveScopeBindingNames preparedScope))
-  assertEqual "prepared recursive groups" (Map.fromList [(0, [0, 2]), (2, [0, 2])]) (preparedRecursiveScopeGroups preparedScope)
+testPreparedScope :: IO ()
+testPreparedScope = do
+  assertEqual "recursive group" [[0, 1]] (recursiveGroups scope)
+  assertEqual "explicit terminal result" True (isJust (scopeResult scope))
+  assertEqual
+    "checked initialization order"
+    [ binder
+    | SourceBinding binding <- sourceEntries scope,
+      let binder = binderIdentity (resolvedBindingBinder binding)
+    ]
+    [binder | InitializeBinding binder <- checkedActions (checkedFixtureScope resolved)]
   where
-    preparedScope :: PreparedRecursiveScope 'Resolved
-    preparedScope = either (error . show) id (prepareResolvedScope (expressionNode program) statements)
-    statements = case program of
-      EBlock _ values -> values
-      _ -> error "expected resolved block"
-    program = resolveStandaloneExprNames (exportInventory []) (loweredProgram "left = \\(item) -> right. 0. right = \\(item) -> left.")
+    resolved = resolveFixture (parsedProgram "left = \\(item) -> right item. right = \\(item) -> left item. 0.")
+    scope = resolvedModuleScope resolved
+
+testIdenticalStatementSpans :: IO ()
+testIdenticalStatementSpans = do
+  let original = parsedProgram "first = 1. True. second = 2. first."
+      parsed = original {parsedSourceBody = map sameSpan (parsedSourceBody original)}
+      resolved = resolveFixture parsed
+      binders =
+        [ binder
+        | SourceBinding binding <- sourceEntries (resolvedModuleScope resolved),
+          let binder = binderIdentity (resolvedBindingBinder binding)
+        ]
+      actions = map actionKey (checkedActions (checkedFixtureScope resolved))
+  case binders of
+    [first, second] -> assertEqual "distinct statement actions" [Left first, Right (), Left second] actions
+    _ -> error "expected two source bindings"
+  where
+    sameSpan (SLet _ name signature body) = SLet (pointSpan 1 1) name signature body
+    sameSpan (SExpr _ body) = SExpr (pointSpan 1 1) body
+    sameSpan other = other
+    actionKey (InitializeBinding binder) = Left binder
+    actionKey (Evaluate _) = Right ()
+
+checkedFixtureScope :: ResolvedModule -> CheckedScope Maybe
+checkedFixtureScope resolved = case checkResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved of
+  CheckComplete _ checked -> checkedModuleScope checked
+  CheckRejected diagnostics -> error (show diagnostics)
 
 testLambdaCapturePlans :: IO ()
-testLambdaCapturePlans =
-  case resolvedFixture "consume (\\(outer) -> (\\(inner) -> (outer, inner, outside)) outer)." of
-    EApply _ _ outer@(ELambda _ _ (EApply _ nested _)) -> do
-      assertEqual "outer lambda captures" ["outside"] (captures outer)
-      assertEqual "nested lambda captures" ["outer", "outside"] (captures nested)
-    expression -> error ("unexpected capture fixture: " <> show expression)
+testLambdaCapturePlans = do
+  scope <- preparedFixture "outside = 1. make = \\(outer) -> \\(inner) -> (outer, inner, outside). make."
+  case scopeBindings scope of
+    [(outside, _), (_, BindingCode (Code _ (Lambda outer)) _ _)] ->
+      case functionBody outer of
+        Code _ (Lambda inner) -> do
+          assertEqual "outer captures only outside" (IntSet.singleton outside) (functionCaptures outer)
+          assertEqual
+            "inner captures outer parameter and outside"
+            (IntSet.fromList [outside, functionParameter outer])
+            (functionCaptures inner)
+        _ -> fail "expected inner closure"
+    _ -> fail "expected prepared binding closures"
 
-testLambdaCaptureOrder :: IO ()
-testLambdaCaptureOrder = do
-  assertEqual
-    "captures deduplicate by first occurrence and exclude the parameter"
-    ["right", "left"]
-    (captures (resolvedFixture "probe = \\(item) -> (right, left, right, item)."))
-  assertEqual
-    "captures exclude a prior block-local binding"
-    ["outside", "tail"]
-    (captures (resolvedFixture "probe = \\(item) -> { local = outside. (local, outside, tail, item). }."))
-
-  case resolveStandaloneExprNames (exportInventory []) (loweredProgram "outside = 1. probe = \\(item) -> { outside = (outside, 1). \\(inner) -> outside. }.") of
-    EBlock _ [SLet outerNode _ _, SLet _ _ outer@(ELambda _ _ (EBlock _ [SLet localNode _ _, SExpr _ nested]))] -> do
-      assertEqual
-        "outer closure captures the earlier declaration"
-        (fmap LexicalReference (resolvedNodeBinder (coreNodeFacts outerNode)))
-        (fst <$> firstCapture outer)
-      assertEqual
-        "nested closure captures the local rebinding"
-        (fmap LexicalReference (resolvedNodeBinder (coreNodeFacts localNode)))
-        (fst <$> firstCapture nested)
-    expression -> error ("unexpected rebinding capture fixture: " <> show expression)
-  where
-    firstCapture = listToMaybe . resolvedNodeCaptures . coreNodeFacts . expressionNode
-
-captures :: Expr 'Resolved -> [Text]
-captures = map (identifierText . snd) . resolvedNodeCaptures . coreNodeFacts . expressionNode
-
-resolvedFixture :: Text -> Expr 'Resolved
-resolvedFixture source = resolveStandaloneExprNames (exportInventory []) (fixtureExpression source)
-
-testFreeVarsLambdaParameterBound :: IO ()
-testFreeVarsLambdaParameterBound =
-  assertEqual "lambda free vars" (Set.singleton "y") (freeVarsExprWithBound Set.empty (fixtureExpression "probe = \\(x) -> x y."))
-
-testFreeVarsScopeKeepsOrdinaryInitializerNameFree :: IO ()
-testFreeVarsScopeKeepsOrdinaryInitializerNameFree =
-  assertEqual "scope free vars" (Set.fromList ["f", "g"]) (freeVarsScopeWithBound Set.empty (programStatements "f = f g."))
-
-testFreeVarsScopeResolvesOuterInitializerName :: IO ()
-testFreeVarsScopeResolvesOuterInitializerName =
-  assertEqual "outer same-name binding is not free" (Set.singleton "g") (freeVarsScopeWithBound (Set.singleton "f") (programStatements "f = f g."))
-
-testFreeVarsScopeResolvesPriorLocalInitializerName :: IO ()
-testFreeVarsScopeResolvesPriorLocalInitializerName =
-  assertEqual "nearest prior local binding is not free" (Set.singleton "g") (freeVarsScopeWithBound Set.empty (programStatements "f = 0. f = f g."))
+preparedFixture :: Text -> IO ScopeCode
+preparedFixture source = do
+  result <- buildSourceProgram SourceIdentity.standaloneSourceFile defaultWarningSettings PreludeAbsent source
+  case result of
+    BuildSucceeded checked -> pure (executableScope (compiledExecutable checked))
+    BuildRejected diagnostics -> fail (show diagnostics)
 
 testRecursiveGroupsKeepSingletonSelfRecursion :: IO ()
-testRecursiveGroupsKeepSingletonSelfRecursion = assertGroups "singleton self-recursive group" (Map.fromList [(0, [0])]) [0] "f = f."
+testRecursiveGroupsKeepSingletonSelfRecursion = assertGroups "singleton self-recursive group" [[0]] "f = \\(x) -> f x."
 
 testRecursiveGroupsKeepTopLevelSelfRecursiveLambda :: IO ()
-testRecursiveGroupsKeepTopLevelSelfRecursiveLambda = assertGroups "top-level lambda self recursion" (Map.fromList [(1, [1])]) [1] "loop = \\(item) -> loop item."
-
-testRecursiveGroupsKeepTopLevelMutualLambdas :: IO ()
-testRecursiveGroupsKeepTopLevelMutualLambdas = assertGroups "top-level lambda mutual recursion" (Map.fromList [(1, [1, 3]), (3, [1, 3])]) [1, 3] "left = \\(item) -> right item. right = \\(item) -> left item."
-
-testRecursiveGroupsIgnoreSameNameNonAliasReference :: IO ()
-testRecursiveGroupsIgnoreSameNameNonAliasReference = assertGroups "same-name non-alias reference does not create self edge" Map.empty [0] "f = (\\(x) -> x) f."
-
-testRecursiveGroupsIgnoreMixedAliasAndEagerSelfWrapper :: IO ()
-testRecursiveGroupsIgnoreMixedAliasAndEagerSelfWrapper = assertGroups "mixed alias and eager self wrapper does not create self edge" Map.empty [0] "f = if True then f + 1 else f."
-
-testRecursiveGroupsIgnoreEagerBlockStatementsBeforeAliasTerminal :: IO ()
-testRecursiveGroupsIgnoreEagerBlockStatementsBeforeAliasTerminal = assertGroups "eager block statement before alias terminal does not create self edge" Map.empty [0] "f = { f + 1. f. }."
-
-testRecursiveGroupsIgnoreEagerSelfBeforeCallableResult :: IO ()
-testRecursiveGroupsIgnoreEagerSelfBeforeCallableResult = assertGroups "eager self use is not owned by an unrelated callable result" Map.empty [0] "f = { f True. \\(x) -> x. }."
-
-testRecursiveGroupsRespectPatternBinderFunctionShadowing :: IO ()
-testRecursiveGroupsRespectPatternBinderFunctionShadowing =
-  assertGroups "pattern-bound scalar does not manufacture a recursive function owner" Map.empty [0] "f = { apparent = \\(x) -> x. captured = \\(x) -> f. case True { | apparent -> apparent }. }."
-
-testRecursiveGroupsRespectAliasDefinitionPatternScope :: IO ()
-testRecursiveGroupsRespectAliasDefinitionPatternScope =
-  assertGroups "pattern-bound use site does not hide an alias initializer's prior callable" (Map.fromList [(0, [0])]) [0] "f = { target = \\(x) -> f. alias = target. case True { | target -> alias }. }."
-
-testRecursiveGroupsKeepCallablePatternGuardSelfReference :: IO ()
-testRecursiveGroupsKeepCallablePatternGuardSelfReference =
-  assertGroups "callable pattern-case guard owns its self-reference" (Map.fromList [(0, [0])]) [0] "f = case 1 { | 1 if f 0 == 0 -> \\(x) -> x | _ -> \\(x) -> x }."
-
-testRecursiveGroupsFollowPriorBlockCallableRebinding :: IO ()
-testRecursiveGroupsFollowPriorBlockCallableRebinding =
-  assertGroups "same-name block alias follows the nearest prior callable declaration" (Map.fromList [(0, [0])]) [0] "f = { inner = \\(x) -> f x. inner = inner. inner. }."
-
-testRecursiveGroupsFollowNestedRecursiveForwardAlias :: IO ()
-testRecursiveGroupsFollowNestedRecursiveForwardAlias =
-  assertGroups "nested recursive peer makes its forward alias callable-producing" (Map.fromList [(0, [0])]) [0] "f = { a = b. b = if False then a else \\(x) -> f x. a. }."
-
-testRecursiveGroupsRejectNestedNonRecursiveForwardAlias :: IO ()
-testRecursiveGroupsRejectNestedNonRecursiveForwardAlias =
-  assertGroups "ordinary nested forward declaration does not make its alias callable-producing" Map.empty [0] "f = { a = b. b = \\(x) -> f x. a. }."
-
-testRecursiveGroupsUseLatestBlockCallableRebinding :: IO ()
-testRecursiveGroupsUseLatestBlockCallableRebinding =
-  assertGroups "terminal block name uses the latest callable declaration" (Map.fromList [(0, [0])]) [0] "f = { inner = True. inner = \\(x) -> f x. inner. }."
-
-testRecursiveGroupsPreferLatestScalarBlockRebinding :: IO ()
-testRecursiveGroupsPreferLatestScalarBlockRebinding =
-  assertGroups "terminal block name does not reach through the latest scalar declaration" Map.empty [0] "f = { inner = \\(x) -> f x. inner = True. inner. }."
-
-testRecursiveGroupsIgnoreEagerOperatorConditional :: IO ()
-testRecursiveGroupsIgnoreEagerOperatorConditional =
-  assertEqual "eager operator condition prevents alias-only self ownership" Map.empty (inferRecursiveGroupsOrdered Set.empty [(0, operatorLet "operator %% tier 2. (%%) = if True %% False then (%%) else (%%).")])
-
-testRecursiveGroupsKeepAliasOnlyOperatorSelfCycle :: IO ()
-testRecursiveGroupsKeepAliasOnlyOperatorSelfCycle =
-  assertEqual "operator value alias retains self ownership" (Map.fromList [(0, [0])]) (inferRecursiveGroupsOrdered Set.empty [(0, operatorLet "operator %% tier 2. (%%) = (%%).")])
+testRecursiveGroupsKeepTopLevelSelfRecursiveLambda = assertGroups "top-level lambda self recursion" [[0]] "loop = \\(item) -> loop item."
 
 testRecursiveGroupsPreferOuterBindingForSingletonName :: IO ()
 testRecursiveGroupsPreferOuterBindingForSingletonName =
-  assertEqual "outer singleton binding suppresses self edge" Map.empty (inferRecursiveGroupsOrdered (Set.singleton "f") (indexedAt [0] "f = f."))
+  case sourceEntries (resolvedModuleScope (resolveFixture (parsedProgram "f = \\(x) -> x. { f = \\(x) -> f x. }."))) of
+    [SourceBinding {}, SourceExpression nested] ->
+      assertEqual
+        "inner binding selects itself"
+        [[0]]
+        (recursiveGroups (scopeFacts nested))
+    _ -> error "expected nested rebinding fixture"
 
-testFreeVarsScopeKeepsNestedSelfRecursionLocal :: IO ()
-testFreeVarsScopeKeepsNestedSelfRecursionLocal = assertEqual "nested self-recursive name stays local to block" Set.empty (freeVarsScopeWithBound Set.empty (programStatements "loop = loop. loop."))
+testNestedRecursiveCaptures :: IO ()
+testNestedRecursiveCaptures = mapM_ check ["left", "if True then left else left", "{ prior = left. prior. }"]
+  where
+    check alias = do
+      scope <- preparedFixture ("left = \\(item) -> right item. right = \\(item) -> { alias = " <> alias <> ". item. }. 0.")
+      case scopeBindings scope of
+        [(left, _), (_, BindingCode (Code _ (Lambda right)) _ _)] ->
+          assertEqual "nested alias retains the enclosing left binding" True (IntSet.member left (functionCaptures right))
+        _ -> fail "expected recursive alias fixture"
 
-testFreeVarsScopeKeepsNestedRecursivePeersLocal :: IO ()
-testFreeVarsScopeKeepsNestedRecursivePeersLocal = assertEqual "nested recursive peer names stay local to block" Set.empty (freeVarsScopeWithBound Set.empty (programStatements "y = z. z = y. y."))
+testNestedRecursiveEvidence :: IO ()
+testNestedRecursiveEvidence = forM_ cases $ \(label, body) -> do
+  result <-
+    runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+      Text.unlines
+        [ "class C(a) { m : a -> Bool. }.",
+          "impl C(Int) { m = \\(x) -> True. }.",
+          "impl C(Bool) { m = \\(x) -> False. }.",
+          body,
+          "(outer 1 True, outer True True)."
+        ]
+  assertEqual (label <> " compiles") [] (runCompileErrors result)
+  assertEqual (label <> " executes") [] (runRuntimeErrors result)
+  assertEqual (label <> " dictionaries") (Just "(True, False)") (runOutput result)
+  where
+    cases =
+      [ ( "one nested helper",
+          "outer = \\(x, again) -> { helper = \\(ignored) -> "
+            <> "if again then outer x False else C::m x. helper True. }."
+        ),
+        ( "two nested helpers",
+          "outer = \\(x, again) -> { middle = \\(ignored) -> { inner = \\(alsoIgnored) -> "
+            <> "if again then outer x False else C::m x. inner True. }. middle False. }."
+        ),
+        ( "signed helper with an independent given",
+          "outer = \\(x, again) -> { inner : @{C(b)}: b -> Bool. inner = \\(y) -> "
+            <> "if again then outer x False else if C::m y then C::m x else False. inner 1. }."
+        ),
+        ( "inner recursive component",
+          "outer = \\(x, again) -> { first = \\(y) -> if again then outer x False else second y. "
+            <> "second = \\(y) -> if True then C::m x else first y. first True. }."
+        )
+      ]
 
-testRecursiveGroupsKeepNestedInitializerMutualRecursion :: IO ()
-testRecursiveGroupsKeepNestedInitializerMutualRecursion =
-  assertGroups "nested ordinary initializers preserve enclosing owner edges" (Map.fromList [(1, [1, 3]), (3, [1, 3])]) [1, 3] "left = \\(item) -> { right = right item. item. }. right = \\(item) -> { left = left item. item. }."
+testRecursiveDictionaryRequirements :: IO ()
+testRecursiveDictionaryRequirements = do
+  forM_ failures $ \(body, message) -> do
+    result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions (classSource <> body)
+    assertSingleDiagnosticCode "missing recursive evidence" "E2009" (compileErrors result)
+    assertSingleDiagnosticContains "missing recursive evidence" message (compileErrors result)
+  supplied <-
+    runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+      classSource
+        <> "impl Check(Bool) { check = \\(b) -> b. }.\n"
+        <> "f : @{Check(a)}: a -> Bool.\n"
+        <> peers
+        <> "f True.\n"
+  assertEqual "supplied recursive evidence compiles" [] (runCompileErrors supplied)
+  assertEqual "supplied recursive evidence executes" [] (runRuntimeErrors supplied)
+  assertEqual "supplied recursive evidence result" (Just "True") (runOutput supplied)
+  where
+    classSource = "class Check(a) { check : a -> Bool. }.\n"
+    peers = "f = \\(x) -> g x.\ng = \\(x) -> if True then check x else f x.\n"
+    failures =
+      [ ("f : a -> Bool.\n" <> peers, "does not declare required constraint"),
+        ( "f = \\(x) -> { unused = g. x. }.\ng = \\(y) -> (check y, f True).\nf True.",
+          "ambiguous"
+        )
+      ]
 
-testRecursiveGroupsKeepNestedPriorOuterAliasMutualRecursion :: IO ()
-testRecursiveGroupsKeepNestedPriorOuterAliasMutualRecursion = assertGroups "nested alias preserves prior outer mutual edge" mutualGroup [1, 3] (nestedPriorOuterSource "left")
+testRecursiveConstraintOwnership :: IO ()
+testRecursiveConstraintOwnership = do
+  forM_ [signed, unsigned] $ \peer -> do
+    result <-
+      runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+        Text.unlines
+          [ "class Check(a) { check : a -> Bool. }.",
+            "impl Check(Bool) { check = \\(x) -> True. }.",
+            "s : @{Check(a)}: a -> Bool.",
+            peer,
+            "u = \\(run, x) -> if run then s False else True.",
+            "u True \"text\"."
+          ]
+    assertEqual "specialized signed call compiles" [] (runCompileErrors result)
+    assertEqual "only the Bool dictionary is needed" (Just "True") (runOutput result)
+  forM_ [[f, g], [g, f]] $ \peers -> do
+    let program signature =
+          Text.unlines $
+            [ "class Check(a) { check : a -> Bool. }.",
+              "impl Check([a]) { check = \\(x) -> True. }.",
+              signature
+            ]
+              <> peers
+              <> ["f True."]
+    rejected <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions (program "f : a -> Bool.")
+    assertSingleDiagnosticContains "recursive signature promise" "does not declare required constraint" (compileErrors rejected)
+    accepted <-
+      runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+        program "f : @{Check([a])}: a -> Bool."
+    assertEqual "declared recursive constraint compiles" [] (runCompileErrors accepted)
+    assertEqual "declared recursive constraint executes" (Just "True") (runOutput accepted)
+  where
+    signed = "s = \\(x) -> if Check::check x then u False x else False."
+    unsigned = "s = \\(x) -> v x. v = \\(x) -> if Check::check x then u False x else False."
+    f = "f = \\(x) -> g x."
+    g = "g = \\(x) -> if True then Check::check [x] else f x."
 
-testRecursiveGroupsKeepNestedPriorOuterConditionalAliasMutualRecursion :: IO ()
-testRecursiveGroupsKeepNestedPriorOuterConditionalAliasMutualRecursion = assertGroups "nested conditional alias preserves prior outer mutual edge" mutualGroup [1, 3] (nestedPriorOuterSource "if True then left else left")
-
-testRecursiveGroupsKeepNoOuterNestedAliasLocal :: IO ()
-testRecursiveGroupsKeepNoOuterNestedAliasLocal = assertGroups "nested alias keeps a local self cycle instead of resolving to a future outer peer" Map.empty [1, 3] "owner = { local = local. 0. }. local = owner."
-
-testRecursiveGroupsKeepCurrentNestedAliasLocal :: IO ()
-testRecursiveGroupsKeepCurrentNestedAliasLocal = assertGroups "nested alias does not manufacture an enclosing self edge" Map.empty [1] "owner = { owner = owner. 0. }."
-
-testRecursiveGroupsKeepNestedSelfRecursiveLambdaLocal :: IO ()
-testRecursiveGroupsKeepNestedSelfRecursiveLambdaLocal = assertGroups "nested self-recursive lambda does not form an enclosing mutual SCC" Map.empty [1, 3] (nestedSelfRecursiveLambdaSource "\\(nested) -> loop nested")
-
-testRecursiveGroupsKeepNestedConditionalSelfRecursiveLambdaLocal :: IO ()
-testRecursiveGroupsKeepNestedConditionalSelfRecursiveLambdaLocal = assertGroups "nested conditional self-recursive lambda does not form an enclosing mutual SCC" Map.empty [1, 3] (nestedSelfRecursiveLambdaSource "if True then \\(nested) -> loop nested else \\(nested) -> nested")
-
-testRecursiveGroupsDoNotLeakNestedBlockPeers :: IO ()
-testRecursiveGroupsDoNotLeakNestedBlockPeers = assertGroups "nested block recursive peer names do not form outer SCC" Map.empty [0, 1] "x = { y = z. z = y. y. }. z = x."
+testRebindingReference :: IO ()
+testRebindingReference = case programWork "f = x. x = 0. result = f." of
+  [SourceBinding (ResolvedBinding _ _ _ (EVar _ use)), SourceBinding (ResolvedBinding _ first _ _), SourceBinding {}] ->
+    assertEqual
+      "reference selects the later declaration"
+      (Just (declarationReference (binderDeclaration first)))
+      (Just (selectedReference use))
+  _ -> error "expected rebinding fixture"
 
 testRecursiveGroupsPreserveDeclarationOrder :: IO ()
-testRecursiveGroupsPreserveDeclarationOrder = assertGroups "ordered recursive group" (Map.fromList [(0, [0, 1, 2]), (1, [0, 1, 2]), (2, [0, 1, 2])]) [0, 1, 2] "f = h. h = g. g = f."
+testRecursiveGroupsPreserveDeclarationOrder = assertGroups "ordered recursive group" [[0, 1, 2]] "f = \\(x) -> h x. h = \\(x) -> g x. g = \\(x) -> f x."
 
-testRecursiveGroupsPreferNearestEarlierRebinding :: IO ()
-testRecursiveGroupsPreferNearestEarlierRebinding = assertGroups "nearest earlier rebinding wins" Map.empty [0, 1, 2] "x = 0. f = x. x = f."
-
-testInferSelfRecursiveBindingsIsParameterized :: IO ()
-testInferSelfRecursiveBindingsIsParameterized = do
-  assertEqual "wrapped lambda policy marks self recursion" (Set.singleton 0) (inferSelfRecursiveBindings Set.empty hasWrappedLambdaBranch indexedStatements)
-  assertEqual "bare lambda policy does not mark wrapped self recursion" Set.empty (inferSelfRecursiveBindings Set.empty isBareLambda indexedStatements)
+assertGroups :: Text -> [[Int]] -> Text -> IO ()
+assertGroups label expected source =
+  assertEqual
+    label
+    expected
+    (recursiveGroups (resolvedModuleScope resolved))
   where
-    indexedStatements = indexedAt [0] "f = if True then \\(x) -> f x else 0."
-    hasWrappedLambdaBranch (EIf _ _ (ELambda {}) _) = True
-    hasWrappedLambdaBranch _ = False
-    isBareLambda ELambda {} = True
-    isBareLambda _ = False
+    resolved = resolveFixture (parsedProgram source)
 
-testInferSelfRecursiveBindingsRespectsOuterNames :: IO ()
-testInferSelfRecursiveBindingsRespectsOuterNames =
-  assertEqual "an outer builtin-like name suppresses a self-recursive function cell" Set.empty (inferSelfRecursiveBindings (Set.singleton (ident "map")) isLambda (indexedAt [0] "map = \\(items) -> map items."))
+scopeFacts :: Expr 'Resolved -> ResolvedScope
+scopeFacts (EBlock _ (ResolvedBlock scope)) = scope
+scopeFacts _ = error "expected resolved scope"
+
+recursiveGroups :: ResolvedScope -> [[Int]]
+recursiveGroups scope =
+  [ [fromMaybe (error "missing source binding") (elemIndex (resolvedBindingSite value) nodes) | value <- toList values]
+  | BindingGroup True values <- scopeGroups scope
+  ]
   where
-    isLambda ELambda {} = True
-    isLambda _ = False
+    nodes = [resolvedBindingSite value | SourceBinding value <- sourceEntries scope]
 
-mutualGroup :: Map.Map Int [Int]
-mutualGroup = Map.fromList [(1, [1, 3]), (3, [1, 3])]
+programWork :: Text -> [SourceEntry]
+programWork = sourceEntries . resolvedModuleScope . resolveFixture . parsedProgram
 
-assertGroups :: Text -> Map.Map Int [Int] -> [Int] -> Text -> IO ()
-assertGroups label expected indices source = assertEqual label expected (inferRecursiveGroupsOrdered Set.empty (letStatementsAt indices source))
-
-nestedPriorOuterSource :: Text -> Text
-nestedPriorOuterSource nestedAlias = "left = \\(item) -> right item. right = \\(item) -> { left = " <> nestedAlias <> ". item. }."
-
-nestedSelfRecursiveLambdaSource :: Text -> Text
-nestedSelfRecursiveLambdaSource localLoop = "owner = \\(item) -> { loop = " <> localLoop <> ". item. }. loop = \\(item) -> owner item."
-
-operatorLet :: Text -> Statement 'Lowered
-operatorLet source =
-  case [statement | statement@(SLet _ name _) <- programStatements source, name == operatorBindingName "%%"] of
-    [statement] -> statement
-    statements -> error ("expected one lowered operator binding, got " <> show statements)
-
-letStatementsAt :: [Int] -> Text -> [(Int, Statement 'Lowered)]
-letStatementsAt indices source = pairIndices indices [statement | statement@SLet {} <- programStatements source]
-
-indexedAt :: [Int] -> Text -> [(Int, Statement 'Lowered)]
-indexedAt indices = pairIndices indices . programStatements
-
-pairIndices :: [Int] -> [Statement 'Lowered] -> [(Int, Statement 'Lowered)]
-pairIndices indices statements
-  | length indices == length statements = zip indices statements
-  | otherwise = error ("fixture index count mismatch: " <> show (indices, statements))
-
-fixtureExpression :: Text -> Expr 'Lowered
-fixtureExpression source =
-  case programStatements source of
-    [SExpr _ expression] -> expression
-    [SLet _ _ expression] -> expression
-    statements -> error ("expected one expression fixture, got " <> show statements)
-
-programStatements :: Text -> [Statement 'Lowered]
-programStatements source =
-  case loweredProgram source of
-    EBlock _ statements -> statements
-    expression -> error ("expected lowered program block, got " <> show expression)
-
-loweredProgram :: Text -> Expr 'Lowered
-loweredProgram source =
-  case parseSurfaceProgram source of
+parsedProgram :: Text -> ParsedSource
+parsedProgram source =
+  case parseSourceUnit source of
     Left diagnostic -> error (Text.unpack (renderDiagnostic diagnostic))
-    Right surface -> lowerSurfaceExpr surface
+    Right surface -> surface
 
-ident :: Text -> UnresolvedName
-ident = sourceName . mkIdentifier
+testScopeWideValues :: IO ()
+testScopeWideValues = forM_ cases $ \(source, expected) -> do
+  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost source
+  assertEqual "compile errors" [] (runCompileErrors result)
+  assertEqual "runtime errors" [] (runRuntimeErrors result)
+  assertEqual "scope-wide result" (Just expected) (runOutput result)
+  where
+    cases =
+      [ ("answer = base + 1. base = 41. answer.", "42"),
+        ("answer = base. answer : Int. base : Int. base = 41. answer.", "41"),
+        ("isEven = \\(n) -> if n == 0 then True else isOdd (n - 1). isOdd = \\(n) -> if n == 0 then False else isEven (n - 1). isEven 12.", "True"),
+        ("x = 1. answer = { y = x. x = 42. y. }. answer.", "42"),
+        ("a = if True then 1 else b. b = a. (a, b).", "(1, 1)")
+      ]
+
+testScopeDeclarations :: IO ()
+testScopeDeclarations = forM_ cases $ \(source, expected) -> do
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+  assertEqual "one preparation error" 1 (length (compileErrors result))
+  assertContains "declaration error" expected (Text.unlines (map diagnosticSummary (compileErrors result)))
+  where
+    cases =
+      [ ("x = 1. x = 2. x.", "duplicate value declaration"),
+        ("x : Int. x = 1. x : Int. x.", "duplicate signature"),
+        ("x = 1. { x : Int. 0. }.", "no binding")
+      ]
+
+testInitializationCycles :: IO ()
+testInitializationCycles = do
+  forM_
+    [ "x = x. x.",
+      "x = y. y = x. x.",
+      "x = [x].",
+      "x = __kernel_addInt64 x 1. x.",
+      sectionCycle "(%% 1)",
+      sectionCycle "(1 %%)"
+    ]
+    $ \source -> do
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+      assertContains
+        "static initialization cycle"
+        "initialization cycle"
+        (Text.unlines (map diagnosticSummary (compileErrors result)))
+  result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost "a = (\\(unit) -> b) (). b = a. a."
+  assertEqual "dynamic cycle compiles" [] (runCompileErrors result)
+  assertContains "dynamic cycle guard" "recursive binding" (Text.unlines (map diagnosticSummary (runRuntimeErrors result)))
+  where
+    sectionCycle section =
+      "operator %% tier 2. (%%) = { partial = "
+        <> section
+        <> ". \\(a, b) -> if True then a else partial b. }. 1 %% 2."
+
+testDeferredInitializationCycles :: IO ()
+testDeferredInitializationCycles = do
+  forM_ ["helper : @{C(t)}: t -> Bool.", ""] $ \signature -> do
+    let run terminal =
+          runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost $
+            Text.unlines
+              [ "class C(a) { m : a -> Bool. }.",
+                "impl C(Bool) { m = \\(x) -> x. }.",
+                "result : Bool.",
+                "result = {",
+                signature,
+                "helper = { result. \\(x) -> C::m x. }.",
+                terminal,
+                "}.",
+                "result."
+              ]
+    unused <- run "True."
+    assertEqual "unused specialization compiles" [] (runCompileErrors unused)
+    assertEqual "unused specialization returns the independent result" (Just "True") (runOutput unused)
+    demanded <- run "helper True."
+    assertEqual "invoked specialization compiles" [] (runCompileErrors demanded)
+    assertSingleDiagnosticCode "invoked specialization uses the runtime cycle guard" "E3021" (runRuntimeErrors demanded)

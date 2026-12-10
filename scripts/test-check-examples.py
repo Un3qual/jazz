@@ -169,24 +169,26 @@ class ExampleRunnerTests(unittest.TestCase):
                 )
 
     def test_rejects_invalid_entry_module_names_before_resolution(self) -> None:
-        self.write_cases(
-            "hello\texamples/hello.jz\t\"Hello\"\t"
-            "--run --entry-module examples/hello --module-root .\n"
-        )
+        for name in ("examples/hello", "class", "Examples::operator"):
+            with self.subTest(name=name):
+                self.write_cases(
+                    "hello\texamples/hello.jz\t\"Hello\"\t"
+                    f"--run --entry-module {name} --module-root .\n"
+                )
 
-        result = self.run_checker()
+                result = self.run_checker()
 
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn(
-            "invalid entry module path 'examples/hello': "
-            "segments must be identifiers",
-            result.stderr,
-        )
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(
+                    f"invalid entry module path '{name}': segments must be identifiers",
+                    result.stderr,
+                )
 
     def test_rejects_invalid_warning_flags(self) -> None:
         invalid_flags = {
             "-W": "empty warning token",
             "-Wbogus": "unknown warning category: bogus",
+            "-Wdeprecated-syntax": "unknown warning category: deprecated-syntax",
         }
         for warning_flag, expected_violation in invalid_flags.items():
             with self.subTest(warning_flag=warning_flag):
@@ -202,12 +204,12 @@ class ExampleRunnerTests(unittest.TestCase):
 
     def test_accepts_supported_warning_flags(self) -> None:
         for warning_flag in (
-            "-Wsame-scope-rebinding",
+            "-Wunused-binding",
             "-Wno-shadowing-outer-scope",
             "-Werror=unused-binding",
             "-Werror",
             "-Wnone",
-            "-WDEPRECATED-SYNTAX",
+            "-WUNUSED-BINDING",
         ):
             with self.subTest(warning_flag=warning_flag):
                 self.write_cases(

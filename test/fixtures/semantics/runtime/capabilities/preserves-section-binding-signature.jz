@@ -1,0 +1,12 @@
+class RuntimeApply(a) {
+apply : (a -> a) -> Bool.
+}.
+impl RuntimeApply(Int) {
+apply = \(fn) -> True.
+}.
+impl RuntimeApply(UInt8) {
+apply = \(fn) -> False.
+}.
+inc8 : UInt8 -> UInt8.
+inc8 = (+ 1).
+RuntimeApply::apply inc8.

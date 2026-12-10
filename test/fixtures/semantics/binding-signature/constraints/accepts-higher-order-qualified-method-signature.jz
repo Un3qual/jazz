@@ -1,0 +1,9 @@
+class Apply(a) {
+apply : (Int -> Int) -> Int.
+}.
+impl Apply(Int) {
+apply = \(f) -> f 1.
+}.
+result : Int.
+result = Apply::apply @(Int) (\(item) -> __kernel_addInt64 item 1).
+result.

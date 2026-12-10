@@ -1,0 +1,2 @@
+applyToOne : (Int -> Int) -> Int.
+applyToOne = \(f) -> f 1.

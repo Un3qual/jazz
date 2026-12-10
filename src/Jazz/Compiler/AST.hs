@@ -1,276 +1,409 @@
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveFoldable #-}
+{-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE KindSignatures #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RoleAnnotations #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE UndecidableInstances #-}
+{-# OPTIONS_GHC -funfolding-use-threshold=500 #-}
 
--- | Canonical core AST shared by lowering, analysis, type inference, and the
--- interpreter. The phase index makes the name and fact invariants explicit.
+-- | Shared source syntax before and after normalizing name resolution.
 module Jazz.Compiler.AST
-  ( CaseArm (..),
-    ClassMethodSignature (..),
-    CoreNameAt,
-    CoreNode (..),
-    CoreNodeId (..),
-    CorePhase (..),
-    CoreSort (..),
-    CoreUserNameAt,
-    DataConstructor (..),
-    Expr (..),
-    FactsAt,
-    ImplMethod (..),
-    Literal (..),
-    NumericType,
+  ( FrontendPhase (..),
+    WorkSite (..),
+    NodeId (..),
+    SurfaceName,
+    QualifiedName (..),
+    nameKey,
+    VariableAt,
+    ConstructorAt,
+    BinderAt,
+    NominalNameAt,
+    PatternConstructorsAt,
+    FunctionSlotsAt,
+    SourceType,
+    SourceSignature,
+    SourceParameterConstraint,
+    SurfaceFixity (..),
+    ParsedSource (..),
+    SourceHeader (..),
+    DeclaredImportExposure (..),
+    ModuleImport (..),
+    importAlias,
+    MatchRow (..),
     Pattern (..),
-    SignatureConstraint,
-    SignaturePayload,
-    SignatureToken,
-    SignatureType,
+    Expr (..),
+    DataConstructor (..),
+    ClassMethodSignature (..),
+    Method (..),
     Statement (..),
+    Block (..),
+    NominalDeclaration (..),
+    ResolvedNominal,
+    ResolvedBinding (..),
+    resolvedBindingName,
+    ResolvedScope (..),
+    BindingGroup (..),
+    ScopeAction (..),
+    Literal (..),
+    FrontendConstraints,
     expressionNode,
+    exprNodeL,
     patternNode,
+    patternNodeL,
     statementNode,
+    statementNodeL,
   )
 where
 
 import Control.DeepSeq (NFData (..))
+import Control.Lens.Getter (view)
+import Control.Lens.Type (Lens')
+import Data.Generics.Product.Positions (position')
+import Data.IntSet (IntSet)
 import Data.Kind (Constraint, Type)
-import Data.Text (Text)
+import Data.List.NonEmpty (NonEmpty)
+import Data.Map.Strict (Map)
+import Data.Set (Set)
 import GHC.Generics (Generic)
-import Jazz.Compiler.CoreIdentity (CoreNodeId (..), ResolvedNodeFacts)
-import Jazz.Compiler.Diagnostics (SourceSpan)
-import Jazz.Compiler.Literal (Literal (..))
-import Jazz.Compiler.Name
-  ( Name,
-    ResolvedUserName,
-    SourceName,
+import Jazz.Compiler.Identifier (Identifier, QualifiedName (..), nameKey)
+import Jazz.Compiler.Identity
+  ( BinderId,
+    Declaration (..),
+    NodeId (..),
+    ResolvedBinder (..),
+    ResolvedReference,
+    ResolvedWarning,
+    SelectedOccurrence,
   )
-import Jazz.Compiler.SemanticFacts
-  ( ExpressionFacts,
-    PatternFacts,
-    StatementFacts,
-  )
+import Jazz.Compiler.Literal (Literal (..), PatternLiteral)
+import Jazz.Compiler.Modules.Exports (LocatedModuleExportName, ModuleExportSelector)
+import Jazz.Compiler.Modules.Identity (ModulePath, ModuleQualifier)
+import Jazz.Compiler.Name (ResolvedName)
+import Jazz.Compiler.Operator (Associativity)
+import Jazz.Compiler.SourceSpan (SourceSpan)
 import qualified Jazz.Compiler.TypeRepresentation as TypeRepresentation
 
-data CorePhase = Lowered | Resolved | Analyzed
+data FrontendPhase = Parsed | Resolved
 
-data CoreSort = ExpressionSort | PatternSort | StatementSort
+-- Source order/identity belongs to work entries, not ordinary syntax.
+data WorkSite = WorkSite
+  { workIdentity :: !NodeId,
+    workLocation :: !SourceSpan
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
 
-type family CoreUserNameAt (phase :: CorePhase) :: Type where
-  CoreUserNameAt 'Lowered = SourceName
-  CoreUserNameAt 'Resolved = ResolvedUserName
-  CoreUserNameAt 'Analyzed = ResolvedUserName
+type SurfaceName = QualifiedName SourceSpan
 
-type CoreNameAt phase = Name (CoreUserNameAt phase)
+type family VariableAt phase where
+  VariableAt 'Parsed = SurfaceName
+  VariableAt 'Resolved = SelectedOccurrence
 
-type family FactsAt (phase :: CorePhase) (sort :: CoreSort) :: Type where
-  FactsAt 'Lowered sort = ()
-  FactsAt 'Resolved sort = ResolvedNodeFacts
-  FactsAt 'Analyzed 'ExpressionSort = ExpressionFacts
-  FactsAt 'Analyzed 'PatternSort = PatternFacts
-  FactsAt 'Analyzed 'StatementSort = StatementFacts
+type family ConstructorAt phase where
+  ConstructorAt 'Parsed = SurfaceName
+  ConstructorAt 'Resolved = Declaration
 
-data CoreNode (phase :: CorePhase) (sort :: CoreSort) = CoreNode
-  { coreNodeId :: !CoreNodeId,
-    coreNodeSpan :: !SourceSpan,
-    coreNodeFacts :: !(FactsAt phase sort)
+type family BinderAt phase where
+  BinderAt 'Parsed = Identifier
+  BinderAt 'Resolved = ResolvedBinder
+
+type family NominalNameAt phase where
+  NominalNameAt 'Parsed = Identifier
+  NominalNameAt 'Resolved = ResolvedName
+
+type family DataParameterAt phase where
+  DataParameterAt 'Parsed = SurfaceName
+  DataParameterAt 'Resolved = Identifier
+
+type family PatternConstructorsAt phase where
+  PatternConstructorsAt 'Parsed = ()
+  PatternConstructorsAt 'Resolved = Set ResolvedReference
+
+type family FunctionSlotsAt phase where
+  FunctionSlotsAt 'Parsed = ()
+  FunctionSlotsAt 'Resolved = NonEmpty BinderId
+
+type SourceType = TypeRepresentation.SignatureType SurfaceName Identifier
+
+type SourceSignature = TypeRepresentation.SignaturePayload SurfaceName Identifier
+
+type SourceParameterConstraint = TypeRepresentation.Constraint SurfaceName Identifier
+
+data SurfaceFixity
+  = SurfaceTier (Integer, SourceSpan) (Maybe Associativity)
+  | SurfacePrecedence (Integer, SourceSpan) (Maybe Associativity)
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+-- Files own module metadata; expressions own only lexical blocks.
+data ParsedSource = ParsedSource
+  { parsedSourceSpan :: SourceSpan,
+    parsedSourceHeader :: Maybe SourceHeader,
+    parsedSourceImports :: [ModuleImport],
+    parsedSourceBody :: [Statement]
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+data SourceHeader = SourceHeader
+  { sourceHeaderSpan :: SourceSpan,
+    sourceHeaderPath :: ModulePath,
+    sourceHeaderExports :: Maybe [ModuleExportSelector]
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+data DeclaredImportExposure
+  = DeclaredImportAll (Maybe ModuleQualifier)
+  | DeclaredImportOnly (NonEmpty LocatedModuleExportName)
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+data ModuleImport = ModuleImport
+  { importedModule :: ModulePath,
+    moduleImportSpan :: SourceSpan,
+    importExposure :: DeclaredImportExposure
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+importAlias :: ModuleImport -> Maybe ModuleQualifier
+importAlias declaration = case importExposure declaration of
+  DeclaredImportAll alias -> alias
+  DeclaredImportOnly _ -> Nothing
+
+data MatchRow phase = MatchRow
+  { rowNode :: SourceSpan,
+    rowPatterns :: NonEmpty (Pattern phase),
+    rowGuard :: Maybe (Expr phase),
+    rowBody :: Expr phase
   }
   deriving stock (Generic)
 
-type role CoreNode nominal nominal
+type role MatchRow nominal
 
-deriving stock instance (Eq (FactsAt phase sort)) => Eq (CoreNode phase sort)
-
-deriving stock instance (Show (FactsAt phase sort)) => Show (CoreNode phase sort)
-
-instance (NFData (FactsAt phase sort)) => NFData (CoreNode phase sort) where
-  rnf (CoreNode nodeId spanValue facts) = rnf nodeId `seq` rnf spanValue `seq` rnf facts
-
-type NumericType = TypeRepresentation.NumericType
-
-type SignatureType phase = TypeRepresentation.SignatureType (CoreNameAt phase) (CoreNameAt phase)
-
-type SignatureConstraint phase = TypeRepresentation.SignatureConstraint (CoreNameAt phase) (CoreNameAt phase)
-
-type SignatureToken phase = TypeRepresentation.SignatureToken (CoreNameAt phase)
-
-type SignaturePayload phase = TypeRepresentation.SignaturePayload (CoreNameAt phase) (CoreNameAt phase) (CoreNameAt phase)
-
-data Pattern (phase :: CorePhase)
-  = PWildcard (CoreNode phase 'PatternSort)
-  | PVariable (CoreNode phase 'PatternSort) (CoreNameAt phase)
-  | PLiteral (CoreNode phase 'PatternSort) Literal
-  | PConstructor (CoreNode phase 'PatternSort) (CoreNameAt phase) [Pattern phase]
-  | PList (CoreNode phase 'PatternSort) [Pattern phase]
-  | PConsList (CoreNode phase 'PatternSort) (Pattern phase) (Pattern phase)
-  | PTuple (CoreNode phase 'PatternSort) [Pattern phase]
-  | PAs (CoreNode phase 'PatternSort) (CoreNameAt phase) (Pattern phase)
-  | POr (CoreNode phase 'PatternSort) [Pattern phase]
+data Pattern phase
+  = PWildcard SourceSpan
+  | PVariable SourceSpan (BinderAt phase)
+  | PLiteral SourceSpan PatternLiteral
+  | PConstructor SourceSpan (ConstructorAt phase) [Pattern phase]
+  | PList SourceSpan [Pattern phase]
+  | PConsList SourceSpan (Pattern phase) (Pattern phase)
+  | PTuple SourceSpan [Pattern phase]
+  | PAs SourceSpan (BinderAt phase) (Pattern phase)
+  | POr SourceSpan [Pattern phase]
   deriving stock (Generic)
 
 type role Pattern nominal
 
-data CaseArm (phase :: CorePhase)
-  = CaseArm
-      (CoreNode phase 'ExpressionSort)
-      (Pattern phase)
-      (Maybe (Expr phase))
-      (Expr phase)
-  deriving stock (Generic)
-
-type role CaseArm nominal
-
-data DataConstructor (phase :: CorePhase)
-  = DataConstructor
-      (CoreNode phase 'StatementSort)
-      (CoreNameAt phase)
-      [SignatureType phase]
-  deriving stock (Generic)
-
-type role DataConstructor nominal
-
-data Expr (phase :: CorePhase)
-  = ELit (CoreNode phase 'ExpressionSort) Literal
-  | EVar (CoreNode phase 'ExpressionSort) (CoreNameAt phase)
-  | ELambda (CoreNode phase 'ExpressionSort) (CoreNameAt phase) (Expr phase)
-  | EOperatorValue (CoreNode phase 'ExpressionSort) Text
-  | EList (CoreNode phase 'ExpressionSort) [Expr phase]
-  | ETuple (CoreNode phase 'ExpressionSort) [Expr phase]
-  | EApply (CoreNode phase 'ExpressionSort) (Expr phase) (Expr phase)
-  | ETypeApplication (CoreNode phase 'ExpressionSort) (Expr phase) SourceSpan (SignatureType phase)
-  | EIf (CoreNode phase 'ExpressionSort) (Expr phase) (Expr phase) (Expr phase)
-  | EPatternCase (CoreNode phase 'ExpressionSort) (Expr phase) [CaseArm phase]
-  | EBinary (CoreNode phase 'ExpressionSort) Text (Expr phase) (Expr phase)
-  | ESectionLeft (CoreNode phase 'ExpressionSort) (Expr phase) Text
-  | ESectionRight (CoreNode phase 'ExpressionSort) Text (Expr phase)
-  | EBlock (CoreNode phase 'ExpressionSort) [Statement phase]
+data Expr phase
+  = ELit SourceSpan Literal
+  | EVar SourceSpan (VariableAt phase)
+  | EFunction
+      SourceSpan
+      (FunctionSlotsAt phase)
+      (PatternConstructorsAt phase)
+      (NonEmpty (MatchRow phase))
+  | EList SourceSpan [Expr phase]
+  | ETuple SourceSpan [Expr phase]
+  | EApply SourceSpan (Expr phase) (Expr phase)
+  | ETypeApplication SourceSpan (Expr phase) SourceSpan SourceType
+  | EIf SourceSpan (Expr phase) (Expr phase) (Expr phase)
+  | ECase SourceSpan (PatternConstructorsAt phase) (Expr phase) (NonEmpty (MatchRow phase))
+  | EBlock SourceSpan (Block phase)
+  | EGrouped SourceSpan (Expr phase)
+  | EOperatorValue SourceSpan SurfaceName
+  | EChain SourceSpan (Expr phase) (NonEmpty (SurfaceName, Expr phase))
+  | ESectionLeft SourceSpan (Expr phase) SurfaceName
+  | ESectionRight SourceSpan SurfaceName (Expr phase)
   deriving stock (Generic)
 
 type role Expr nominal
 
-data ClassMethodSignature (phase :: CorePhase)
+data DataConstructor phase
+  = DataConstructor
+      SourceSpan
+      (ConstructorAt phase, [SourceType])
+  deriving stock (Generic)
+
+type role DataConstructor nominal
+
+data ClassMethodSignature phase
   = ClassMethodSignature
-      (CoreNode phase 'StatementSort)
-      (CoreNameAt phase)
-      (SignaturePayload phase)
+      SourceSpan
+      (NominalNameAt phase)
+      SourceSignature
   deriving stock (Generic)
 
 type role ClassMethodSignature nominal
 
-data ImplMethod (phase :: CorePhase)
-  = ImplMethod
-      (CoreNode phase 'StatementSort)
-      (CoreNameAt phase)
-      (Expr phase)
+data Method phase = Method SourceSpan (BinderAt phase) (Expr phase)
   deriving stock (Generic)
 
-type role ImplMethod nominal
+type role Method nominal
 
-data Statement (phase :: CorePhase)
-  = SLet (CoreNode phase 'StatementSort) (CoreNameAt phase) (Expr phase)
-  | SSignature (CoreNode phase 'StatementSort) (CoreNameAt phase) (SignaturePayload phase)
-  | SData (CoreNode phase 'StatementSort) (CoreNameAt phase) [CoreNameAt phase] [DataConstructor phase]
-  | SClass (CoreNode phase 'StatementSort) (CoreNameAt phase) [CoreNameAt phase] [ClassMethodSignature phase] [SignatureConstraint phase] [ImplMethod phase]
-  | SImpl (CoreNode phase 'StatementSort) (CoreNameAt phase) [SignatureType phase] [ImplMethod phase] [SignatureConstraint phase]
-  | SModule (CoreNode phase 'StatementSort) [Text]
-  | SImport (CoreNode phase 'StatementSort) [Text] (Maybe Text) (Maybe [Text])
-  | SExpr (CoreNode phase 'StatementSort) (Expr phase)
+-- Parsed statements become module declarations and explicit lexical scope products.
+data Statement
+  = SLet SourceSpan Identifier (Maybe (SourceSpan, SourceSignature)) (Expr 'Parsed)
+  | SNominal SourceSpan (NominalDeclaration 'Parsed)
+  | SExpr SourceSpan (Expr 'Parsed)
+  | SSignature SourceSpan Identifier SourceSignature
+  | SOperator SourceSpan SurfaceName SurfaceFixity
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+data NominalDeclaration phase
+  = NominalData (NominalNameAt phase) [DataParameterAt phase] [DataConstructor phase]
+  | NominalClass
+      (NominalNameAt phase)
+      Identifier
+      [ClassMethodSignature phase]
+      [SourceParameterConstraint]
+      [Method phase]
+  | NominalImplementation
+      SurfaceName
+      (SourceType, [SourceParameterConstraint])
+      [Method phase]
   deriving stock (Generic)
 
-type role Statement nominal
+type role NominalDeclaration nominal
 
-expressionNode :: Expr phase -> CoreNode phase 'ExpressionSort
-expressionNode expression =
-  case expression of
-    ELit node _ -> node
-    EVar node _ -> node
-    ELambda node _ _ -> node
-    EOperatorValue node _ -> node
-    EList node _ -> node
-    ETuple node _ -> node
-    EApply node _ _ -> node
-    ETypeApplication node _ _ _ -> node
-    EIf node _ _ _ -> node
-    EPatternCase node _ _ -> node
-    EBinary node _ _ _ -> node
-    ESectionLeft node _ _ -> node
-    ESectionRight node _ _ -> node
-    EBlock node _ -> node
+data Block phase where
+  ParsedBlock :: [Statement] -> Block 'Parsed
+  ResolvedBlock :: ResolvedScope -> Block 'Resolved
 
-patternNode :: Pattern phase -> CoreNode phase 'PatternSort
-patternNode pattern = case pattern of
-  PWildcard node -> node
-  PVariable node _ -> node
-  PLiteral node _ -> node
-  PConstructor node _ _ -> node
-  PList node _ -> node
-  PConsList node _ _ -> node
-  PTuple node _ -> node
-  PAs node _ _ -> node
-  POr node _ -> node
+instance Eq (Block phase) where
+  ParsedBlock left == ParsedBlock right = left == right
+  ResolvedBlock left == ResolvedBlock right = left == right
 
-statementNode :: Statement phase -> CoreNode phase 'StatementSort
-statementNode statement =
-  case statement of
-    SLet node _ _ -> node
-    SSignature node _ _ -> node
-    SData node _ _ _ -> node
-    SClass node _ _ _ _ _ -> node
-    SImpl node _ _ _ _ -> node
-    SModule node _ -> node
-    SImport node _ _ _ -> node
-    SExpr node _ -> node
+instance Show (Block phase) where
+  showsPrec d (ParsedBlock statements) =
+    showParen (d > 10) (showString "ParsedBlock " . showsPrec 11 statements)
+  showsPrec d (ResolvedBlock scope) =
+    showParen (d > 10) (showString "ResolvedBlock " . showsPrec 11 scope)
 
-type CoreConstraints (c :: Type -> Constraint) phase =
-  ( c (CoreNameAt phase),
-    c (FactsAt phase 'ExpressionSort),
-    c (FactsAt phase 'PatternSort),
-    c (FactsAt phase 'StatementSort)
+instance NFData (Block phase) where
+  rnf (ParsedBlock statements) = rnf statements
+  rnf (ResolvedBlock scope) = rnf scope
+
+data ResolvedBinding = ResolvedBinding
+  { resolvedBindingSite :: WorkSite,
+    resolvedBindingBinder :: ResolvedBinder,
+    resolvedBindingSignature :: Maybe (SourceSpan, SourceSignature),
+    resolvedBindingExpression :: Expr 'Resolved
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+resolvedBindingName :: ResolvedBinding -> ResolvedName
+resolvedBindingName = declarationName . binderDeclaration . resolvedBindingBinder
+
+type ResolvedNominal = (WorkSite, NominalDeclaration 'Resolved)
+
+data BindingGroup = BindingGroup Bool (NonEmpty ResolvedBinding)
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+-- The action sequence is source-ordered independently of inference dependencies.
+data ScopeAction expression = InitializeBinding !BinderId | Evaluate !expression
+  deriving stock (Eq, Generic, Show, Functor, Foldable, Traversable)
+  deriving anyclass (NFData)
+
+data ResolvedScope = ResolvedScope
+  { scopeGroups :: [BindingGroup],
+    scopeSteps :: [ScopeAction (Expr 'Resolved)],
+    scopeResult :: Maybe (Expr 'Resolved),
+    scopeBindingUses :: Map BinderId (Set BinderId),
+    scopeReachableUses :: Set BinderId,
+    scopeWarnings :: [ResolvedWarning],
+    scopeInitializationCandidates :: !IntSet
+  }
+  deriving stock (Eq, Generic, Show)
+  deriving anyclass (NFData)
+
+-- Preserve the measured generic-accessor inlining policy.
+expressionNode :: Expr phase -> SourceSpan
+expressionNode = view exprNodeL
+
+exprNodeL :: Lens' (Expr phase) SourceSpan
+exprNodeL = position' @1
+{-# INLINE exprNodeL #-}
+
+patternNode :: Pattern phase -> SourceSpan
+patternNode = view patternNodeL
+{-# INLINE patternNode #-}
+
+patternNodeL :: Lens' (Pattern phase) SourceSpan
+patternNodeL = position' @1
+{-# INLINE patternNodeL #-}
+
+statementNode :: Statement -> SourceSpan
+statementNode = view statementNodeL
+
+statementNodeL :: Lens' Statement SourceSpan
+statementNodeL = position' @1
+{-# INLINE statementNodeL #-}
+
+type FrontendConstraints (c :: Type -> Constraint) phase =
+  ( c (VariableAt phase),
+    c (ConstructorAt phase),
+    c (BinderAt phase),
+    c (NominalNameAt phase),
+    c (PatternConstructorsAt phase),
+    c (FunctionSlotsAt phase)
   )
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (Pattern phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (Expr phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (Pattern phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (Expr phase)
 
-instance (CoreConstraints NFData phase) => NFData (Pattern phase)
+instance (FrontendConstraints NFData phase) => NFData (Expr phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (CaseArm phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (Pattern phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (CaseArm phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (Pattern phase)
 
-instance (CoreConstraints NFData phase) => NFData (CaseArm phase)
+instance (FrontendConstraints NFData phase) => NFData (Pattern phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (DataConstructor phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (MatchRow phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (DataConstructor phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (MatchRow phase)
 
-instance (CoreConstraints NFData phase) => NFData (DataConstructor phase)
+instance (FrontendConstraints NFData phase) => NFData (MatchRow phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (Expr phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (Method phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (Expr phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (Method phase)
 
-instance (CoreConstraints NFData phase) => NFData (Expr phase)
+instance (FrontendConstraints NFData phase) => NFData (Method phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (ClassMethodSignature phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (DataConstructor phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (ClassMethodSignature phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (DataConstructor phase)
 
-instance (CoreConstraints NFData phase) => NFData (ClassMethodSignature phase)
+instance (FrontendConstraints NFData phase) => NFData (DataConstructor phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (ImplMethod phase)
+deriving stock instance (FrontendConstraints Eq phase) => Eq (ClassMethodSignature phase)
 
-deriving stock instance (CoreConstraints Show phase) => Show (ImplMethod phase)
+deriving stock instance (FrontendConstraints Show phase) => Show (ClassMethodSignature phase)
 
-instance (CoreConstraints NFData phase) => NFData (ImplMethod phase)
+instance (FrontendConstraints NFData phase) => NFData (ClassMethodSignature phase)
 
-deriving stock instance (CoreConstraints Eq phase) => Eq (Statement phase)
+type NominalConstraints c phase = (FrontendConstraints c phase, c (DataParameterAt phase))
 
-deriving stock instance (CoreConstraints Show phase) => Show (Statement phase)
+deriving stock instance (NominalConstraints Eq phase) => Eq (NominalDeclaration phase)
 
-instance (CoreConstraints NFData phase) => NFData (Statement phase)
+deriving stock instance (NominalConstraints Show phase) => Show (NominalDeclaration phase)
+
+instance (NominalConstraints NFData phase) => NFData (NominalDeclaration phase)

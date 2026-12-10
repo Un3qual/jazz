@@ -10,14 +10,16 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Jazz.Compiler.BundledPrelude (defaultLibraryImplementations)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
 import Jazz.Compiler.Runtime.Observation
   ( RuntimeObservationReport (..),
-    RuntimeObservationRequest (RuntimeObservationStatistics),
+    RuntimeObservationRequest (RuntimeObservationDisabled, RuntimeObservationStatistics),
     RuntimeStatistics (..),
     RuntimeTermination (RuntimeSucceeded),
     emptyRuntimeStatistics,
   )
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile)
 import Jazz.ProgramCorpus.Manifest
   ( canonicalizeValidatedPath,
     loadProgramCorpus,
@@ -31,7 +33,6 @@ import Jazz.ProgramCorpus.Manifest
 import Jazz.ProgramCorpus.Runner
   ( ProgramCaseResult (..),
     programCaseBudgetViolations,
-    readProgramCaseSourceWith,
     runProgramCase,
     runProgramCaseObserved,
   )
@@ -66,7 +67,7 @@ import System.Directory
     removePathForcibly,
     withCurrentDirectory,
   )
-import System.FilePath (takeExtension, (</>))
+import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 
 main :: IO ()
@@ -79,7 +80,7 @@ tests =
     ("rejects equivalent symlinked case directories", testEquivalentSymlinkedCaseDirectories),
     ("reports malformed manifest JSON", testMalformedManifest),
     ("reports unreadable manifests as corpus violations", testUnreadableManifest),
-    ("treats unreadable corpus sources as unavailable", testUnreadableCorpusSource),
+    ("preserves corpus source read failures", testUnreadableCorpusSource),
     ("rejects unknown budget fields", testUnknownBudgetField),
     ("rejects a child-only package root", testRejectsChildPackageRoot),
     ("discovers an ancestor package root", testDiscoversAncestorPackageRoot),
@@ -88,6 +89,7 @@ tests =
     ("reports case-path canonicalization failures as corpus violations", testCasePathCanonicalizationFailure),
     ("reports every missing corpus path", testMissingCorpusPaths),
     ("rejects a source symlink that escapes the corpus root", testSymlinkEscape),
+    ("rejects invalid entry module paths when loading the manifest", testInvalidEntryModulePath),
     ("loads and runs the checked-in identifier classifier", testIdentifierClassifier),
     ("covers the production-shaped corpus contract", testCheckedInCorpusCoverage),
     ("registers the full algorithmic workloads", testAlgorithmicWorkloads),
@@ -194,13 +196,10 @@ testUnreadableManifest =
 testUnreadableCorpusSource :: IO ()
 testUnreadableCorpusSource =
   withTemporaryDirectory $ \root -> do
-    let sourcePath = root </> "Main.jz"
-    TextIO.writeFile sourcePath validMainSource
-    source <-
-      readProgramCaseSourceWith
-        (\_ -> ioError (userError "simulated unreadable source"))
-        sourcePath
-    assertEqual "unreadable corpus source" Nothing source
+    source <- readSourceFile root
+    case source of
+      SourceReadFailed reason | not (Text.null reason) -> pure ()
+      _ -> failTest "expected a directory read failure with its reason"
 
 testUnknownBudgetField :: IO ()
 testUnknownBudgetField =
@@ -322,6 +321,27 @@ testSymlinkEscape =
           violations
       Right corpus -> failTest ("expected symlink escape violation, loaded " <> Text.pack (show corpus))
 
+testInvalidEntryModulePath :: IO ()
+testInvalidEntryModulePath =
+  withTemporaryDirectory $ \root -> do
+    let caseRoot = root </> "missing-case"
+    createDirectory caseRoot
+    TextIO.writeFile (caseRoot </> "expected.stdout") "0\n"
+    forM_ ["class/Main.jz", "Parent/1Main.jz", "Parent/invalid-name.jz", "Parent::Main.jz"] $
+      \entry -> do
+        let source = caseRoot </> entry
+        createDirectoryIfMissing True (takeDirectory source)
+        TextIO.writeFile source validMainSource
+        writeManifest root (Text.replace "Main.jz" (Text.pack entry) missingPathsManifest)
+        result <- loadProgramCorpusAt root
+        case result of
+          Left [violation] ->
+            assertEqual
+              "invalid entry module violation"
+              ("program case missing: entry source does not name a valid module: " <> Text.pack entry)
+              (renderProgramCorpusViolation violation)
+          other -> failTest ("expected one invalid entry module violation, got " <> Text.pack (show other))
+
 testIdentifierClassifier :: IO ()
 testIdentifierClassifier = do
   corpus <- loadCheckedInCorpus
@@ -329,7 +349,7 @@ testIdentifierClassifier = do
     case programCaseById "identifier-classifier" corpus of
       Nothing -> failTest "checked-in corpus is missing identifier-classifier"
       Just value -> pure value
-  result <- runProgramCase programCase
+  result <- runProgramCase defaultLibraryImplementations RuntimeObservationDisabled programCase
   assertEqual
     "identifier-classifier termination"
     (programCaseExpectedTermination programCase)
@@ -419,7 +439,7 @@ testAlgorithmicWorkloads = do
 
 -- Direct diagnostic analysis uses generated compiler-scale cases.
 corpusBenchmarkGroups :: [BenchmarkGroup]
-corpusBenchmarkGroups = filter (/= DiagnosticAnalysisBenchmark) [minBound .. maxBound]
+corpusBenchmarkGroups = [minBound .. maxBound]
 
 algorithmicCaseIdentifiers :: [Text]
 algorithmicCaseIdentifiers =

@@ -1,0 +1,3 @@
+class Higher(f) { point : a -> f(a). }.
+bad : @{ Higher(Int) }: Int.
+bad = 1.

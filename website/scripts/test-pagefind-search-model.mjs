@@ -49,6 +49,12 @@ test('replacing results advances the visible result-set revision', () => {
   });
 });
 
+test('clearing rows removes a stale selection', () => {
+  const cleared = replaceSearchResults({rows: [{url: '/old'}], activeIndex: 3, revision: 1}, []);
+  assert.deepEqual(cleared.rows, []);
+  assert.equal(cleared.activeIndex, 0);
+});
+
 test('empty-result feedback waits for the current Pagefind request', async () => {
   // Mutation caught: treating an in-flight empty row set as a completed empty
   // search flashes "No documentation matches" before Pagefind responds.

@@ -40,13 +40,13 @@ testDictionaryModelTrace = do
       module Stdlib::LinearCollections::DictionaryModelTrace {
         import Dictionary as Dictionary.
         import Maybe as Maybe. import Maybe (Nothing, Just).
-        build = \\(remaining, dictionary) -> case remaining {
-          | 0 -> dictionary
-          | _ -> build (remaining - 1) (Dictionary::insert dictionary remaining (remaining * 2))
+        build = \\(remaining, dictionary) -> case remaining of {
+          | 0 -> dictionary.
+          | _ -> build (remaining - 1) (Dictionary::insert dictionary remaining (remaining * 2)).
         }.
-        remove = \\(remaining, dictionary) -> case remaining {
-          | 0 -> dictionary
-          | _ -> remove (remaining - 1) (Dictionary::remove dictionary remaining)
+        remove = \\(remaining, dictionary) -> case remaining of {
+          | 0 -> dictionary.
+          | _ -> remove (remaining - 1) (Dictionary::remove dictionary remaining).
         }.
         dictionary = remove 150 (build 300 Dictionary::empty).
         (Dictionary::size dictionary,
@@ -66,13 +66,13 @@ testQueueModelTrace = do
       module Stdlib::LinearCollections::QueueModelTrace {
         import Queue as Queue.
         import Maybe as Maybe. import Maybe (Nothing, Just).
-        build = \\(remaining, queue) -> case remaining {
-          | 0 -> queue
-          | _ -> build (remaining - 1) (Queue::enqueue queue remaining)
+        build = \\(remaining, queue) -> case remaining of {
+          | 0 -> queue.
+          | _ -> build (remaining - 1) (Queue::enqueue queue remaining).
         }.
-        drain = \\(queue, count, total) -> case Queue::dequeue queue {
-          | Nothing -> (count, total)
-          | Just (item, remaining) -> drain remaining (count + 1) (total + item)
+        drain = \\(queue, count, total) -> case Queue::dequeue queue of {
+          | Nothing -> (count, total).
+          | Just (item, remaining) -> drain remaining (count + 1) (total + item).
         }.
         drain (build 50000 Queue::empty) 0 0.
       }

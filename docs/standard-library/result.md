@@ -29,7 +29,7 @@ The success branch. Both constructors are available to
 ### `map`
 
 ```jazz jazz-signature
-map :: (a -> b) -> Result(e, a) -> Result(e, b).
+map : (a -> b) -> Result(e, a) -> Result(e, b).
 ```
 
 Transforms the value inside `Ok` and preserves `Err` unchanged.
@@ -37,7 +37,7 @@ Transforms the value inside `Ok` and preserves `Err` unchanged.
 ### `mapError`
 
 ```jazz jazz-signature
-mapError :: (e -> f) -> Result(e, a) -> Result(f, a).
+mapError : (e -> f) -> Result(e, a) -> Result(f, a).
 ```
 
 Transforms the value inside `Err` and preserves `Ok` unchanged.
@@ -45,7 +45,7 @@ Transforms the value inside `Err` and preserves `Ok` unchanged.
 ### `andThen`
 
 ```jazz jazz-signature
-andThen :: (a -> Result(e, b)) -> Result(e, a) -> Result(e, b).
+andThen : (a -> Result(e, b)) -> Result(e, a) -> Result(e, b).
 ```
 
 Calls the function for `Ok` and returns its result without nesting. `Err` skips
@@ -54,7 +54,7 @@ the function and passes through.
 ### `recover`
 
 ```jazz jazz-signature
-recover :: (e -> Result(f, a)) -> Result(e, a) -> Result(f, a).
+recover : (e -> Result(f, a)) -> Result(e, a) -> Result(f, a).
 ```
 
 Calls the recovery function for `Err`. `Ok` skips recovery and keeps its value.
@@ -67,7 +67,7 @@ All transformation operations are `O(1)` apart from the callback.
 ### `withDefault`
 
 ```jazz jazz-signature
-withDefault :: a -> Result(e, a) -> a.
+withDefault : a -> Result(e, a) -> a.
 ```
 
 Uses the first argument only for `Err`.
@@ -75,13 +75,13 @@ Uses the first argument only for `Err`.
 ### `isOk`
 
 ```jazz jazz-signature
-isOk :: Result(e, a) -> Bool.
+isOk : Result(e, a) -> Bool.
 ```
 
 ### `isErr`
 
 ```jazz jazz-signature
-isErr :: Result(e, a) -> Bool.
+isErr : Result(e, a) -> Bool.
 ```
 
 ## Conversion
@@ -89,7 +89,7 @@ isErr :: Result(e, a) -> Bool.
 ### `toMaybe`
 
 ```jazz jazz-signature
-toMaybe :: Result(e, a) -> Maybe::Maybe(a).
+toMaybe : Result(e, a) -> Maybe::Maybe(a).
 ```
 
 Converts `Ok value` to `Just value` and discards an error as `Nothing`.
@@ -97,7 +97,7 @@ Converts `Ok value` to `Just value` and discards an error as `Nothing`.
 ### `errorToMaybe`
 
 ```jazz jazz-signature
-errorToMaybe :: Result(e, a) -> Maybe::Maybe(e).
+errorToMaybe : Result(e, a) -> Maybe::Maybe(e).
 ```
 
 Converts `Err error` to `Just error` and discards a success as `Nothing`.
@@ -105,7 +105,7 @@ Converts `Err error` to `Just error` and discards a success as `Nothing`.
 ### `fromMaybe`
 
 ```jazz jazz-signature
-fromMaybe :: e -> Maybe::Maybe(a) -> Result(e, a).
+fromMaybe : e -> Maybe::Maybe(a) -> Result(e, a).
 ```
 
 Converts `Just value` to `Ok value`. `Nothing` becomes `Err` containing the

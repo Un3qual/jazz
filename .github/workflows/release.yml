@@ -85,7 +85,9 @@ jobs:
           else
             version="${TAG_NAME#v}"
           fi
-          [[ "$version" =~ ^0\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          if [[ ! "$version" =~ ^0\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; then
+            exit 1
+          fi
           echo "JAZZ_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Build and verify alpha artifacts

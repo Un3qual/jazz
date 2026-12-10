@@ -10,7 +10,6 @@ module Jazz.Compiler.Profiling
     CompilerStage (..),
     CompilerStageBoundary (..),
     benchmarkGroupName,
-    benchmarkGroupStages,
     compilerProfilingEnabled,
     compilerStageMarkerName,
     compilerStageName,
@@ -30,10 +29,8 @@ import Debug.Trace (traceMarkerIO)
 #endif
 
 data BenchmarkGroup
-  = ParseLowerBenchmark
-  | AnalysisBenchmark
-  | DiagnosticAnalysisBenchmark
-  | ModulePreparationBenchmark
+  = SourcePreparationBenchmark
+  | CompilationBenchmark
   | RuntimeBenchmark
   | WholeProgramBenchmark
   deriving stock (Generic, Bounded, Enum, Eq, Ord, Show)
@@ -41,16 +38,15 @@ data BenchmarkGroup
 
 data CompilerStage
   = SourceLoadingStage
-  | ModuleDiscoveryStage
   | LexingStage
   | ParsingStage
-  | LoweringStage
+  | SourcePreparationStage
   | ModuleResolutionStage
-  | StaticAnalysisStage
+  | ModuleCompilationStage
   | TypeInferenceStage
+  | ValidationStage
   | ConstraintSolvingStage
   | CapabilitySolvingStage
-  | RuntimePreparationStage
   | EvaluationStage
   | HostOperationStage
   | DiagnosticRenderingStage
@@ -71,51 +67,24 @@ compilerProfilingEnabled = False
 benchmarkGroupName :: BenchmarkGroup -> Text
 benchmarkGroupName group =
   case group of
-    ParseLowerBenchmark -> "parse-lower"
-    AnalysisBenchmark -> "analysis"
-    DiagnosticAnalysisBenchmark -> "diagnostic-analysis"
-    ModulePreparationBenchmark -> "module-preparation"
+    SourcePreparationBenchmark -> "source-preparation"
+    CompilationBenchmark -> "compilation"
     RuntimeBenchmark -> "runtime"
     WholeProgramBenchmark -> "whole-program"
-
-benchmarkGroupStages :: BenchmarkGroup -> [CompilerStage]
-benchmarkGroupStages group =
-  case group of
-    ParseLowerBenchmark -> [LexingStage, ParsingStage, LoweringStage]
-    AnalysisBenchmark -> [StaticAnalysisStage, TypeInferenceStage, ConstraintSolvingStage, CapabilitySolvingStage]
-    DiagnosticAnalysisBenchmark -> [StaticAnalysisStage]
-    ModulePreparationBenchmark -> [SourceLoadingStage, ModuleDiscoveryStage, ModuleResolutionStage, RuntimePreparationStage]
-    RuntimeBenchmark -> [EvaluationStage, HostOperationStage]
-    WholeProgramBenchmark ->
-      [ SourceLoadingStage,
-        ModuleDiscoveryStage,
-        LexingStage,
-        ParsingStage,
-        LoweringStage,
-        ModuleResolutionStage,
-        StaticAnalysisStage,
-        TypeInferenceStage,
-        ConstraintSolvingStage,
-        CapabilitySolvingStage,
-        RuntimePreparationStage,
-        EvaluationStage,
-        HostOperationStage
-      ]
 
 compilerStageName :: CompilerStage -> Text
 compilerStageName compilerStage =
   case compilerStage of
     SourceLoadingStage -> "source-loading"
-    ModuleDiscoveryStage -> "module-discovery"
     LexingStage -> "lexing"
     ParsingStage -> "parsing"
-    LoweringStage -> "lowering"
+    SourcePreparationStage -> "source-preparation"
     ModuleResolutionStage -> "module-resolution"
-    StaticAnalysisStage -> "static-analysis"
+    ModuleCompilationStage -> "module-compilation"
     TypeInferenceStage -> "type-inference"
+    ValidationStage -> "validation"
     ConstraintSolvingStage -> "constraint-solving"
     CapabilitySolvingStage -> "capability-solving"
-    RuntimePreparationStage -> "runtime-preparation"
     EvaluationStage -> "evaluation"
     HostOperationStage -> "host-operation"
     DiagnosticRenderingStage -> "diagnostic-rendering"

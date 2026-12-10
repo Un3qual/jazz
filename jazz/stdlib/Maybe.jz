@@ -12,76 +12,76 @@ module Maybe (
 ) {
   data Maybe a = Nothing | Just a.
 
-  map :: (a -> b) -> Maybe(a) -> Maybe(b).
-  map = \(transform, maybeValue) -> case maybeValue {
-    | Nothing -> Nothing
-    | Just item -> Just (transform item)
+  map : (a -> b) -> Maybe(a) -> Maybe(b).
+  map = \(transform, maybeValue) -> case maybeValue of {
+    | Nothing -> Nothing.
+    | Just item -> Just (transform item).
   }.
 
-  andThen :: (a -> Maybe(b)) -> Maybe(a) -> Maybe(b).
-  andThen = \(transform, maybeValue) -> case maybeValue {
-    | Nothing -> Nothing
-    | Just item -> transform item
+  andThen : (a -> Maybe(b)) -> Maybe(a) -> Maybe(b).
+  andThen = \(transform, maybeValue) -> case maybeValue of {
+    | Nothing -> Nothing.
+    | Just item -> transform item.
   }.
 
-  withDefault :: a -> Maybe(a) -> a.
-  withDefault = \(defaultValue, maybeValue) -> case maybeValue {
-    | Nothing -> defaultValue
-    | Just item -> item
+  withDefault : a -> Maybe(a) -> a.
+  withDefault = \(defaultValue, maybeValue) -> case maybeValue of {
+    | Nothing -> defaultValue.
+    | Just item -> item.
   }.
 
-  orElse :: Maybe(a) -> Maybe(a) -> Maybe(a).
-  orElse = \(fallback, maybeValue) -> case maybeValue {
-    | Nothing -> fallback
-    | Just item -> Just item
+  orElse : Maybe(a) -> Maybe(a) -> Maybe(a).
+  orElse = \(fallback, maybeValue) -> case maybeValue of {
+    | Nothing -> fallback.
+    | Just item -> Just item.
   }.
 
-  filter :: (a -> Bool) -> Maybe(a) -> Maybe(a).
-  filter = \(predicate, maybeValue) -> case maybeValue {
-    | Nothing -> Nothing
-    | Just item -> if predicate item then Just item else Nothing
+  filter : (a -> Bool) -> Maybe(a) -> Maybe(a).
+  filter = \(predicate, maybeValue) -> case maybeValue of {
+    | Nothing -> Nothing.
+    | Just item -> if predicate item then Just item else Nothing.
   }.
 
-  isJust :: Maybe(a) -> Bool.
-  isJust = \(maybeValue) -> case maybeValue {
-    | Nothing -> False
-    | Just item -> True
+  isJust : Maybe(a) -> Bool.
+  isJust = \(maybeValue) -> case maybeValue of {
+    | Nothing -> False.
+    | Just item -> True.
   }.
 
-  isNothing :: Maybe(a) -> Bool.
-  isNothing = \(maybeValue) -> case maybeValue {
-    | Nothing -> True
-    | Just item -> False
+  isNothing : Maybe(a) -> Bool.
+  isNothing = \(maybeValue) -> case maybeValue of {
+    | Nothing -> True.
+    | Just item -> False.
   }.
 
-  toList :: Maybe(a) -> [a].
-  toList = \(maybeValue) -> case maybeValue {
-    | Nothing -> []
-    | Just item -> [item]
+  toList : Maybe(a) -> [a].
+  toList = \(maybeValue) -> case maybeValue of {
+    | Nothing -> [].
+    | Just item -> [item].
   }.
 
-  fromList :: [a] -> Maybe(a).
-  fromList = \(values) -> case values {
-    | [] -> Nothing
-    | [first | rest] -> Just first
+  fromList : [a] -> Maybe(a).
+  fromList = \(values) -> case values of {
+    | [] -> Nothing.
+    | [first | rest] -> Just first.
   }.
 
   impl @{Equatable(a)}: Equatable(Maybe(a)) {
-    equals = \(left, right) -> case (left, right) {
-      | (Nothing, Nothing) -> True
-      | (Just x, Just y) -> equals x y
-      | _ -> False
+    equals = \(left, right) -> case (left, right) of {
+      | (Nothing, Nothing) -> True.
+      | (Just x, Just y) -> equals x y.
+      | _ -> False.
     }.
   }.
   impl Mappable(Maybe) { map = map. }.
   impl Reducible(Maybe) {
-    foldLeft = \(step, initial, item) -> case item {
-      | Nothing -> initial
-      | Just x -> step initial x
+    foldLeft = \(step, initial, item) -> case item of {
+      | Nothing -> initial.
+      | Just x -> step initial x.
     }.
-    foldRight = \(step, initial, item) -> case item {
-      | Nothing -> initial
-      | Just x -> step x initial
+    foldRight = \(step, initial, item) -> case item of {
+      | Nothing -> initial.
+      | Just x -> step x initial.
     }.
   }.
 }

@@ -4,75 +4,46 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Canonical builtin inventory and name-resolution policy shared across
--- analyzer, type inference, runtime, and prelude validation.
+-- analyzer, type inference, and runtime.
 module Jazz.Compiler.BuiltinCatalog
-  ( BuiltinOwnership (..),
-    BuiltinSymbol (..),
+  ( BuiltinSymbol (..),
+    ScalarType (..),
+    PrimitiveSignature (..),
+    builtinSignature,
     allBuiltinSymbols,
-    kernelBuiltinNames,
-    builtinSymbolOwnership,
     builtinSymbolArity,
     builtinSymbolName,
     builtinSymbolKernelName,
-    builtinSymbolNumericConversionTarget,
     numericTypeFloatMax,
-    numericTypeFloatIntegerBounds,
     numericTypeFromName,
+    builtinType,
     numericTypeIntegerBounds,
-    numericTypeIsIntegral,
-    numericTypeLiteralIntegerBounds,
     renderNumericTypeName,
-    kernelBridgeBindingPrefix,
-    kernelBridgeTargetName,
-    isKernelBuiltinSymbolName,
-    lookupBuiltinSymbol,
     lookupKernelBuiltinSymbol,
   )
 where
 
 import Control.DeepSeq (NFData)
-import Data.List
-  ( find,
-  )
-import Data.Set (Set)
-import qualified Data.Set as Set
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Jazz.Compiler.TypeRepresentation (NumericType (..))
-
--- | Declares whether a builtin is conceptually owned by the kernel runtime or
--- should be surfaced through the prelude contract.
-data BuiltinOwnership
-  = KernelIntrinsic
-  | PreludeTarget
-  deriving (Eq, Ord, Show)
+import Jazz.Compiler.TypeRepresentation (NumericType (..), SemanticType (..))
 
 -- | Stable builtin symbol set shared by all compiler/runtime phases.
 data BuiltinSymbol
-  = BuiltinAdd
-  | BuiltinSubtract
-  | BuiltinMultiply
-  | BuiltinDivide
-  | BuiltinEquals
-  | BuiltinLessThan
-  | BuiltinGreaterThan
+  = BuiltinAdd NumericType
+  | BuiltinSubtract NumericType
+  | BuiltinMultiply NumericType
+  | BuiltinDivide NumericType
+  | BuiltinEquals ScalarType
+  | BuiltinLessThan NumericType
+  | BuiltinGreaterThan NumericType
   | BuiltinMap
   | BuiltinFilter
   | BuiltinHd
   | BuiltinTl
-  | BuiltinPrint
-  | BuiltinToInt8
-  | BuiltinToInt16
-  | BuiltinToInt32
-  | BuiltinToInt64
-  | BuiltinToUInt8
-  | BuiltinToUInt16
-  | BuiltinToUInt32
-  | BuiltinToUInt64
-  | BuiltinToFloat16
-  | BuiltinToFloat32
-  | BuiltinToFloat64
+  | BuiltinConvert NumericType NumericType
   | BuiltinListPrependRaw
   | BuiltinListReverseRaw
   | BuiltinCharToUInt32
@@ -100,106 +71,54 @@ data BuiltinSymbol
   | BuiltinWriteStderrRaw
   | BuiltinArguments
   | BuiltinExit
-  deriving stock (Bounded, Enum, Eq, Generic, Ord, Show)
+  deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
--- | Exhaustive builtin inventory in declaration order. Generated prelude text
--- and tests rely on this order for reproducible output.
+data ScalarType = ScalarNumeric NumericType | ScalarBool | ScalarChar | ScalarText
+  deriving stock (Eq, Generic, Ord, Show)
+  deriving anyclass (NFData)
+
+-- | Concrete primitive families plus the ordinary polymorphic collection/IO kernels.
 allBuiltinSymbols :: [BuiltinSymbol]
-allBuiltinSymbols = [minBound .. maxBound]
+allBuiltinSymbols =
+  [ operation target
+  | operation <-
+      [ BuiltinAdd,
+        BuiltinSubtract,
+        BuiltinMultiply,
+        BuiltinDivide,
+        BuiltinLessThan,
+        BuiltinGreaterThan
+      ],
+    target <- numericTypes
+  ]
+    <> map BuiltinEquals (map ScalarNumeric numericTypes <> [ScalarBool, ScalarChar, ScalarText])
+    <> [BuiltinConvert source target | source <- numericTypes, target <- numericTypes]
+    <> [BuiltinMap, BuiltinFilter, BuiltinHd, BuiltinTl, BuiltinListPrependRaw, BuiltinListReverseRaw, BuiltinCharToUInt32, BuiltinCharFromUInt32Raw, BuiltinCharIsAlpha, BuiltinCharIsAlphaNum, BuiltinCharIsDigit, BuiltinCharIsSpace, BuiltinCharIsHexDigit, BuiltinCharIsLower, BuiltinCharIsUpper, BuiltinCharToLower, BuiltinCharToUpper, BuiltinTextLength, BuiltinTextUnconsRaw, BuiltinTextAppend, BuiltinTextAppendChar, BuiltinTextFromChars, BuiltinTextConcat, BuiltinRenderValue, BuiltinReadTextRaw, BuiltinWriteTextRaw, BuiltinReadStdinRaw, BuiltinWriteStdoutRaw, BuiltinWriteStderrRaw, BuiltinArguments, BuiltinExit]
+  where
+    numericTypes = [minBound .. maxBound]
 
--- | Render the accepted compiler-owned builtin names. Public Prelude aliases
--- are deliberately absent from this set.
-kernelBuiltinNames :: Set Text
-kernelBuiltinNames =
-  Set.fromList (map builtinSymbolKernelName allBuiltinSymbols)
-
--- | Classify the public ownership contract for a builtin independent of the
--- temporary runtime implementation that backs it.
-builtinSymbolOwnership :: BuiltinSymbol -> BuiltinOwnership
-builtinSymbolOwnership builtinSymbol =
-  case builtinSymbol of
-    BuiltinAdd -> KernelIntrinsic
-    BuiltinSubtract -> KernelIntrinsic
-    BuiltinMultiply -> KernelIntrinsic
-    BuiltinDivide -> KernelIntrinsic
-    BuiltinEquals -> KernelIntrinsic
-    BuiltinLessThan -> KernelIntrinsic
-    BuiltinGreaterThan -> KernelIntrinsic
-    BuiltinMap -> KernelIntrinsic
-    -- Compatibility window: these runtime helpers remain kernel-backed for now,
-    -- but the ownership contract marks them as prelude-targeted APIs.
-    BuiltinFilter -> PreludeTarget
-    BuiltinHd -> PreludeTarget
-    BuiltinTl -> PreludeTarget
-    BuiltinPrint -> PreludeTarget
-    BuiltinToInt8 -> PreludeTarget
-    BuiltinToInt16 -> PreludeTarget
-    BuiltinToInt32 -> PreludeTarget
-    BuiltinToInt64 -> PreludeTarget
-    BuiltinToUInt8 -> PreludeTarget
-    BuiltinToUInt16 -> PreludeTarget
-    BuiltinToUInt32 -> PreludeTarget
-    BuiltinToUInt64 -> PreludeTarget
-    BuiltinToFloat16 -> PreludeTarget
-    BuiltinToFloat32 -> PreludeTarget
-    BuiltinToFloat64 -> PreludeTarget
-    BuiltinListPrependRaw -> KernelIntrinsic
-    BuiltinListReverseRaw -> KernelIntrinsic
-    BuiltinCharToUInt32 -> KernelIntrinsic
-    BuiltinCharFromUInt32Raw -> KernelIntrinsic
-    BuiltinCharIsAlpha -> KernelIntrinsic
-    BuiltinCharIsAlphaNum -> KernelIntrinsic
-    BuiltinCharIsDigit -> KernelIntrinsic
-    BuiltinCharIsSpace -> KernelIntrinsic
-    BuiltinCharIsHexDigit -> KernelIntrinsic
-    BuiltinCharIsLower -> KernelIntrinsic
-    BuiltinCharIsUpper -> KernelIntrinsic
-    BuiltinCharToLower -> KernelIntrinsic
-    BuiltinCharToUpper -> KernelIntrinsic
-    BuiltinTextLength -> KernelIntrinsic
-    BuiltinTextUnconsRaw -> KernelIntrinsic
-    BuiltinTextAppend -> KernelIntrinsic
-    BuiltinTextAppendChar -> KernelIntrinsic
-    BuiltinTextFromChars -> KernelIntrinsic
-    BuiltinTextConcat -> KernelIntrinsic
-    BuiltinRenderValue -> KernelIntrinsic
-    BuiltinReadTextRaw -> KernelIntrinsic
-    BuiltinWriteTextRaw -> KernelIntrinsic
-    BuiltinReadStdinRaw -> KernelIntrinsic
-    BuiltinWriteStdoutRaw -> KernelIntrinsic
-    BuiltinWriteStderrRaw -> KernelIntrinsic
-    BuiltinArguments -> KernelIntrinsic
-    BuiltinExit -> KernelIntrinsic
-
--- | Unprefixed builtin stem. Only 'PreludeTarget' stems are public aliases;
--- 'KernelIntrinsic' stems are used solely to derive private kernel names.
+-- | Render the name of a compiler-owned builtin.
 builtinSymbolName :: BuiltinSymbol -> Text
 builtinSymbolName builtinSymbol =
   case builtinSymbol of
-    BuiltinAdd -> "add"
-    BuiltinSubtract -> "subtract"
-    BuiltinMultiply -> "multiply"
-    BuiltinDivide -> "divide"
-    BuiltinEquals -> "equals"
-    BuiltinLessThan -> "lessThan"
-    BuiltinGreaterThan -> "greaterThan"
+    BuiltinAdd target -> "add" <> renderNumericTypeName target
+    BuiltinSubtract target -> "subtract" <> renderNumericTypeName target
+    BuiltinMultiply target -> "multiply" <> renderNumericTypeName target
+    BuiltinDivide target -> "divide" <> renderNumericTypeName target
+    BuiltinEquals target ->
+      "equals" <> case target of
+        ScalarNumeric numeric -> renderNumericTypeName numeric
+        ScalarBool -> "Bool"
+        ScalarChar -> "Char"
+        ScalarText -> "Text"
+    BuiltinLessThan target -> "lessThan" <> renderNumericTypeName target
+    BuiltinGreaterThan target -> "greaterThan" <> renderNumericTypeName target
     BuiltinMap -> "map"
     BuiltinFilter -> "filter"
     BuiltinHd -> "hd"
     BuiltinTl -> "tl"
-    BuiltinPrint -> "print!"
-    BuiltinToInt8 -> "toInt8"
-    BuiltinToInt16 -> "toInt16"
-    BuiltinToInt32 -> "toInt32"
-    BuiltinToInt64 -> "toInt64"
-    BuiltinToUInt8 -> "toUInt8"
-    BuiltinToUInt16 -> "toUInt16"
-    BuiltinToUInt32 -> "toUInt32"
-    BuiltinToUInt64 -> "toUInt64"
-    BuiltinToFloat16 -> "toFloat16"
-    BuiltinToFloat32 -> "toFloat32"
-    BuiltinToFloat64 -> "toFloat64"
+    BuiltinConvert source target -> "convert" <> renderNumericTypeName source <> "To" <> renderNumericTypeName target
     BuiltinListPrependRaw -> "listPrependRaw"
     BuiltinListReverseRaw -> "listReverseRaw"
     BuiltinCharToUInt32 -> "charToUInt32"
@@ -228,82 +147,75 @@ builtinSymbolName builtinSymbol =
     BuiltinArguments -> "arguments!"
     BuiltinExit -> "exit!"
 
--- | Kernel bridge spelling reserved for compiler-generated prelude bindings.
+-- | Kernel bridge spelling reserved for prelude bindings to compiler builtins.
 builtinSymbolKernelName :: BuiltinSymbol -> Text
 builtinSymbolKernelName builtinSymbol =
-  kernelBridgeBindingPrefix <> builtinSymbolName builtinSymbol
+  "__kernel_" <> builtinSymbolName builtinSymbol
 
--- | Runtime arity expected by analyzer/type/runtime calls for each builtin.
+-- | One primitive contract shared by inference and runtime saturation.
+data PrimitiveSignature name variable = PrimitiveSignature
+  { primitiveArguments :: [SemanticType name variable],
+    primitiveResult :: SemanticType name variable
+  }
+
 builtinSymbolArity :: BuiltinSymbol -> Int
-builtinSymbolArity builtinSymbol =
-  case builtinSymbol of
-    BuiltinAdd -> 2
-    BuiltinSubtract -> 2
-    BuiltinMultiply -> 2
-    BuiltinDivide -> 2
-    BuiltinEquals -> 2
-    BuiltinLessThan -> 2
-    BuiltinGreaterThan -> 2
-    BuiltinMap -> 2
-    BuiltinFilter -> 2
-    BuiltinHd -> 1
-    BuiltinTl -> 1
-    BuiltinPrint -> 1
-    BuiltinToInt8 -> 1
-    BuiltinToInt16 -> 1
-    BuiltinToInt32 -> 1
-    BuiltinToInt64 -> 1
-    BuiltinToUInt8 -> 1
-    BuiltinToUInt16 -> 1
-    BuiltinToUInt32 -> 1
-    BuiltinToUInt64 -> 1
-    BuiltinToFloat16 -> 1
-    BuiltinToFloat32 -> 1
-    BuiltinToFloat64 -> 1
-    BuiltinListPrependRaw -> 2
-    BuiltinListReverseRaw -> 1
-    BuiltinCharToUInt32 -> 1
-    BuiltinCharFromUInt32Raw -> 1
-    BuiltinCharIsAlpha -> 1
-    BuiltinCharIsAlphaNum -> 1
-    BuiltinCharIsDigit -> 1
-    BuiltinCharIsSpace -> 1
-    BuiltinCharIsHexDigit -> 1
-    BuiltinCharIsLower -> 1
-    BuiltinCharIsUpper -> 1
-    BuiltinCharToLower -> 1
-    BuiltinCharToUpper -> 1
-    BuiltinTextLength -> 1
-    BuiltinTextUnconsRaw -> 1
-    BuiltinTextAppend -> 2
-    BuiltinTextAppendChar -> 2
-    BuiltinTextFromChars -> 1
-    BuiltinTextConcat -> 1
-    BuiltinRenderValue -> 1
-    BuiltinReadTextRaw -> 1
-    BuiltinWriteTextRaw -> 2
-    BuiltinReadStdinRaw -> 1
-    BuiltinWriteStdoutRaw -> 1
-    BuiltinWriteStderrRaw -> 1
-    BuiltinArguments -> 1
-    BuiltinExit -> 1
+builtinSymbolArity symbol = length (primitiveArguments (builtinSignature symbol))
 
--- | Numeric conversion builtins target one explicit concrete numeric type.
-builtinSymbolNumericConversionTarget :: BuiltinSymbol -> Maybe NumericType
-builtinSymbolNumericConversionTarget builtinSymbol =
-  case builtinSymbol of
-    BuiltinToInt8 -> Just NumericInt8
-    BuiltinToInt16 -> Just NumericInt16
-    BuiltinToInt32 -> Just NumericInt32
-    BuiltinToInt64 -> Just NumericInt64
-    BuiltinToUInt8 -> Just NumericUInt8
-    BuiltinToUInt16 -> Just NumericUInt16
-    BuiltinToUInt32 -> Just NumericUInt32
-    BuiltinToUInt64 -> Just NumericUInt64
-    BuiltinToFloat16 -> Just NumericFloat16
-    BuiltinToFloat32 -> Just NumericFloat32
-    BuiltinToFloat64 -> Just NumericFloat64
-    _ -> Nothing
+builtinSignature :: BuiltinSymbol -> PrimitiveSignature name Int
+builtinSignature symbol = case symbol of
+  BuiltinAdd target -> numeric target (SemanticNumeric target)
+  BuiltinSubtract target -> numeric target (SemanticNumeric target)
+  BuiltinMultiply target -> numeric target (SemanticNumeric target)
+  BuiltinDivide target -> numeric target (SemanticNumeric target)
+  BuiltinLessThan target -> numeric target SemanticBool
+  BuiltinGreaterThan target -> numeric target SemanticBool
+  BuiltinEquals target -> binary (scalarType target) SemanticBool
+  BuiltinMap -> signature [SemanticFunction a b, SemanticList a] (SemanticList b)
+  BuiltinFilter -> signature [SemanticFunction a SemanticBool, SemanticList a] (SemanticList a)
+  BuiltinHd -> unary (SemanticList a) a
+  BuiltinTl -> unary (SemanticList a) (SemanticList a)
+  BuiltinConvert source target -> unary (SemanticNumeric source) (SemanticNumeric target)
+  BuiltinListPrependRaw -> signature [a, SemanticList a] (SemanticList a)
+  BuiltinListReverseRaw -> unary (SemanticList a) (SemanticList a)
+  BuiltinCharToUInt32 -> unary SemanticChar (SemanticNumeric NumericUInt32)
+  BuiltinCharFromUInt32Raw -> unary (SemanticNumeric NumericUInt32) (SemanticList SemanticChar)
+  BuiltinCharIsAlpha -> unary SemanticChar SemanticBool
+  BuiltinCharIsAlphaNum -> unary SemanticChar SemanticBool
+  BuiltinCharIsDigit -> unary SemanticChar SemanticBool
+  BuiltinCharIsSpace -> unary SemanticChar SemanticBool
+  BuiltinCharIsHexDigit -> unary SemanticChar SemanticBool
+  BuiltinCharIsLower -> unary SemanticChar SemanticBool
+  BuiltinCharIsUpper -> unary SemanticChar SemanticBool
+  BuiltinCharToLower -> unary SemanticChar SemanticChar
+  BuiltinCharToUpper -> unary SemanticChar SemanticChar
+  BuiltinTextLength -> unary SemanticText (SemanticNumeric NumericInt64)
+  BuiltinTextUnconsRaw -> unary SemanticText (SemanticList (SemanticTuple [SemanticChar, SemanticText]))
+  BuiltinTextAppend -> binary SemanticText SemanticText
+  BuiltinTextAppendChar -> signature [SemanticText, SemanticChar] SemanticText
+  BuiltinTextFromChars -> unary (SemanticList SemanticChar) SemanticText
+  BuiltinTextConcat -> unary (SemanticList SemanticText) SemanticText
+  BuiltinRenderValue -> unary a SemanticText
+  BuiltinReadTextRaw -> unary SemanticText hostIOOutcome
+  BuiltinWriteTextRaw -> binary SemanticText hostIOOutcome
+  BuiltinReadStdinRaw -> unary unit hostIOOutcome
+  BuiltinWriteStdoutRaw -> unary SemanticText hostIOOutcome
+  BuiltinWriteStderrRaw -> unary SemanticText hostIOOutcome
+  BuiltinArguments -> unary unit (SemanticList SemanticText)
+  BuiltinExit -> unary (SemanticNumeric NumericInt64) unit
+  where
+    a = SemanticVariable 0
+    b = SemanticVariable 1
+    unit = SemanticTuple []
+    hostIOOutcome = SemanticTuple [SemanticBool, SemanticText, SemanticText, SemanticText]
+    signature = PrimitiveSignature
+    unary argument = signature [argument]
+    binary argument = signature [argument, argument]
+    numeric target = binary (SemanticNumeric target)
+    scalarType target = case target of
+      ScalarNumeric numericType -> SemanticNumeric numericType
+      ScalarBool -> SemanticBool
+      ScalarChar -> SemanticChar
+      ScalarText -> SemanticText
 
 numericTypeFloatMax :: NumericType -> Maybe Double
 numericTypeFloatMax numericType =
@@ -337,34 +249,11 @@ numericTypeIntegerBounds numericType =
     unsignedUpper :: Int -> Integer
     unsignedUpper bits = (2 ^ bits) - 1
 
-numericTypeFloatIntegerBounds :: NumericType -> Maybe (Integer, Integer)
-numericTypeFloatIntegerBounds numericType =
-  case numericTypeFloatMax numericType of
-    Just maxMagnitude ->
-      Just (ceiling (negate maxMagnitude), floor maxMagnitude)
-    Nothing -> Nothing
-
-numericTypeLiteralIntegerBounds :: NumericType -> Maybe (Integer, Integer)
-numericTypeLiteralIntegerBounds numericType =
-  case numericTypeIntegerBounds numericType of
-    Just bounds -> Just bounds
-    Nothing -> numericTypeFloatIntegerBounds numericType
-
 numericTypeFromName :: Text -> Maybe NumericType
-numericTypeFromName typeName =
-  case typeName of
-    "Int8" -> Just NumericInt8
-    "Int16" -> Just NumericInt16
-    "Int32" -> Just NumericInt32
-    "Int64" -> Just NumericInt64
-    "UInt8" -> Just NumericUInt8
-    "UInt16" -> Just NumericUInt16
-    "UInt32" -> Just NumericUInt32
-    "UInt64" -> Just NumericUInt64
-    "Float16" -> Just NumericFloat16
-    "Float32" -> Just NumericFloat32
-    "Float64" -> Just NumericFloat64
-    _ -> Nothing
+numericTypeFromName typeName = Map.lookup typeName numericNames
+
+numericNames :: Map Text NumericType
+numericNames = Map.fromList [(renderNumericTypeName target, target) | target <- [minBound .. maxBound]]
 
 renderNumericTypeName :: NumericType -> Text
 renderNumericTypeName numericType =
@@ -381,57 +270,19 @@ renderNumericTypeName numericType =
     NumericFloat32 -> "Float32"
     NumericFloat64 -> "Float64"
 
-numericTypeIsIntegral :: NumericType -> Bool
-numericTypeIsIntegral numericType =
-  case numericType of
-    NumericInt8 -> True
-    NumericInt16 -> True
-    NumericInt32 -> True
-    NumericInt64 -> True
-    NumericUInt8 -> True
-    NumericUInt16 -> True
-    NumericUInt32 -> True
-    NumericUInt64 -> True
-    NumericFloat16 -> False
-    NumericFloat32 -> False
-    NumericFloat64 -> False
-
--- | Prefix reserved for prelude bindings that directly expose kernel-owned
--- builtin symbols. Example: `__kernel_map = __kernel_map.`
-kernelBridgeBindingPrefix :: Text
-kernelBridgeBindingPrefix = "__kernel_"
-
--- | Validate a bridge binding name and, when it names a known kernel builtin,
--- return the canonical kernel target that the bridge must reference.
-kernelBridgeTargetName :: Text -> Maybe Text
-kernelBridgeTargetName bindingName
-  | kernelBridgeBindingPrefix `Text.isPrefixOf` bindingName =
-      let suffix = Text.drop (Text.length kernelBridgeBindingPrefix) bindingName
-       in if Text.null suffix || not (isKernelBuiltinSymbolName bindingName)
-            then Nothing
-            else Just bindingName
-  | otherwise = Nothing
-
--- | Resolve a public compatibility/prelude builtin spelling.
-lookupBuiltinSymbol :: Text -> Maybe BuiltinSymbol
-lookupBuiltinSymbol name =
-  find
-    (\symbol -> builtinSymbolOwnership symbol == PreludeTarget && builtinSymbolName symbol == name)
-    allBuiltinSymbols
-
--- | Resolve a compiler-owned kernel bridge builtin spelling.
+-- | Resolve a compiler-owned kernel builtin spelling.
 lookupKernelBuiltinSymbol :: Text -> Maybe BuiltinSymbol
-lookupKernelBuiltinSymbol name =
-  lookupByRenderedName builtinSymbolKernelName name
+lookupKernelBuiltinSymbol name = Map.lookup name kernelBuiltins
 
--- | Test whether a name is reserved for the compiler-owned kernel bridge.
-isKernelBuiltinSymbolName :: Text -> Bool
-isKernelBuiltinSymbolName name =
-  case lookupKernelBuiltinSymbol name of
-    Just _ -> True
-    Nothing -> False
+kernelBuiltins :: Map Text BuiltinSymbol
+kernelBuiltins = Map.fromList [(builtinSymbolKernelName symbol, symbol) | symbol <- allBuiltinSymbols]
 
--- | Look up a builtin by its rendered name.
-lookupByRenderedName :: (BuiltinSymbol -> Text) -> Text -> Maybe BuiltinSymbol
-lookupByRenderedName renderSymbolName name =
-  find (\symbol -> renderSymbolName symbol == name) allBuiltinSymbols
+builtinType :: Text -> Maybe (SemanticType name variable)
+builtinType text = case text of
+  "Int" -> Just (SemanticNumeric NumericInt64)
+  "Float" -> Just (SemanticNumeric NumericFloat64)
+  "List" -> Just SemanticListConstructor
+  "Bool" -> Just SemanticBool
+  "Char" -> Just SemanticChar
+  "Text" -> Just SemanticText
+  _ -> SemanticNumeric <$> numericTypeFromName text

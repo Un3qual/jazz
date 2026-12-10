@@ -1,22 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Runtime.Observation.Render
-  ( decodeRuntimeObservationJson,
-    encodeRuntimeObservationJson,
+  ( encodeRuntimeObservationJson,
     renderRuntimeObservationHuman,
   )
 where
 
-import Data.Aeson
-  ( Key,
-    Value,
-    eitherDecode,
-    withObject,
-    (.:),
-  )
+import Data.Aeson (Key)
 import Data.Aeson.Encoding
   ( Encoding,
-    Series,
     encodingToLazyByteString,
     int,
     pair,
@@ -24,7 +16,6 @@ import Data.Aeson.Encoding
     text,
     word64,
   )
-import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString.Lazy (ByteString)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -48,11 +39,6 @@ renderRuntimeObservationHuman report =
 encodeRuntimeObservationJson :: RuntimeObservationReport -> ByteString
 encodeRuntimeObservationJson = encodingToLazyByteString . reportEncoding
 
-decodeRuntimeObservationJson :: ByteString -> Either String RuntimeObservationReport
-decodeRuntimeObservationJson bytes = do
-  value <- eitherDecode bytes
-  parseEither parseReport value
-
 reportEncoding :: RuntimeObservationReport -> Encoding
 reportEncoding report =
   pairs
@@ -63,56 +49,7 @@ reportEncoding report =
 
 statisticsEncoding :: RuntimeStatistics -> Encoding
 statisticsEncoding statistics =
-  pairs (statisticsSeries statistics)
-
-statisticsSeries :: RuntimeStatistics -> Series
-statisticsSeries =
-  foldMap (\(key, _, value) -> pair key (word64 value)) . statisticFields
-
-parseReport :: Value -> Parser RuntimeObservationReport
-parseReport = withObject "runtime observation report" $ \object -> do
-  schemaVersion <- object .: "schemaVersion"
-  if schemaVersion /= runtimeObservationSchemaVersion
-    then fail ("unsupported runtime observation schema version: " <> show (schemaVersion :: Int))
-    else
-      RuntimeObservationReport
-        <$> (object .: "termination" >>= parseTermination)
-        <*> (object .: "statistics" >>= parseStatistics)
-        <*> pure Nothing
-
-parseTermination :: Text -> Parser RuntimeTermination
-parseTermination name =
-  case name of
-    "succeeded" -> pure RuntimeSucceeded
-    "failed" -> pure RuntimeFailed
-    _ -> fail ("unknown runtime termination: " <> Text.unpack name)
-
-parseStatistics :: Value -> Parser RuntimeStatistics
-parseStatistics = withObject "runtime statistics" $ \object ->
-  RuntimeStatistics
-    <$> object .: "evaluatorTransitions"
-    <*> object .: "forcedValues"
-    <*> object .: "applications"
-    <*> object .: "closureApplications"
-    <*> object .: "builtinApplications"
-    <*> object .: "constructorApplications"
-    <*> object .: "methodApplications"
-    <*> object .: "currentContinuationDepth"
-    <*> object .: "maximumContinuationDepth"
-    <*> object .: "closuresCreated"
-    <*> object .: "bindingsCaptured"
-    <*> object .: "maximumCaptureWidth"
-    <*> object .: "listCellsConstructed"
-    <*> object .: "tuplesConstructed"
-    <*> object .: "saturatedAdtValuesConstructed"
-    <*> object .: "patternAttempts"
-    <*> object .: "patternMatches"
-    <*> object .: "patternBindings"
-    <*> object .: "builtinCalls"
-    <*> object .: "hostOperations"
-    <*> object .: "deferredCacheHits"
-    <*> object .: "deferredCacheMisses"
-    <*> object .: "deferredCacheRecursiveEvaluations"
+  pairs (foldMap (\(key, _, value) -> pair key (word64 value)) (statisticFields statistics))
 
 statisticLines :: RuntimeStatistics -> [Text]
 statisticLines =
@@ -134,7 +71,10 @@ statisticFields statistics =
     ("maximumCaptureWidth", "maximum capture width", runtimeMaximumCaptureWidth statistics),
     ("listCellsConstructed", "list cells constructed", runtimeListCellsConstructed statistics),
     ("tuplesConstructed", "tuples constructed", runtimeTuplesConstructed statistics),
-    ("saturatedAdtValuesConstructed", "saturated ADT values constructed", runtimeSaturatedAdtValuesConstructed statistics),
+    ( "saturatedAdtValuesConstructed",
+      "saturated ADT values constructed",
+      runtimeSaturatedAdtValuesConstructed statistics
+    ),
     ("patternAttempts", "pattern attempts", runtimePatternAttempts statistics),
     ("patternMatches", "pattern matches", runtimePatternMatches statistics),
     ("patternBindings", "pattern bindings", runtimePatternBindings statistics),
@@ -142,7 +82,10 @@ statisticFields statistics =
     ("hostOperations", "host operations", runtimeHostOperations statistics),
     ("deferredCacheHits", "deferred cache hits", runtimeDeferredCacheHits statistics),
     ("deferredCacheMisses", "deferred cache misses", runtimeDeferredCacheMisses statistics),
-    ("deferredCacheRecursiveEvaluations", "deferred cache recursive evaluations", runtimeDeferredCacheRecursiveEvaluations statistics)
+    ( "deferredCacheRecursiveEvaluations",
+      "deferred cache recursive evaluations",
+      runtimeDeferredCacheRecursiveEvaluations statistics
+    )
   ]
 
 terminationName :: RuntimeTermination -> Text

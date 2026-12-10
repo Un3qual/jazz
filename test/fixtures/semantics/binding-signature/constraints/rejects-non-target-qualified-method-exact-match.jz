@@ -1,0 +1,12 @@
+class Flag(a) {
+flag : Int -> Bool.
+}.
+impl Flag(Int) {
+flag = \(candidate) -> True.
+}.
+impl Flag(Bool) {
+flag = \(candidate) -> False.
+}.
+one : Int.
+one = 1.
+result = Flag::flag one.

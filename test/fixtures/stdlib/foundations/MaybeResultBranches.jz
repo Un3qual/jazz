@@ -4,9 +4,9 @@ module Stdlib::Foundations::MaybeResultBranches {
   import Result as Result.
   import Result (Err, Ok).
   import Text as Text.
-  failed :: Result::Result(Text, Int).
+  failed : Result::Result(Text, Int).
   failed = Err "bad".
-  succeeded :: Result::Result(Text, Int).
+  succeeded : Result::Result(Text, Int).
   succeeded = Ok 2.
   (Maybe::map (\(item) -> item + 1) Nothing,
    Maybe::andThen (\(item) -> Just (item + 1)) Nothing,

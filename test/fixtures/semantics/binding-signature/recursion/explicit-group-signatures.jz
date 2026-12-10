@@ -1,0 +1,8 @@
+
+  left : a -> a.
+  left = \(x) -> right x.
+  right : a -> a.
+  right = \(x) -> if True then x else left x.
+
+a = left True.
+b = right 1.

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Benchmark.Stages
-  ( BenchmarkCommand (benchmarkCommandSelectedCases, benchmarkCommandSelectedScaleCases),
+  ( BenchmarkCommand (benchmarkCommandSelectedCases, benchmarkCommandSelectedScaleCases, benchmarkCommandImplementations),
     benchmarkIngredientsWithFinalizer,
     parseBenchmarkCommand,
     runBenchmarkMain,
@@ -23,12 +23,13 @@ import Jazz.Benchmark.Metadata
     benchmarkArtifactPaths,
     benchmarkBuildModeForProfiling,
     benchmarkRunIdentity,
-    benchmarkTimeModeFromArguments,
+    benchmarkTimeModeFromName,
     captureBenchmarkEnvironment,
     createBenchmarkArtifactDirectory,
     validateEnvironmentLabel,
     writeBenchmarkEnvironment,
   )
+import Jazz.Benchmark.RootAccess (rootAccessBenchmarks)
 import Jazz.Benchmark.ScaleCases
   ( CompilerScaleCase,
     compilerScaleCaseBenchmarks,
@@ -41,6 +42,12 @@ import Jazz.Benchmark.StageInputs
     prepareCompilerScaleBenchmark,
     runPreparedBenchmark,
     selectProgramCases,
+  )
+import Jazz.Compiler.BundledPrelude
+  ( LibraryImplementations (..),
+    defaultLibraryImplementations,
+    implementationName,
+    parseImplementation,
   )
 import Jazz.Compiler.Profiling
   ( BenchmarkGroup (..),
@@ -57,10 +64,11 @@ import Jazz.ProgramCorpus.Types
     WorkloadClass (FastWorkload),
   )
 import System.Environment (getArgs, withArgs)
+import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
-import Test.Tasty (defaultMainWithIngredients)
 import Test.Tasty.Bench
   ( Benchmark,
+    TimeMode,
     bench,
     benchIngredients,
     bgroup,
@@ -68,7 +76,9 @@ import Test.Tasty.Bench
     env,
     nfIO,
   )
-import Test.Tasty.Ingredients (Ingredient (..))
+import Test.Tasty.Ingredients (Ingredient (..), tryIngredients)
+import Test.Tasty.Options (lookupOption, showDefaultValue)
+import Test.Tasty.Runners (installSignalHandlers, parseOptions)
 
 data BenchmarkCommand = BenchmarkCommand
   { benchmarkCommandSmoke :: Bool,
@@ -76,6 +86,7 @@ data BenchmarkCommand = BenchmarkCommand
     benchmarkCommandResultRoot :: Maybe FilePath,
     benchmarkCommandSelectedCases :: [Text],
     benchmarkCommandSelectedScaleCases :: [Text],
+    benchmarkCommandImplementations :: LibraryImplementations,
     benchmarkCommandForwardedArguments :: [String]
   }
 
@@ -116,12 +127,12 @@ runCorpusBenchmarks captureEnvironment benchmarkCommand corpus = do
     fromEitherText
       (selectProgramCases (benchmarkCommandSelectedCases benchmarkCommand) (programCorpusCases corpus))
   if benchmarkCommandSmoke benchmarkCommand
-    then runSmoke selectedCases
+    then runSmoke (benchmarkCommandImplementations benchmarkCommand) selectedCases
     else case benchmarkCommandEnvironmentLabel benchmarkCommand of
       Nothing ->
         withArgs
           (benchmarkCommandForwardedArguments benchmarkCommand)
-          (defaultMain (benchmarkTree selectedCases))
+          (defaultMain (benchmarkTree (benchmarkCommandImplementations benchmarkCommand) selectedCases))
       Just environmentLabel -> do
         packageRoot <- selectedProgramCasePackageRoot selectedCases
         runRecordedBenchmarks
@@ -131,7 +142,7 @@ runCorpusBenchmarks captureEnvironment benchmarkCommand corpus = do
           (programCorpusSchemaVersion corpus)
           packageRoot
           (map programCaseIdentifier selectedCases)
-          (benchmarkTree selectedCases)
+          (benchmarkTree (benchmarkCommandImplementations benchmarkCommand) selectedCases)
 
 runCompilerScaleBenchmarks ::
   (BenchmarkEnvironmentCapture -> IO BenchmarkEnvironment) ->
@@ -145,7 +156,7 @@ runCompilerScaleBenchmarks captureEnvironment benchmarkCommand corpusSchemaVersi
     Nothing ->
       withArgs
         (benchmarkCommandForwardedArguments benchmarkCommand)
-        (defaultMain (compilerScaleBenchmarkTree programCases))
+        (defaultMain (compilerScaleBenchmarkTree (benchmarkCommandImplementations benchmarkCommand) programCases))
     Just environmentLabel ->
       runRecordedBenchmarks
         captureEnvironment
@@ -154,7 +165,7 @@ runCompilerScaleBenchmarks captureEnvironment benchmarkCommand corpusSchemaVersi
         corpusSchemaVersion
         packageRoot
         (map compilerScaleCaseIdentifier programCases)
-        (compilerScaleBenchmarkTree programCases)
+        (compilerScaleBenchmarkTree (benchmarkCommandImplementations benchmarkCommand) programCases)
 
 loadCorpus :: IO ProgramCorpus
 loadCorpus = do
@@ -169,14 +180,14 @@ loadCorpus = do
         )
     Right corpus -> pure corpus
 
-benchmarkTree :: [ProgramCase] -> [Benchmark]
-benchmarkTree programCases =
+benchmarkTree :: LibraryImplementations -> [ProgramCase] -> [Benchmark]
+benchmarkTree implementation programCases =
   [ bgroup
       "jazz"
       [ bgroup
           (Text.unpack (benchmarkGroupName benchmarkGroup))
           [ env
-              (prepareBenchmark benchmarkGroup programCase)
+              (prepareBenchmark implementation benchmarkGroup programCase)
               ( \preparedBenchmark ->
                   bench
                     (Text.unpack (programCaseIdentifier programCase))
@@ -186,17 +197,18 @@ benchmarkTree programCases =
             benchmarkGroup `elem` programCaseBenchmarks programCase
           ]
       | benchmarkGroup <- [minBound .. maxBound]
-      ]
+      ],
+    rootAccessBenchmarks
   ]
 
-compilerScaleBenchmarkTree :: [CompilerScaleCase] -> [Benchmark]
-compilerScaleBenchmarkTree programCases =
+compilerScaleBenchmarkTree :: LibraryImplementations -> [CompilerScaleCase] -> [Benchmark]
+compilerScaleBenchmarkTree implementation programCases =
   [ bgroup
       "compiler-scale"
       [ bgroup
           (Text.unpack (benchmarkGroupName benchmarkGroup))
           [ env
-              (prepareCompilerScaleBenchmark benchmarkGroup programCase)
+              (prepareCompilerScaleBenchmark implementation benchmarkGroup programCase)
               ( \preparedBenchmark ->
                   bench
                     (Text.unpack (compilerScaleCaseIdentifier programCase))
@@ -209,37 +221,17 @@ compilerScaleBenchmarkTree programCases =
       ]
   ]
 
-runSmoke :: [ProgramCase] -> IO ()
-runSmoke programCases =
+runSmoke :: LibraryImplementations -> [ProgramCase] -> IO ()
+runSmoke implementation programCases =
   forM_ ([minBound .. maxBound] :: [BenchmarkGroup]) $ \benchmarkGroup ->
     case find (isFastParticipant benchmarkGroup) programCases of
       Nothing ->
-        case compilerScaleSmokeCaseIdentifier benchmarkGroup of
-          Nothing ->
-            ioError
-              ( userError
-                  ( "no fast corpus case participates in benchmark group: "
-                      <> Text.unpack (benchmarkGroupName benchmarkGroup)
-                  )
+        ioError
+          ( userError
+              ( "no fast corpus case participates in benchmark group: "
+                  <> Text.unpack (benchmarkGroupName benchmarkGroup)
               )
-          Just identifier ->
-            case find ((== identifier) . compilerScaleCaseIdentifier) compilerScaleCases of
-              Nothing ->
-                ioError
-                  ( userError
-                      ( "no generated case participates in benchmark smoke group: "
-                          <> Text.unpack (benchmarkGroupName benchmarkGroup)
-                      )
-                  )
-              Just programCase -> do
-                TextIO.putStrLn
-                  ( "SMOKE "
-                      <> benchmarkGroupName benchmarkGroup
-                      <> "/"
-                      <> compilerScaleCaseIdentifier programCase
-                  )
-                prepareCompilerScaleBenchmark benchmarkGroup programCase
-                  >>= runPreparedBenchmark
+          )
       Just programCase -> do
         TextIO.putStrLn
           ( "SMOKE "
@@ -247,13 +239,7 @@ runSmoke programCases =
               <> "/"
               <> programCaseIdentifier programCase
           )
-        prepareBenchmark benchmarkGroup programCase >>= runPreparedBenchmark
-
-compilerScaleSmokeCaseIdentifier :: BenchmarkGroup -> Maybe Text
-compilerScaleSmokeCaseIdentifier benchmarkGroup =
-  case benchmarkGroup of
-    DiagnosticAnalysisBenchmark -> Just "analyzer-diagnostic-chain-0064"
-    _ -> Nothing
+        prepareBenchmark implementation benchmarkGroup programCase >>= runPreparedBenchmark
 
 isFastParticipant :: BenchmarkGroup -> ProgramCase -> Bool
 isFastParticipant benchmarkGroup programCase =
@@ -270,16 +256,23 @@ runRecordedBenchmarks ::
   [Benchmark] ->
   IO ()
 runRecordedBenchmarks captureEnvironment benchmarkCommand environmentLabel corpusSchemaVersion packageRoot selectedCaseIdentifiers benchmarks = do
-  timeMode <-
-    fromEitherText
-      (benchmarkTimeModeFromArguments (benchmarkCommandForwardedArguments benchmarkCommand))
   (runIdentifier, runTimestamp) <- benchmarkRunIdentity
-  let resultRoot =
+  let implementations = benchmarkCommandImplementations benchmarkCommand
+      arguments = benchmarkCommandForwardedArguments benchmarkCommand
+      testTree = bgroup "All" benchmarks
+      resultRoot =
         case benchmarkCommandResultRoot benchmarkCommand of
           Nothing -> packageRoot </> "benchmark-results"
           Just configuredRoot -> configuredRoot
   artifactPaths <-
     fromEitherText (benchmarkArtifactPaths resultRoot environmentLabel runIdentifier)
+  let tastyArguments = arguments <> ["--csv=" <> benchmarkArtifactResultsCsv artifactPaths]
+  installSignalHandlers
+  options <- withArgs tastyArguments (parseOptions benchIngredients testTree)
+  -- Use the same parsed option for metadata and measurement.
+  timeMode <-
+    maybe (ioError (userError "could not record the effective benchmark time mode")) pure $
+      showDefaultValue (lookupOption options :: TimeMode) >>= benchmarkTimeModeFromName . Text.pack
   environment <-
     captureEnvironment
       BenchmarkEnvironmentCapture
@@ -289,19 +282,22 @@ runRecordedBenchmarks captureEnvironment benchmarkCommand environmentLabel corpu
           captureCorpusSchemaVersion = corpusSchemaVersion,
           captureSelectedCases = selectedCaseIdentifiers,
           captureBuildMode = benchmarkBuildModeForProfiling compilerProfilingEnabled,
-          captureBenchmarkArguments = benchmarkCommandForwardedArguments benchmarkCommand,
+          captureBenchmarkArguments =
+            [ "--list-implementation=" <> Text.unpack (implementationName (listImplementation implementations)),
+              "--stdlib-implementation=" <> Text.unpack (implementationName (stdlibImplementation implementations))
+            ]
+              <> arguments,
           captureTimeMode = timeMode,
           captureRunTimestamp = runTimestamp
         }
   createBenchmarkArtifactDirectory artifactPaths
-  withArgs
-    ( benchmarkCommandForwardedArguments benchmarkCommand
-        <> ["--csv=" <> benchmarkArtifactResultsCsv artifactPaths]
-    )
-    ( defaultMainWithIngredients
-        (benchmarkIngredientsWithFinalizer (finalizeRecordedBenchmarks artifactPaths environment))
-        (bgroup "All" benchmarks)
-    )
+  let ingredients = benchmarkIngredientsWithFinalizer (finalizeRecordedBenchmarks artifactPaths environment)
+  withArgs tastyArguments $
+    case tryIngredients ingredients options testTree of
+      Nothing -> ioError (userError "no benchmark ingredient agreed to run")
+      Just run -> do
+        successful <- run
+        if successful then exitSuccess else exitFailure
 
 selectedProgramCasePackageRoot :: [ProgramCase] -> IO FilePath
 selectedProgramCasePackageRoot programCases =
@@ -342,41 +338,88 @@ parseBenchmarkCommand :: [String] -> Either Text BenchmarkCommand
 parseBenchmarkCommand = finalize <=< go emptyBenchmarkCommand
   where
     go benchmarkCommand arguments =
-      case arguments of
-        [] -> Right benchmarkCommand
-        ["--environment-label"] -> Left "--environment-label requires a value"
-        ["--result-root"] -> Left "--result-root requires a value"
-        ["--jazz-case"] -> Left "--jazz-case requires a value"
-        ["--jazz-scale-case"] -> Left "--jazz-scale-case requires a value"
-        "--jazz-smoke" : remaining ->
-          go (benchmarkCommand {benchmarkCommandSmoke = True}) remaining
-        "--environment-label" : value : remaining ->
-          setEnvironmentLabel benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
-        "--result-root" : value : remaining ->
-          setResultRoot benchmarkCommand value >>= \updated -> go updated remaining
-        "--jazz-case" : value : remaining ->
-          addSelectedCase benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
-        "--jazz-scale-case" : value : remaining ->
-          addSelectedScaleCase benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
-        argument : remaining
-          | Just value <- Text.stripPrefix "--environment-label=" (Text.pack argument) ->
-              setEnvironmentLabel benchmarkCommand value >>= \updated -> go updated remaining
-          | Just value <- Text.stripPrefix "--result-root=" (Text.pack argument) ->
-              setResultRoot benchmarkCommand (Text.unpack value) >>= \updated -> go updated remaining
-          | Just value <- Text.stripPrefix "--jazz-case=" (Text.pack argument) ->
-              addSelectedCase benchmarkCommand value >>= \updated -> go updated remaining
-          | Just value <- Text.stripPrefix "--jazz-scale-case=" (Text.pack argument) ->
-              addSelectedScaleCase benchmarkCommand value >>= \updated -> go updated remaining
-          | argument == "--csv" || "--csv=" `Text.isPrefixOf` Text.pack argument ->
-              Left "use --environment-label to write an owned results.csv and environment.json pair"
-          | otherwise ->
+      let implementations = benchmarkCommandImplementations benchmarkCommand
+       in case arguments of
+            [] -> Right benchmarkCommand
+            ["--environment-label"] -> Left "--environment-label requires a value"
+            ["--result-root"] -> Left "--result-root requires a value"
+            ["--jazz-case"] -> Left "--jazz-case requires a value"
+            ["--jazz-scale-case"] -> Left "--jazz-scale-case requires a value"
+            ["--list-implementation"] -> Left "--list-implementation requires haskell or jazz"
+            ["--stdlib-implementation"] -> Left "--stdlib-implementation requires haskell or jazz"
+            "--jazz-smoke" : remaining ->
+              go (benchmarkCommand {benchmarkCommandSmoke = True}) remaining
+            "--environment-label" : value : remaining ->
+              setEnvironmentLabel benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
+            "--result-root" : value : remaining ->
+              setResultRoot benchmarkCommand value >>= \updated -> go updated remaining
+            "--jazz-case" : value : remaining ->
+              addSelectedCase benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
+            "--jazz-scale-case" : value : remaining ->
+              addSelectedScaleCase benchmarkCommand (Text.pack value) >>= \updated -> go updated remaining
+            "--list-implementation" : value : remaining -> do
+              implementation <- parseImplementation "list" (Text.pack value)
               go
                 ( benchmarkCommand
-                    { benchmarkCommandForwardedArguments =
-                        benchmarkCommandForwardedArguments benchmarkCommand <> [argument]
+                    { benchmarkCommandImplementations =
+                        implementations
+                          { listImplementation = implementation
+                          }
                     }
                 )
                 remaining
+            "--stdlib-implementation" : value : remaining -> do
+              implementation <- parseImplementation "stdlib" (Text.pack value)
+              go
+                ( benchmarkCommand
+                    { benchmarkCommandImplementations =
+                        implementations
+                          { stdlibImplementation = implementation
+                          }
+                    }
+                )
+                remaining
+            argument : remaining
+              | Just value <- Text.stripPrefix "--environment-label=" (Text.pack argument) ->
+                  setEnvironmentLabel benchmarkCommand value >>= \updated -> go updated remaining
+              | Just value <- Text.stripPrefix "--result-root=" (Text.pack argument) ->
+                  setResultRoot benchmarkCommand (Text.unpack value) >>= \updated -> go updated remaining
+              | Just value <- Text.stripPrefix "--jazz-case=" (Text.pack argument) ->
+                  addSelectedCase benchmarkCommand value >>= \updated -> go updated remaining
+              | Just value <- Text.stripPrefix "--jazz-scale-case=" (Text.pack argument) ->
+                  addSelectedScaleCase benchmarkCommand value >>= \updated -> go updated remaining
+              | Just value <- Text.stripPrefix "--list-implementation=" (Text.pack argument) -> do
+                  implementation <- parseImplementation "list" value
+                  go
+                    ( benchmarkCommand
+                        { benchmarkCommandImplementations =
+                            implementations
+                              { listImplementation = implementation
+                              }
+                        }
+                    )
+                    remaining
+              | Just value <- Text.stripPrefix "--stdlib-implementation=" (Text.pack argument) -> do
+                  implementation <- parseImplementation "stdlib" value
+                  go
+                    ( benchmarkCommand
+                        { benchmarkCommandImplementations =
+                            implementations
+                              { stdlibImplementation = implementation
+                              }
+                        }
+                    )
+                    remaining
+              | argument == "--csv" || "--csv=" `Text.isPrefixOf` Text.pack argument ->
+                  Left "use --environment-label to write an owned results.csv and environment.json pair"
+              | otherwise ->
+                  go
+                    ( benchmarkCommand
+                        { benchmarkCommandForwardedArguments =
+                            benchmarkCommandForwardedArguments benchmarkCommand <> [argument]
+                        }
+                    )
+                    remaining
     finalize benchmarkCommand = do
       case benchmarkCommandEnvironmentLabel benchmarkCommand of
         Nothing -> pure ()
@@ -404,6 +447,7 @@ emptyBenchmarkCommand =
       benchmarkCommandResultRoot = Nothing,
       benchmarkCommandSelectedCases = [],
       benchmarkCommandSelectedScaleCases = [],
+      benchmarkCommandImplementations = defaultLibraryImplementations,
       benchmarkCommandForwardedArguments = []
     }
 

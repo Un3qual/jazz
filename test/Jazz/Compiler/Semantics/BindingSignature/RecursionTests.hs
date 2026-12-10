@@ -1,4 +1,3 @@
-{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Jazz.Compiler.Semantics.BindingSignature.RecursionTests
@@ -6,352 +5,146 @@ module Jazz.Compiler.Semantics.BindingSignature.RecursionTests
   )
 where
 
-import Control.Exception
-  ( ErrorCall,
-    try,
-  )
-import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
-import Jazz.Compiler.AST
-  ( CorePhase (Resolved),
-    Expr (..),
-    expressionNode,
-  )
-import Jazz.Compiler.Analyzer
-  ( AnalysisInputs (..),
-    AnalysisResult (..),
-  )
-import qualified Jazz.Compiler.Analyzer as Analyzer
-import Jazz.Compiler.Diagnostics
-  ( isErrorDiagnostic,
-  )
 import Jazz.Compiler.Driver
   ( compileErrors,
-    compileExpr,
+    compileSource,
   )
-import Jazz.Compiler.RecursiveBindings (PreparedRecursiveScope, prepareResolvedScope)
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Semantics.BindingSignature.Shared
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.SourceSpan (pointSpan, qualifySourceSpan)
 import Jazz.TestHarness
   ( NamedTest,
-    assertEqual,
     assertSingleDiagnosticContains,
-    failTest,
+    assertSingleDiagnosticRelatedStart,
+    noPreludeOptions,
   )
 
 recursionTests :: [NamedTest]
 recursionTests =
-  [ ("self-recursive binding is accepted", testSelfRecursiveBinding),
-    ("mutual recursion group is accepted", testMutualRecursionGroup),
-    ("three-node mutual recursion group is accepted", testThreeNodeMutualRecursionGroup),
-    ("non-recursive forward reference in bindings is rejected", testNonRecursiveForwardReference),
-    ("prepared analyzer scopes preserve recursive visibility", testPreparedScopesPreserveRecursiveVisibility),
-    ("ordinary roots stay lazy while owned prepared statements detach", testAnalyzerRootLaziness),
+  [ ("recursive components finish checking before literal defaulting", testComponentLiteralDefaulting),
+    ("explicit signatures permit polymorphic recursive calls", testAnnotatedPolymorphicRecursion),
+    ("computed functions support self recursion", testNonLambdaSelfReferences),
+    ("direct lambdas retain implicit self recursion", testDirectLambdaSelfReferences),
+    ("explicit recursive groups generalize together", assertSourceOk " left = \\(x) -> if True then x else right x. right = \\(x) -> left x.  a = left True. b = right 1."),
+    ("mutual recursion is automatic", assertSourceOk "left = \\(x) -> right x. right = \\(x) -> left x."),
+    ("explicit groups shadow prior bindings", withSourceFixture "recursion/explicit-group-shadows-prior-bindings.jz" assertSourceOk),
+    ("explicit groups retain member signatures", withSourceFixture "recursion/explicit-group-signatures.jz" assertSourceOk),
+    ("recursive groups reject duplicate bindings", withSourceFixture "recursion/rejects-duplicate-group-bindings.jz" (`assertSourceErrorContains` "duplicate value declaration")),
+    ( "recursive definitions allow interleaved expressions",
+      withSourceFixture "recursion/accepts-statements-between-recursive-bindings.jz" assertSourceOk
+    ),
+    ("direct self initialization is rejected", testSelfRecursiveBinding),
+    ("mutual alias initialization is rejected", testMutualRecursionGroup),
+    ("three-node mutual alias initialization is rejected", testThreeNodeMutualRecursionGroup),
+    ("non-recursive forward references are accepted", testNonRecursiveForwardReference),
+    ("explicit recursive peers shadow imported declarations", testImportedRecursivePeerProvenance),
     ("rebinding cannot retroactively create recursion group", testRebindingDoesNotCreateRetroactiveRecursion),
-    ("source pipeline preserves inferred method constraints across mutual recursion", testSourcePreservesInferredMethodConstraintsAcrossMutualRecursion),
-    ("source pipeline keeps nested recursive helper inferred method obligations scoped", testSourceKeepsNestedRecursiveHelperInferredMethodObligationsScoped),
-    ("source pipeline instantiates recursive binding schemes per use", testSourceInstantiatesRecursiveBindingSchemesPerUse),
-    ("source pipeline instantiates mutual recursive binding schemes per use", testSourceInstantiatesMutualRecursiveBindingSchemesPerUse),
-    ("source pipeline instantiates interleaved mutual recursive schemes per use", testSourceInstantiatesInterleavedMutualRecursiveBindingSchemesPerUse),
-    ("source pipeline keeps later rebinding over recursive scheme", testSourceKeepsLaterRebindingOverRecursiveScheme),
-    ("source pipeline rejects interleaved use constrained by later recursive member", testSourceRejectsInterleavedUseConstrainedByLaterRecursiveMember),
-    ("source pipeline types recursive guards against prior rebinding", testSourceTypesRecursiveGuardsAgainstPriorRebinding),
-    ("source pipeline defers partial recursive previews past intervening dependencies", testSourceDefersPartialRecursivePreviewsPastInterveningDependencies),
-    ("source pipeline previews through intervening recursive group members", testSourcePreviewsThroughInterveningRecursiveGroupMembers),
-    ("source pipeline previews overlapping interleaved recursive groups", testSourcePreviewsOverlappingInterleavedRecursiveGroups),
-    ("source pipeline rejects non-recursive forward reference", testSourceRejectsNonRecursiveForwardReference),
-    ("source pipeline rejects retroactive rebinding recursion", testSourceRejectsRetroactiveRebindingRecursion),
-    ("source pipeline accepts mutual recursion group", testSourceAcceptsMutualRecursionGroup),
-    ("source pipeline instantiates recursive constrained signatures per use", testSourceInstantiatesRecursiveConstrainedSignaturePerUse),
-    ("source pipeline reports signed recursive rhs type errors", testSourceReportsSignedRecursiveRhsTypeError)
+    ("source pipeline preserves inferred method constraints across mutual recursion", withSourceFixture "recursion/preserves-inferred-method-constraints-across-mutual-recursion.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline keeps nested recursive helper inferred method obligations scoped", withSourceFixture "recursion/keeps-nested-recursive-helper-inferred-method-obligations-scoped.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline instantiates recursive binding schemes per use", withSourceFixture "recursion/instantiates-recursive-binding-schemes-per-use.jz" assertSourceOk),
+    ("source pipeline instantiates mutual recursive binding schemes per use", withSourceFixture "recursion/instantiates-mutual-recursive-binding-schemes-per-use.jz" assertSourceOk),
+    ( "source pipeline accepts interleaved mutual recursion",
+      withSourceFixture "recursion/accepts-interleaved-mutual-recursion.jz" assertSourceOk
+    ),
+    ( "source pipeline rejects rebinding a recursive member",
+      withSourceFixture
+        "recursion/rejects-rebinding-recursive-member.jz"
+        (`assertSourceSingleErrorContains` "duplicate value declaration")
+    ),
+    ("source pipeline rejects implicit recursion before checking intervening uses", withSourceFixture "recursion/rejects-implicit-recursion-before-intervening-use.jz" (`assertSourceErrorContains` "E2006")),
+    ("source pipeline types recursive guards against prior rebinding", withSourceFixture "recursion/types-recursive-guards-against-prior-rebinding.jz" assertSourceOk),
+    ("source pipeline rejects implicit recursion across dependencies", withSourceFixture "recursion/rejects-implicit-recursion-across-dependencies.jz" (`assertSourceErrorContains` "E2006")),
+    ( "source pipeline accepts three-member mutual recursion",
+      withSourceFixture "recursion/accepts-three-member-mutual-recursion.jz" assertSourceOk
+    ),
+    ( "source pipeline accepts interleaved recursive components",
+      withSourceFixture "recursion/accepts-interleaved-recursive-components.jz" assertSourceOk
+    ),
+    ( "source pipeline accepts a non-recursive forward reference",
+      withSourceFixture "recursion/accepts-non-recursive-forward-reference.jz" assertSourceOk
+    ),
+    ("source pipeline rejects retroactive rebinding recursion", withSourceFixture "recursion/rejects-retroactive-rebinding-recursion.jz" (`assertSourceErrorContains` "duplicate value declaration")),
+    ( "source pipeline rejects a mutual initialization cycle",
+      withSourceFixture "recursion/rejects-mutual-initialization-cycle.jz" (`assertSourceErrorContains` "initialization cycle")
+    ),
+    ("source pipeline instantiates recursive constrained signatures per use", withSourceFixture "recursion/instantiates-recursive-constrained-signature-per-use.jz" assertSourceOkWithoutPrelude),
+    ("source pipeline reports signed recursive rhs type errors", withSourceFixture "recursion/reports-signed-recursive-rhs-type-error.jz" (`assertSourceSingleErrorContains` "E2006"))
   ]
 
+testNonLambdaSelfReferences :: IO ()
+testNonLambdaSelfReferences =
+  mapM_
+    (\rhs -> assertSourceOk ("f = " <> rhs <> "."))
+    [ "if True then \\(x) -> f x else \\(x) -> x",
+      "case 0 of { | 0 -> \\(x) -> f x. | _ -> \\(x) -> x. }",
+      "{ \\(x) -> f x. }",
+      "{ alias = \\(x) -> f x. alias. }"
+    ]
+
+testDirectLambdaSelfReferences :: IO ()
+testDirectLambdaSelfReferences = do
+  assertSourceOk "f = \\(x) -> if True then x else f x. a = f True. b = f 1."
+  assertSourceOk "f = (\\(x) -> if True then x else f x)."
+  assertSourceOk "f : Int -> Int. f = \\(x) -> if True then x else f x."
+  assertSourceOk "f : Int -> Int. f = if True then \\(x) -> f x else \\(x) -> x."
+  assertSourceOk "outer = \\(x) -> { f = if True then \\(y) -> f y else \\(y) -> y. f x. }."
+
 testSelfRecursiveBinding :: IO ()
-testSelfRecursiveBinding = do
-  result <- compileExpr defaultWarningSettings selfRecursiveProgram
-  assertEqual "compile errors" [] (compileErrors result)
+testSelfRecursiveBinding = assertSourceErrorContains selfRecursiveProgram "initialization cycle"
 
 testMutualRecursionGroup :: IO ()
-testMutualRecursionGroup = do
-  result <- compileExpr defaultWarningSettings mutualRecursionProgram
-  assertEqual "compile errors" [] (compileErrors result)
+testMutualRecursionGroup = assertSourceErrorContains mutualRecursionProgram "initialization cycle"
 
 testThreeNodeMutualRecursionGroup :: IO ()
-testThreeNodeMutualRecursionGroup = do
-  result <- compileExpr defaultWarningSettings threeNodeMutualRecursionProgram
-  assertEqual "compile errors" [] (compileErrors result)
+testThreeNodeMutualRecursionGroup = assertSourceErrorContains threeNodeMutualRecursionProgram "initialization cycle"
 
 testNonRecursiveForwardReference :: IO ()
-testNonRecursiveForwardReference = do
-  result <- compileExpr defaultWarningSettings nonRecursiveForwardReferenceProgram
-  assertSingleDiagnosticContains
-    "error text"
-    "unbound variable 'y'"
+testNonRecursiveForwardReference = assertSourceOk nonRecursiveForwardReferenceProgram
+
+testImportedRecursivePeerProvenance :: IO ()
+testImportedRecursivePeerProvenance = do
+  result <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      noPreludeOptions
+      """
+       left = \\(x) -> right! x.
+      right! = \\(x) -> left x.
+      left 1.
+      """
+  assertSingleDiagnosticRelatedStart
+    "recursive peer declaration"
+    (qualifySourceSpan "<standalone>" (pointSpan 2 1))
     (compileErrors result)
-
-testPreparedScopesPreserveRecursiveVisibility :: IO ()
-testPreparedScopesPreserveRecursiveVisibility = do
-  AnalysisResult recursiveExpr recursiveDiagnostics <-
-    Analyzer.analyzeProgramWithInputsAndPreparedScope
-      analysisInputs
-      False
-      recursiveProgram
-      (programScope recursiveProgram)
-  AnalysisResult forwardExpr forwardDiagnostics <-
-    Analyzer.analyzeProgramWithInputsAndPreparedScope
-      analysisInputs
-      False
-      forwardProgram
-      (programScope forwardProgram)
-  assertEqual
-    "recursive prepared expression"
-    recursiveProgram
-    recursiveExpr
-  assertEqual
-    "recursive prepared diagnostics"
-    []
-    (filter isErrorDiagnostic recursiveDiagnostics)
-  assertEqual
-    "forward prepared expression"
-    forwardProgram
-    forwardExpr
-  assertSingleDiagnosticContains
-    "prepared scope forward reference"
-    "unbound variable 'y'"
-    (filter isErrorDiagnostic forwardDiagnostics)
-  where
-    recursiveProgram = resolvedProgram "left = right.\nright = left.\nleft."
-    forwardProgram = resolvedProgram "x = y.\ny = 1.\nx."
-
-testAnalyzerRootLaziness :: IO ()
-testAnalyzerRootLaziness = do
-  ordinaryOutcome <-
-    try
-      ( Analyzer.analyzeProgramWithInputs
-          analysisInputs
-          False
-          (error "ordinary analyzer root was forced")
-      ) ::
-      IO (Either ErrorCall AnalysisResult)
-  case ordinaryOutcome of
-    Left _ -> failTest "expected ordinary analyzer roots to remain lazy"
-    Right _ -> pure ()
-
-  preparedOutcome <-
-    try
-      ( Analyzer.analyzeProgramWithInputsAndPreparedScope
-          analysisInputs
-          False
-          (error "ordinary analyzer root was forced")
-          (either (error . show) id (prepareResolvedScope (expressionNode (resolvedProgram "0.")) (error "prepared statements were retained lazily")))
-      ) ::
-      IO (Either ErrorCall AnalysisResult)
-  case preparedOutcome of
-    Left _ -> pure ()
-    Right _ -> failTest "expected the analyzer boundary to force its prepared statements"
-
-programScope :: Expr 'Resolved -> PreparedRecursiveScope 'Resolved
-programScope (EBlock node statements) = either (error . show) id (prepareResolvedScope node statements)
-programScope expression = error ("expected resolved block, got " <> show expression)
-
-analysisInputs :: AnalysisInputs
-analysisInputs =
-  AnalysisInputs
-    { analysisWarningSettings = defaultWarningSettings,
-      analysisExternalUses = Set.empty,
-      analysisImportedValues = Map.empty,
-      analysisImportedClasses = Set.empty
-    }
 
 testRebindingDoesNotCreateRetroactiveRecursion :: IO ()
 testRebindingDoesNotCreateRetroactiveRecursion = do
-  result <- compileExpr defaultWarningSettings retroactiveRebindingProgram
+  result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions retroactiveRebindingProgram
   assertSingleDiagnosticContains
     "error text"
-    "unbound variable 'y'"
+    "duplicate value declaration"
     (compileErrors result)
 
-testSourcePreservesInferredMethodConstraintsAcrossMutualRecursion :: IO ()
-testSourcePreservesInferredMethodConstraintsAcrossMutualRecursion =
-  assertSourceOkWithoutPrelude
-    ( """
-      class C(a) {
-      m :: a -> Bool.
-      }.
-      impl C(Int) {
-      m = \\(x) -> True.
-      }.
-      impl C(Bool) {
-      m = \\(x) -> False.
-      }.
-      left = if True then \\(x) -> C::m x else right.
-      right = if False then \\(x) -> C::m x else left.
-      intResult = left 1.
-      boolResult = right True.
-      """
-    )
+testAnnotatedPolymorphicRecursion :: IO ()
+testAnnotatedPolymorphicRecursion = do
+  mapM_
+    assertSourceOkWithoutPrelude
+    [ "f : a -> Int. f = \\(x) -> if True then 1 else f [x]. f True.",
+      "f : a -> Int. g : a -> Int. f = \\(x) -> g [x]. g = \\(x) -> if True then 1 else f [x]. f True."
+    ]
+  assertSourceSingleErrorContainsWithoutPrelude
+    "f = \\(x) -> if True then 1 else f [x]."
+    "while checking binding 'f'"
 
-testSourceKeepsNestedRecursiveHelperInferredMethodObligationsScoped :: IO ()
-testSourceKeepsNestedRecursiveHelperInferredMethodObligationsScoped =
-  assertSourceOkWithoutPrelude
-    ( """
-      class C(a) {
-      m :: a -> Bool.
-      }.
-      impl C(Int) {
-      m = \\(x) -> True.
-      }.
-      outer = { f = if True then \\(x) -> g x else g. g = if False then \\(y) -> C::m y else f. 1. }.
-      outer.
-      """
-    )
-
-testSourceInstantiatesRecursiveBindingSchemesPerUse :: IO ()
-testSourceInstantiatesRecursiveBindingSchemesPerUse =
-  assertSourceOk
-    """
-    choose = if True then \\(x) -> x else choose.
-    intValue = choose 1.
-    boolValue = choose True.
-    """
-
-testSourceInstantiatesMutualRecursiveBindingSchemesPerUse :: IO ()
-testSourceInstantiatesMutualRecursiveBindingSchemesPerUse =
-  assertSourceOk
-    """
-    left = if True then \\(x) -> x else right.
-    right = if False then \\(x) -> x else left.
-    intValue = left 1.
-    boolValue = right True.
-    """
-
-testSourceInstantiatesInterleavedMutualRecursiveBindingSchemesPerUse :: IO ()
-testSourceInstantiatesInterleavedMutualRecursiveBindingSchemesPerUse =
-  assertSourceOk
-    """
-    left = if True then \\(x) -> x else right.
-    intValue = left 1.
-    right = if False then \\(x) -> x else left.
-    boolValue = right True.
-    """
-
-testSourceKeepsLaterRebindingOverRecursiveScheme :: IO ()
-testSourceKeepsLaterRebindingOverRecursiveScheme =
-  assertSourceSingleErrorContains
-    """
-    left = if True then \\(x) -> x else right.
-    right = if False then \\(x) -> x else left.
-    left = \\(x) -> x + 1.
-    bad = left True.
-    """
-    "cannot apply function of type Int -> Int to argument of type Bool"
-
-testSourceRejectsInterleavedUseConstrainedByLaterRecursiveMember :: IO ()
-testSourceRejectsInterleavedUseConstrainedByLaterRecursiveMember =
-  assertSourceSingleErrorContains
-    """
-    left = if True then \\(x) -> x else right.
-    bad = left True.
-    right = \\(x) -> left (x + 1).
-    """
-    "cannot apply function of type Int64 -> Int64 to argument of type Bool"
-
-testSourceTypesRecursiveGuardsAgainstPriorRebinding :: IO ()
-testSourceTypesRecursiveGuardsAgainstPriorRebinding =
-  assertSourceOk
-    """
-    f = \\(x) -> x.
-    f = case 0 { | 0 if f True -> \\(y) -> y | _ -> \\(y) -> y }.
-    candidate = f 1.
-    candidate.
-    """
-
-testSourceDefersPartialRecursivePreviewsPastInterveningDependencies :: IO ()
-testSourceDefersPartialRecursivePreviewsPastInterveningDependencies =
-  assertSourceErrorContains
-    """
-    left = if True then \\(x) -> x else right.
-    early = left True.
-    helper = \\(x) -> x + 1.
-    right = \\(x) -> left (helper x).
-    early.
-    """
-    "cannot apply function"
-
-testSourcePreviewsThroughInterveningRecursiveGroupMembers :: IO ()
-testSourcePreviewsThroughInterveningRecursiveGroupMembers =
-  assertSourceOk
-    """
-    left = if True then \\(x) -> x else right.
-    early = left True.
-    middle = if True then \\(x) -> x else left.
-    right = if False then middle else left.
-    late = left 1.
-    late.
-    """
-
-testSourcePreviewsOverlappingInterleavedRecursiveGroups :: IO ()
-testSourcePreviewsOverlappingInterleavedRecursiveGroups =
-  assertSourceOk
-    """
-    aLeft = if True then \\(x) -> x else aRight.
-    bLeft = if True then \\(x) -> x else bRight.
-    probe = (aLeft True, bLeft 1).
-    aRight = if False then \\(x) -> x else aLeft.
-    bRight = if False then \\(x) -> x else bLeft.
-    probe.
-    """
-
-testSourceRejectsNonRecursiveForwardReference :: IO ()
-testSourceRejectsNonRecursiveForwardReference =
-  assertSourceErrorContains
-    """
-    x = y.
-    y = 1.
-    x.
-    """
-    "E1001"
-
-testSourceRejectsRetroactiveRebindingRecursion :: IO ()
-testSourceRejectsRetroactiveRebindingRecursion =
-  assertSourceErrorContains
-    """
-    x = y.
-    y = 1.
-    y = x.
-    x.
-    """
-    "E1001"
-
-testSourceAcceptsMutualRecursionGroup :: IO ()
-testSourceAcceptsMutualRecursionGroup =
-  assertSourceOk
-    """
-    even = odd.
-    odd = even.
-    even.
-    """
-
-testSourceInstantiatesRecursiveConstrainedSignaturePerUse :: IO ()
-testSourceInstantiatesRecursiveConstrainedSignaturePerUse =
-  assertSourceOkWithoutPrelude
-    """
-    class Equatable(a) { }.
-    impl Equatable(Int) { }.
-    impl Equatable(Bool) { }.
-    choose :: @{Equatable(a)}: a -> a.
-    choose = if True then \\(x) -> x else choose.
-    intValue = choose 1.
-    boolValue = choose True.
-    """
-
-testSourceReportsSignedRecursiveRhsTypeError :: IO ()
-testSourceReportsSignedRecursiveRhsTypeError =
-  assertSourceSingleErrorContains
-    """
-    x :: Bool.
-    x = x + 1.
-    """
-    "E2006"
+-- Both source orders must let the concrete kernel in g constrain f's literal.
+testComponentLiteralDefaulting :: IO ()
+testComponentLiteralDefaulting =
+  mapM_
+    assertSourceOkWithoutPrelude
+    [ first <> second <> result,
+      second <> first <> result
+    ]
+  where
+    first = "f = \\(x) -> if True then 1 else g x. "
+    second = "g = \\(x) -> __kernel_addInt8 (f x) 1. "
+    result = "result : Int8. result = f True. result."

@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 module Jazz.ProgramCorpus.Manifest
   ( canonicalizeValidatedPath,
@@ -24,13 +25,15 @@ import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Aeson.Types (Parser, parseEither)
 import qualified Data.ByteString as ByteString
-import Data.Either (partitionEithers)
-import Data.List (group, sort, sortOn)
+import Data.Either (lefts, partitionEithers)
+import Data.List (find, group, sort, sortOn)
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Jazz.Compiler.Modules.Identity (ModulePath, modulePathTextSegments, parseModulePath)
 import Jazz.ProgramCorpus.Types
 import System.Directory
   ( canonicalizePath,
@@ -39,11 +42,11 @@ import System.Directory
     getCurrentDirectory,
   )
 import System.FilePath
-  ( dropExtension,
-    isAbsolute,
+  ( isAbsolute,
     makeRelative,
     normalise,
     splitDirectories,
+    takeBaseName,
     takeDirectory,
     takeExtension,
     (</>),
@@ -83,27 +86,9 @@ parseBudgets = withObject "program budgets" $ \object -> do
     fields -> fail ("unknown program budget field: " <> Text.unpack (Text.intercalate ", " fields))
   optionalLimits <-
     Map.fromList . catMaybes
-      <$> sequence
-        [ optionalBudget ForcedValuesBudget <$> object .:? "forcedValues",
-          optionalBudget ClosureApplicationsBudget <$> object .:? "closureApplications",
-          optionalBudget BuiltinApplicationsBudget <$> object .:? "builtinApplications",
-          optionalBudget ConstructorApplicationsBudget <$> object .:? "constructorApplications",
-          optionalBudget MethodApplicationsBudget <$> object .:? "methodApplications",
-          optionalBudget ClosuresCreatedBudget <$> object .:? "closuresCreated",
-          optionalBudget BindingsCapturedBudget <$> object .:? "bindingsCaptured",
-          optionalBudget MaximumCaptureWidthBudget <$> object .:? "maximumCaptureWidth",
-          optionalBudget ListCellsConstructedBudget <$> object .:? "listCellsConstructed",
-          optionalBudget TuplesConstructedBudget <$> object .:? "tuplesConstructed",
-          optionalBudget SaturatedAdtValuesConstructedBudget <$> object .:? "saturatedAdtValuesConstructed",
-          optionalBudget PatternAttemptsBudget <$> object .:? "patternAttempts",
-          optionalBudget PatternMatchesBudget <$> object .:? "patternMatches",
-          optionalBudget PatternBindingsBudget <$> object .:? "patternBindings",
-          optionalBudget BuiltinCallsBudget <$> object .:? "builtinCalls",
-          optionalBudget HostOperationsBudget <$> object .:? "hostOperations",
-          optionalBudget DeferredCacheHitsBudget <$> object .:? "deferredCacheHits",
-          optionalBudget DeferredCacheMissesBudget <$> object .:? "deferredCacheMisses",
-          optionalBudget DeferredCacheRecursiveEvaluationsBudget <$> object .:? "deferredCacheRecursiveEvaluations"
-        ]
+      <$> traverse
+        (\metric -> fmap (metric,) <$> object .:? Key.fromText (programBudgetMetricName metric))
+        [ForcedValuesBudget .. maxBound]
   ProgramBudgets
     <$> object .: "steps"
     <*> object .: "applications"
@@ -120,12 +105,6 @@ unknownBudgetFields object =
     ]
   where
     knownBudgetFields = map programBudgetMetricName ([minBound .. maxBound] :: [ProgramBudgetMetric])
-
-optionalBudget :: ProgramBudgetMetric -> Maybe limit -> Maybe (ProgramBudgetMetric, limit)
-optionalBudget metric maybeLimit =
-  case maybeLimit of
-    Nothing -> Nothing
-    Just limit -> Just (metric, limit)
 
 loadProgramCorpus :: IO (Either [ProgramCorpusViolation] ProgramCorpus)
 loadProgramCorpus = loadProgramCorpusWithRootCanonicalizer canonicalizePath
@@ -189,9 +168,7 @@ loadProgramCorpusAtWithDependencies canonicalizeRoot readManifest requestedRoot 
 
 programCaseById :: Text -> ProgramCorpus -> Maybe ProgramCase
 programCaseById identifier corpus =
-  case filter ((== identifier) . programCaseIdentifier) (programCorpusCases corpus) of
-    programCase : _ -> Just programCase
-    [] -> Nothing
+  find ((== identifier) . programCaseIdentifier) (programCorpusCases corpus)
 
 validateDocument ::
   (FilePath -> IO FilePath) ->
@@ -264,23 +241,24 @@ validateCase corpusRoot document = do
           <> featureViolations
           <> benchmarkViolations
       pathViolations =
-        leftValues [directoryResult, entryResult, moduleRootResult, expectedResult]
+        lefts [directoryResult, entryResult, moduleRootResult, expectedResult]
           <> leftValue expectedContentsResult
       extensionViolations =
         [ InvalidEntrySourceExtension identifier (programCaseDocumentEntrySource document)
         | takeExtension (programCaseDocumentEntrySource document) /= ".jz"
         ]
-      moduleViolations =
+      entryModuleResult =
         case (entryResult, moduleRootResult) of
-          (Right entryPath, Right moduleRoot)
-            | not (isContainedBy moduleRoot entryPath) ->
-                [ EntrySourceOutsideModuleRoot
-                    identifier
-                    (programCaseDocumentModuleRoot document)
-                    (programCaseDocumentEntrySource document)
-                ]
-          _ -> []
-      violations = valueViolations <> pathViolations <> extensionViolations <> moduleViolations
+          (Right entryPath, Right moduleRoot) ->
+            Just $
+              (entryPath,moduleRoot,)
+                <$> validateEntryModulePath document moduleRoot entryPath
+          _ -> Nothing
+      violations =
+        valueViolations
+          <> pathViolations
+          <> extensionViolations
+          <> maybe [] leftValue entryModuleResult
   pure
     ValidatedCase
       { validatedCaseViolations = violations,
@@ -294,8 +272,7 @@ validateCase corpusRoot document = do
             features
             benchmarks
             directoryResult
-            entryResult
-            moduleRootResult
+            entryModuleResult
             expectedResult
             expectedContentsResult
             violations
@@ -311,33 +288,47 @@ buildCase ::
   [FeatureTag] ->
   [BenchmarkGroup] ->
   Either ProgramCorpusViolation FilePath ->
-  Either ProgramCorpusViolation FilePath ->
-  Either ProgramCorpusViolation FilePath ->
+  Maybe (Either ProgramCorpusViolation (FilePath, FilePath, ModulePath)) ->
   Either ProgramCorpusViolation FilePath ->
   Either ProgramCorpusViolation Text ->
   [ProgramCorpusViolation] ->
   Maybe ProgramCase
-buildCase corpusRoot document terminationResult workloadResult features benchmarks directoryResult entryResult moduleRootResult expectedResult expectedContentsResult violations =
-  case (terminationResult, workloadResult, directoryResult, entryResult, moduleRootResult, expectedResult, expectedContentsResult) of
-    (Right termination, Right workload, Right directory, Right entrySource, Right moduleRoot, Right expectedPath, Right expectedContents)
-      | null violations ->
-          Just
-            ProgramCase
-              { programCaseIdentifier = programCaseDocumentIdentifier document,
-                programCasePackageRoot = takeDirectory corpusRoot,
-                programCaseDirectory = directory,
-                programCaseEntrySource = entrySource,
-                programCaseModuleRoot = moduleRoot,
-                programCaseEntryModulePath = modulePathFromFile moduleRoot entrySource,
-                programCaseExpectedTermination = termination,
-                programCaseExpectedStdoutPath = expectedPath,
-                programCaseExpectedStdout = expectedContents,
-                programCaseWorkload = workload,
-                programCaseFeatures = features,
-                programCaseBenchmarks = benchmarks,
-                programCaseBudgets = programCaseDocumentBudgets document
-              }
-    _ -> Nothing
+buildCase
+  corpusRoot
+  document
+  terminationResult
+  workloadResult
+  features
+  benchmarks
+  directoryResult
+  entryModuleResult
+  expectedResult
+  expectedContentsResult
+  violations
+    | Right termination <- terminationResult,
+      Right workload <- workloadResult,
+      Right directory <- directoryResult,
+      Just (Right (entrySource, moduleRoot, entryModulePath)) <- entryModuleResult,
+      Right expectedPath <- expectedResult,
+      Right expectedContents <- expectedContentsResult,
+      null violations =
+        Just
+          ProgramCase
+            { programCaseIdentifier = programCaseDocumentIdentifier document,
+              programCasePackageRoot = takeDirectory corpusRoot,
+              programCaseDirectory = directory,
+              programCaseEntrySource = entrySource,
+              programCaseModuleRoot = moduleRoot,
+              programCaseEntryModulePath = entryModulePath,
+              programCaseExpectedTermination = termination,
+              programCaseExpectedStdoutPath = expectedPath,
+              programCaseExpectedStdout = expectedContents,
+              programCaseWorkload = workload,
+              programCaseFeatures = features,
+              programCaseBenchmarks = benchmarks,
+              programCaseBudgets = programCaseDocumentBudgets document
+            }
+    | otherwise = Nothing
 
 validateDirectoryPath :: FilePath -> Text -> ProgramPathField -> FilePath -> FilePath -> IO (Either ProgramCorpusViolation FilePath)
 validateDirectoryPath = validatePath doesDirectoryExist
@@ -404,19 +395,10 @@ readExpectedStdout identifier (Right path) = do
       Right contents -> Right contents
 
 requiredValue :: ProgramCorpusViolation -> Maybe value -> Either ProgramCorpusViolation value
-requiredValue violation maybeValue =
-  case maybeValue of
-    Nothing -> Left violation
-    Just value -> Right value
-
-leftValues :: [Either left right] -> [left]
-leftValues values = fst (partitionEithers values)
+requiredValue violation = maybe (Left violation) Right
 
 leftValue :: Either left right -> [left]
-leftValue value =
-  case value of
-    Left left -> [left]
-    Right _ -> []
+leftValue = either pure (const [])
 
 duplicates :: (Ord value) => [value] -> [value]
 duplicates values = [value | value : _ : _ <- group (sort values)]
@@ -429,9 +411,25 @@ isContainedBy parent child =
   let relative = makeRelative parent child
    in not (isAbsolute relative) && not (pathEscapes relative)
 
-modulePathFromFile :: FilePath -> FilePath -> [Text]
-modulePathFromFile moduleRoot entrySource =
-  map Text.pack (filter (`notElem` ["", "."]) (splitDirectories (dropExtension (makeRelative moduleRoot entrySource))))
+validateEntryModulePath ::
+  ProgramCaseDocument ->
+  FilePath ->
+  FilePath ->
+  Either ProgramCorpusViolation ModulePath
+validateEntryModulePath document moduleRoot entrySource
+  | not (isContainedBy moduleRoot entrySource) =
+      Left (EntrySourceOutsideModuleRoot identifier (programCaseDocumentModuleRoot document) rawSource)
+  -- A literal :: in a filename must not stand for two filesystem segments.
+  | Right modulePath <- parseModulePath (Text.intercalate "::" segments),
+    NonEmpty.toList (modulePathTextSegments modulePath) == segments =
+      Right modulePath
+  | otherwise = Left (InvalidEntryModulePath identifier rawSource)
+  where
+    identifier = programCaseDocumentIdentifier document
+    rawSource = programCaseDocumentEntrySource document
+    relativeSource = makeRelative moduleRoot entrySource
+    directories = filter (`notElem` ["", "."]) (splitDirectories (takeDirectory relativeSource))
+    segments = map Text.pack (directories <> [takeBaseName relativeSource])
 
 findPackageRoot :: (FilePath -> IO FilePath) -> IO (Either ProgramCorpusViolation FilePath)
 findPackageRoot canonicalizeRoot = do
@@ -498,6 +496,8 @@ renderProgramCorpusViolation violation =
         <> " is outside module root "
         <> Text.pack moduleRoot
     InvalidEntrySourceExtension identifier entrySource -> casePrefix identifier <> "entry source must use .jz: " <> Text.pack entrySource
+    InvalidEntryModulePath identifier entrySource ->
+      casePrefix identifier <> "entry source does not name a valid module: " <> Text.pack entrySource
 
 casePrefix :: Text -> Text
 casePrefix identifier = "program case " <> identifier <> ": "

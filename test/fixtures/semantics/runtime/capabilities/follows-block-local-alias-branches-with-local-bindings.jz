@@ -1,0 +1,14 @@
+class RuntimeFlag(a) {
+enabled : Bool.
+on : Bool.
+off : Bool.
+}.
+impl RuntimeFlag(Int) {
+enabled = { flag = True.
+target = if flag then (RuntimeFlag::on @Int) else (RuntimeFlag::off @Int).
+target.
+}.
+on = True.
+off = False.
+}.
+(RuntimeFlag::enabled @Int).

@@ -63,9 +63,18 @@ importers:
       fontkit:
         specifier: 2.0.4
         version: 2.0.4
+      js-yaml:
+        specifier: 4.3.1
+        version: 4.3.1
       pagefind:
         specifier: 1.5.2
         version: 1.5.2
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
+      remark-frontmatter:
+        specifier: 5.0.0
+        version: 5.0.0(supports-color@8.1.1)
       remark-parse:
         specifier: 11.0.0
         version: 11.0.0(supports-color@8.1.1)

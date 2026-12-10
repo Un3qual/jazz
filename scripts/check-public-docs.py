@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from markdown_fence_metadata import has_metadata_token
+from example_cases import checked_environment
+from markdown_documents import inspect_documents
 
 
 ALLOWED_DOCS_ENTRIES = {
@@ -93,37 +93,6 @@ FRAGMENT_HEADER = ("document", "ordinal", "sha256")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DRAFT_RE = re.compile(r"(?mi)^draft\s*:\s*true\s*(?:#.*)?$")
 DIAGNOSTIC_RE = re.compile(r"(?m)\bE[0-9]{4}\b")
-JAZZ_FENCE_RE = re.compile(
-    r"(?m)^[ ]{0,3}(?:`{3,}|~{3,})jazz(?:[ \t].*)?\r?$", re.IGNORECASE
-)
-EXAMPLE_MARKER_RE = re.compile(r"<!--\s*jazz-example:.*?-->", re.DOTALL)
-EXAMPLE_BINDING_RE = re.compile(
-    r"<!--\s*jazz-example:\s*"
-    r"(?:(?P<fragment>fragment)|executable\s+path=(?P<path>[^\s]+))\s*-->"
-    r"\s*^```jazz(?:[ \t].*)?\r?\n(?P<source>.*?)\r?\n```[ \t]*\r?$",
-    re.MULTILINE | re.DOTALL | re.IGNORECASE,
-)
-LEGACY_SIGNATURE_MARKER_RE = re.compile(
-    r"<!--\s*jazz-signature\s*-->", re.IGNORECASE
-)
-SIGNATURE_FENCE_RE = re.compile(
-    r"^[ ]{0,3}(?P<fence_char>`|~)(?P<fence_tail>(?P=fence_char){2,})jazz"
-    r"(?P<metadata>(?:[ \t][^\r\n]*)?)\r?\n"
-    r".*?\r?\n[ ]{0,3}(?P=fence_char)(?P=fence_tail)(?P=fence_char)*[ \t]*\r?$",
-    re.MULTILINE | re.DOTALL | re.IGNORECASE,
-)
-OUTPUT_MARKER_RE = re.compile(r"<!--\s*jazz-example-output:.*?-->", re.DOTALL)
-OUTPUT_BINDING_RE = re.compile(
-    r"<!--\s*jazz-example-output:\s*case=(?P<case>[A-Za-z0-9][A-Za-z0-9_-]*)\s*-->"
-    r"\s*^```text(?:[ \t].*)?\r?\n(?P<output>.*?)\r?\n```[ \t]*\r?$",
-    re.MULTILINE | re.DOTALL | re.IGNORECASE,
-)
-CLI_OVERRIDE_ENV = (
-    "JAZZ_PRELUDE",
-    "JAZZ_WARNING_FLAGS",
-    "JAZZ_WARNING_ERROR_FLAGS",
-    "JAZZ_WARNING_CONFIG",
-)
 
 
 def display(root: Path, path: Path) -> str:
@@ -173,9 +142,7 @@ def example_path(path: str) -> PurePosixPath | None:
     return candidate
 
 
-def load_example_cases(
-    root: Path, violations: list[str]
-) -> dict[str, tuple[frozenset[str], str]]:
+def load_example_cases(root: Path, violations: list[str]) -> dict[str, tuple[frozenset[str], str]]:
     source = read_text(root, root / EXAMPLE_CASES, violations)
     if source is None:
         return {}
@@ -204,9 +171,7 @@ def load_example_cases(
     return cases
 
 
-def load_fragment_receipts(
-    root: Path, violations: list[str]
-) -> set[tuple[str, int, str]]:
+def load_fragment_receipts(root: Path, violations: list[str]) -> set[tuple[str, int, str]]:
     source = read_text(root, root / FRAGMENT_RECEIPTS, violations)
     if source is None:
         return set()
@@ -225,20 +190,10 @@ def load_fragment_receipts(
             continue
         entry = (document, ordinal, digest)
         if ordinal < 1 or SHA256_RE.fullmatch(digest) is None or entry in receipts:
-            violations.append(
-                f"{FRAGMENT_RECEIPTS}:{line_number}: invalid or duplicate receipt"
-            )
+            violations.append(f"{FRAGMENT_RECEIPTS}:{line_number}: invalid or duplicate receipt")
             continue
         receipts.add(entry)
     return receipts
-
-
-def checked_environment() -> dict[str, str]:
-    environment = os.environ.copy()
-    for name in CLI_OVERRIDE_ENV:
-        environment.pop(name, None)
-    environment["JAZZ_WARNING_CONFIG"] = os.devnull
-    return environment
 
 
 def check_fragment_syntax(
@@ -358,24 +313,19 @@ def check_example_sync(
     documented_cases: set[str] = set()
     observed_receipts: set[tuple[str, int, str]] = set()
 
-    for label, source in sorted(texts.items()):
-        bindings = list(EXAMPLE_BINDING_RE.finditer(source))
-        markers = list(EXAMPLE_MARKER_RE.finditer(source))
-        signature_bindings = [
-            match
-            for match in SIGNATURE_FENCE_RE.finditer(source)
-            if has_metadata_token(match.group("metadata"), "jazz-signature")
-        ]
-        if LEGACY_SIGNATURE_MARKER_RE.search(source):
+    documents = inspect_documents(texts)
+    for label, facts in sorted(documents.items()):
+        jazz = [fence for fence in facts["fences"] if fence.get("lang") == "jazz"]
+        bindings = [fence for fence in jazz if fence["example"]]
+        signature_bindings = [fence for fence in jazz if fence["signature"] and fence["closed"]]
+        if facts["legacySignature"]:
             violations.append(
                 f"{label}: legacy jazz-signature comment is not allowed; "
                 "put jazz-signature in fence metadata"
             )
-        if (
-            len(bindings) != len(markers)
-            or len(bindings) + len(signature_bindings)
-            != len(JAZZ_FENCE_RE.findall(source))
-        ):
+        if len(bindings) != facts["exampleMarkers"] or len(bindings) + len(
+            signature_bindings
+        ) != len(jazz):
             violations.append(
                 f"{label}: Jazz fence must have an adjacent jazz-example marker "
                 "or jazz-signature fence metadata"
@@ -384,8 +334,8 @@ def check_example_sync(
         document_sources: set[str] = set()
         fragment_ordinal = 0
         for binding in bindings:
-            fence_source = normalized_fence(binding.group("source"))
-            source_path = binding.group("path")
+            fence_source = normalized_fence(binding["source"])
+            source_path = binding["example"].get("path")
             if source_path is not None:
                 pure_path = example_path(source_path)
                 candidate = root / pure_path if pure_path is not None else None
@@ -397,9 +347,7 @@ def check_example_sync(
                     continue
                 expected_source = normalized_fence(candidate_source)
                 if fence_source != expected_source:
-                    violations.append(
-                        f"{label}: executable fence differs from {source_path}"
-                    )
+                    violations.append(f"{label}: executable fence differs from {source_path}")
                     continue
                 document_sources.add(source_path)
                 documented_sources.add(source_path)
@@ -409,29 +357,24 @@ def check_example_sync(
             receipt = (
                 label,
                 fragment_ordinal,
-                hashlib.sha256(
-                    (binding.group("source") + "\n").encode("utf-8")
-                ).hexdigest(),
+                hashlib.sha256((binding["source"] + "\n").encode("utf-8")).hexdigest(),
             )
             observed_receipts.add(receipt)
             if jazz_binary is not None:
-                check_fragment_syntax(
-                    root, jazz_binary, label, binding.group("source"), violations
-                )
+                check_fragment_syntax(root, jazz_binary, label, binding["source"], violations)
 
-        outputs = list(OUTPUT_BINDING_RE.finditer(source))
-        output_markers = list(OUTPUT_MARKER_RE.finditer(source))
-        if len(outputs) != len(output_markers):
+        outputs = [
+            fence for fence in facts["fences"] if fence.get("lang") == "text" and fence["output"]
+        ]
+        if len(outputs) != facts["outputMarkers"]:
             violations.append(
                 f"{label}: jazz-example-output marker must have an adjacent text fence"
             )
         for output in outputs:
-            case_name = output.group("case")
+            case_name = output["output"]
             case = cases.get(case_name)
             if case is None:
-                violations.append(
-                    f"{label}: documented output names unknown case: {case_name}"
-                )
+                violations.append(f"{label}: documented output names unknown case: {case_name}")
                 continue
             expected_sources, expected_output = case
             if not expected_sources.issubset(document_sources):
@@ -439,16 +382,14 @@ def check_example_sync(
                     f"{label}: documented output for case {case_name} must be alongside its sources"
                 )
                 continue
-            if normalized_fence(output.group("output")) != expected_output:
+            if normalized_fence(output["source"]) != expected_output:
                 violations.append(
                     f"{label}: documented output for case {case_name} differs from {EXAMPLE_CASES}"
                 )
                 continue
             documented_cases.add(case_name)
 
-    required_sources = (
-        set().union(*(sources for sources, _ in cases.values())) if cases else set()
-    )
+    required_sources = set().union(*(sources for sources, _ in cases.values())) if cases else set()
     for source_path in sorted(documented_sources - required_sources):
         violations.append(
             f"{source_path}: executable public fence is not compiler-backed by {EXAMPLE_CASES}"

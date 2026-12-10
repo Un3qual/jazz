@@ -22,6 +22,7 @@ import Jazz.Compiler.Name
 import Jazz.Compiler.Runtime
   ( RuntimeValue (..),
   )
+import Jazz.Compiler.Runtime.Types (runtimeConstructorName)
 import Jazz.Compiler.Stdlib.Shared
   ( assertStdlibConstructorPrivate,
     assertSuccessfulStdlibOutput,
@@ -57,13 +58,13 @@ testMapModelTrace = do
       module Stdlib::OrderedCollections::MapModelTrace {
         import Map as Map.
         import Maybe as Maybe. import Maybe (Nothing, Just).
-        build = \\(remaining, map) -> case remaining {
-          | 0 -> map
-          | _ -> build (remaining - 1) (Map::insert map remaining (remaining * 2))
+        build = \\(remaining, map) -> case remaining of {
+          | 0 -> map.
+          | _ -> build (remaining - 1) (Map::insert map remaining (remaining * 2)).
         }.
-        remove = \\(remaining, map) -> case remaining {
-          | 0 -> map
-          | _ -> remove (remaining - 1) (Map::remove map remaining)
+        remove = \\(remaining, map) -> case remaining of {
+          | 0 -> map.
+          | _ -> remove (remaining - 1) (Map::remove map remaining).
         }.
         base = remove 500 (build 1000 Map::empty).
         replaced = Map::insert base 750 9999.
@@ -83,13 +84,13 @@ testSetModelTrace = do
       """
       module Stdlib::OrderedCollections::SetModelTrace {
         import Set as Set.
-        build = \\(remaining, set) -> case remaining {
-          | 0 -> set
-          | _ -> build (remaining - 1) (Set::insert set remaining)
+        build = \\(remaining, set) -> case remaining of {
+          | 0 -> set.
+          | _ -> build (remaining - 1) (Set::insert set remaining).
         }.
-        remove = \\(remaining, set) -> case remaining {
-          | 0 -> set
-          | _ -> remove (remaining - 1) (Set::remove set remaining)
+        remove = \\(remaining, set) -> case remaining of {
+          | 0 -> set.
+          | _ -> remove (remaining - 1) (Set::remove set remaining).
         }.
         final = Set::insert (remove 500 (build 1000 Set::empty)) 1001.
         (Set::size final, Set::contains final 500, Set::contains final 501,
@@ -108,17 +109,17 @@ testMapInvariants = do
       rightRight = fromList [(1, "a"), (2, "b"), (3, "c")].
       leftRight = fromList [(3, "c"), (1, "a"), (2, "b")].
       rightLeft = fromList [(1, "a"), (3, "c"), (2, "b")].
-      build = \\(remaining, map) -> case remaining {
-        | 0 -> map
-        | _ -> build (remaining - 1) (insert map remaining (remaining * 2))
+      build = \\(remaining, map) -> case remaining of {
+        | 0 -> map.
+        | _ -> build (remaining - 1) (insert map remaining (remaining * 2)).
       }.
-      insertTrace = \\(remaining, map, versions) -> case remaining {
-        | 0 -> __kernel_listPrependRaw map versions
-        | _ -> insertTrace (remaining - 1) (insert map remaining remaining) (__kernel_listPrependRaw map versions)
+      insertTrace = \\(remaining, map, versions) -> case remaining of {
+        | 0 -> __kernel_listPrependRaw map versions.
+        | _ -> insertTrace (remaining - 1) (insert map remaining remaining) (__kernel_listPrependRaw map versions).
       }.
-      removeTrace = \\(remaining, map, versions) -> case remaining {
-        | 0 -> __kernel_listPrependRaw map versions
-        | _ -> removeTrace (remaining - 1) (remove map remaining) (__kernel_listPrependRaw map versions)
+      removeTrace = \\(remaining, map, versions) -> case remaining of {
+        | 0 -> __kernel_listPrependRaw map versions.
+        | _ -> removeTrace (remaining - 1) (remove map remaining) (__kernel_listPrependRaw map versions).
       }.
       large = build 1000 empty.
       ([leftLeft, rightRight, leftRight, rightLeft],
@@ -134,7 +135,7 @@ testMapInvariants = do
 mapProbeInvariantFailures :: RuntimeValue -> [Text]
 mapProbeInvariantFailures runtimeValue =
   case runtimeValueCore runtimeValue of
-    VTuple [VList rotationMaps _, VList insertTrace _, VList removeTrace _, largeMap] ->
+    VTuple [VList rotationMaps, VList insertTrace, VList removeTrace, largeMap] ->
       invalidMaps "rotation" rotationMaps
         <> invalidMaps "insert trace" insertTrace
         <> invalidMaps "remove trace" removeTrace
@@ -164,11 +165,13 @@ data MapSummary = MapSummary
 mapSummary :: RuntimeValue -> Maybe MapSummary
 mapSummary runtimeValue =
   case runtimeValueCore runtimeValue of
-    VConstructor _ _ constructorName _ []
-      | constructorHasName "MapEmpty" constructorName ->
+    VData shape arguments
+      | null arguments,
+        constructorHasName "MapEmpty" (runtimeConstructorName shape) ->
           Just (MapSummary 0 0 Nothing Nothing)
-    VConstructor _ _ constructorName _ [heightValue, sizeValue, leftMap, keyValue, _, rightMap]
-      | constructorHasName "MapNode" constructorName -> do
+    VData shape arguments
+      | [heightValue, sizeValue, leftMap, keyValue, _, rightMap] <- arguments,
+        constructorHasName "MapNode" (runtimeConstructorName shape) -> do
           height <- runtimeInteger heightValue
           size <- runtimeInteger sizeValue
           key <- runtimeInteger keyValue
@@ -198,7 +201,7 @@ constructorHasName expectedName constructorName =
 runtimeInteger :: RuntimeValue -> Maybe Integer
 runtimeInteger runtimeValue =
   case runtimeValueCore runtimeValue of
-    VInt value _ -> Just value
+    VInt value -> Just value
     _ -> Nothing
 
 runtimeValueCore :: RuntimeValue -> RuntimeValue

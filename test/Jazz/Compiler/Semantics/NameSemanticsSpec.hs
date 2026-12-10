@@ -1,18 +1,51 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 module Main (main) where
 
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Jazz.Compiler.AST (CoreNode (..), Expr (..), Statement (..))
-import Jazz.Compiler.CoreIdentity (CoreBinderId (..), ResolvedNodeFacts (..), ResolvedReference (..))
-import Jazz.Compiler.Driver (runCompileErrors, runOutput, runRuntimeErrors, runSourceWithPrelude)
-import Jazz.Compiler.ModuleExports (exportInventory)
-import Jazz.Compiler.ModuleIdentity (SourceUnitOwner (..), mkModulePath)
-import Jazz.Compiler.ModuleResolver (resolveStandaloneExprNames)
-import Jazz.Compiler.ModuleResolver.Imports (emptyImportScope)
-import Jazz.Compiler.ModuleResolver.Names (ResolutionContext (..), resolveExprNames)
+import Jazz.Compiler.AST
+  ( Block (..),
+    ClassMethodSignature (..),
+    DataConstructor (..),
+    Expr (..),
+    MatchRow (..),
+    NominalDeclaration (..),
+    ParsedSource (..),
+    Pattern (..),
+    QualifiedName (..),
+    ResolvedBinding (..),
+    Statement (..),
+    WorkSite (..),
+  )
+import Jazz.Compiler.BuiltinCatalog (renderNumericTypeName)
+import Jazz.Compiler.Diagnostics (Diagnostic, diagnosticCode)
+import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
+import Jazz.Compiler.Driver
+  ( compileErrors,
+    compileSource,
+    runCompileErrors,
+    runOutput,
+    runRuntimeErrors,
+    runSource,
+  )
+import Jazz.Compiler.EffectMarker (EffectMarker (..))
+import Jazz.Compiler.Identity (BinderId (..), CapabilityId (..), Declaration (..), ResolvedBinder (..), ResolvedReference (..), SelectedOccurrence (..), binderIdentity, qualifiedMethodKey, renderCapabilityMethodKeyIn, selectedReference)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath)
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Resolved
+  ( ResolvedModule,
+    resolvedModuleDeclarations,
+    resolvedModuleRoot,
+    resolvedModuleScope,
+  )
+import Jazz.Compiler.Modules.Resolver (resolveUnit)
+import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
+import Jazz.Compiler.Modules.Resolver.Names (ResolutionContext (..))
 import Jazz.Compiler.Name
   ( GeneratedNameKind (..),
     Name (..),
@@ -20,22 +53,23 @@ import Jazz.Compiler.Name
     ResolvedName,
     ResolvedNameOrigin (..),
     ResolvedUserName (..),
-    UnresolvedName,
-    generatedName,
+    identifierText,
     mkIdentifier,
-    namePurity,
-    qualifiedName,
+    nameEffectMarker,
     renderName,
+    renderResolvedNameIn,
     resolveDeclarationOwner,
     resolvedAmbientName,
     resolvedImportedName,
     resolvedLocalName,
-    sourceName,
+    resolvedNameMemberText,
   )
-import Jazz.Compiler.Purity (Purity (..))
-import Jazz.Compiler.SourceProgram (parseAndLowerStandaloneSource)
-import Jazz.Compiler.WarningConfig (defaultWarningSettings)
-import Jazz.TestHarness (NamedTest, assertEqual, assertRight, runTestSuite)
+import Jazz.Compiler.Parser (parseSourceUnit)
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
+import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.Compiler.SourceUnit (SourceUnit (..))
+import Jazz.TestCore (SourceEntry (..), sourceEntries)
+import Jazz.TestHarness (NamedTest, assertEqual, assertRight, noPreludeOptions, runTestSuite)
 
 main :: IO ()
 main = runTestSuite "NameSemantics" tests
@@ -45,36 +79,38 @@ tests =
   [ ("source and resolved names render from distinct payloads", testSourceAndResolvedNamesRender),
     ("every name origin renders its stable spelling", testEveryNameOriginRenders),
     ("declaration views preserve source identity", testDeclarationViews),
-    ("generated names do not acquire user purity", testGeneratedNamesDoNotAcquireUserPurity),
-    ("kernel bridge binders remain local while their targets resolve as builtins", testKernelBridgeTargetResolution),
+    ("generated names do not acquire user markers", testGeneratedNamesDoNotAcquireUserMarkers),
     ("kernel builtin spelling does not specialize a shadowing callable", testKernelBuiltinShadowing),
-    ("references select source-owned declarations across rebinding and lambda shadowing", testDeclarationTargets)
+    ("references select source-owned declarations across forward uses and nested shadowing", testDeclarationTargets),
+    ("ordinary and qualified method uses preserve declaration identity and shadowing", testMethodDeclarationTargets),
+    ("pattern constructor views survive nested value shadowing", testPatternConstructorViews),
+    ("builtin names are reserved uniformly at declaration boundaries", testReservedBuiltinNames)
   ]
 
 testSourceAndResolvedNamesRender :: IO ()
 testSourceAndResolvedNamesRender = do
   let modulePath = mkModulePath (mkIdentifier "Lib" :| [])
-      source = sourceName (mkIdentifier "Lib::answer")
+      source = QualifiedName (mkIdentifier "answer") (pointSpan 1 1) [(mkIdentifier "Lib", pointSpan 1 1)]
       imported = resolvedImportedName modulePath ValueNamespace (mkIdentifier "answer")
-  assertEqual "rendered source" "Lib::answer" (renderName source)
+  assertEqual "rendered source" "Lib::answer" (identifierText source)
   assertEqual "rendered imported" "Lib::answer" (renderName imported)
   assertEqual
     "imported origin retains nominal path"
-    (UserName (ResolvedUserName (ImportedModule modulePath) ValueNamespace (mkIdentifier "answer")))
+    (UserName (ResolvedUserName (OwnedDeclaration (NamedSourceUnit modulePath)) ValueNamespace (mkIdentifier "answer")))
     imported
 
 testEveryNameOriginRenders :: IO ()
 testEveryNameOriginRenders = do
   let modulePath = mkModulePath (mkIdentifier "Lib" :| [])
-      unqualified = sourceName (mkIdentifier "answer")
-      qualified = qualifiedName (mkIdentifier "Lib") (mkIdentifier "answer")
+      unqualified = QualifiedName (mkIdentifier "answer") (pointSpan 1 1) []
+      qualified = QualifiedName (mkIdentifier "answer") (pointSpan 1 1) [(mkIdentifier "Lib", pointSpan 1 1)]
       local = resolvedLocalName ValueNamespace (mkIdentifier "answer")
       imported = resolvedImportedName modulePath ValueNamespace (mkIdentifier "answer")
       ambient = resolvedAmbientName ValueNamespace (mkIdentifier "answer")
       builtin = BuiltinName (mkIdentifier "print") :: ResolvedName
-      generated = generatedName (OperatorSectionFunction 3) :: UnresolvedName
-  assertEqual "unqualified source" "answer" (renderName unqualified)
-  assertEqual "qualified source" "Lib::answer" (renderName qualified)
+      generated = GeneratedName (OperatorSectionFunction 3) :: ResolvedName
+  assertEqual "unqualified source" "answer" (identifierText unqualified)
+  assertEqual "qualified source" "Lib::answer" (identifierText qualified)
   assertEqual "local resolved" "answer" (renderName local)
   assertEqual "imported resolved" "Lib::answer" (renderName imported)
   assertEqual "ambient resolved" "answer" (renderName ambient)
@@ -87,8 +123,15 @@ testDeclarationViews = do
       declaration owner = resolveDeclarationOwner owner (resolvedLocalName TypeNamespace (mkIdentifier "Box"))
       local = declaration (NamedSourceUnit path)
       imported = resolvedImportedName path TypeNamespace (mkIdentifier "Box")
-  assertEqual "local diagnostic spelling" "Box" (renderName local)
-  assertEqual "imported diagnostic spelling" "Shared::Box" (renderName imported)
+  assertEqual "canonical spelling" "Shared::Box" (renderName local)
+  assertEqual "declaration-local diagnostic spelling" "Box" (renderResolvedNameIn (NamedSourceUnit path) local)
+  assertEqual "import view has the same local spelling" "Box" (renderResolvedNameIn (NamedSourceUnit path) imported)
+  assertEqual "external diagnostic spelling" "Shared::Box" (renderResolvedNameIn (StandaloneSourceUnit path) imported)
+  assertEqual "semantic member spelling" "Box" (resolvedNameMemberText local)
+  let capability = resolveDeclarationOwner (NamedSourceUnit path) (resolvedLocalName CapabilityNamespace (mkIdentifier "Convert"))
+      method = qualifiedMethodKey capability (resolvedLocalName ValueNamespace (mkIdentifier "convert"))
+  assertEqual "method key retains class identity and member" (CapabilityId capability, mkIdentifier "convert") method
+  assertEqual "method canonical display retains its module qualifier" "Shared::Convert::convert" (renderCapabilityMethodKeyIn (StandaloneSourceUnit path) method)
   assertEqual "import view retains nominal identity" local imported
   assertEqual "ordered keys agree with nominal equality" (Just True) (Map.lookup imported (Map.singleton local True))
   assertEqual
@@ -96,57 +139,247 @@ testDeclarationViews = do
     3
     (Set.size (Set.fromList (map declaration [NamedSourceUnit path, StandaloneSourceUnit path, PreludeSourceUnit path])))
 
-testGeneratedNamesDoNotAcquireUserPurity :: IO ()
-testGeneratedNamesDoNotAcquireUserPurity = do
-  let generated = generatedName (OperatorBinding "!") :: UnresolvedName
-  assertEqual "generated constructor" (GeneratedName (OperatorBinding "!")) generated
-  assertEqual "generated purity" Pure (namePurity generated)
-
-testKernelBridgeTargetResolution :: IO ()
-testKernelBridgeTargetResolution =
-  assertRight "lower kernel bridge" (parseAndLowerStandaloneSource "__kernel_hd = __kernel_hd.") $ \lowered ->
-    let resolved = resolveStandaloneExprNames (exportInventory []) lowered
-     in case resolved of
-          EBlock _ [SLet _ binder (EVar _ target)] -> do
-            assertEqual
-              "kernel bridge binder"
-              (resolvedLocalName ValueNamespace (mkIdentifier "__kernel_hd"))
-              binder
-            assertEqual
-              "kernel bridge target"
-              (BuiltinName (mkIdentifier "__kernel_hd"))
-              target
-          _ -> assertEqual "kernel bridge core shape" "single let block" (show resolved)
+testGeneratedNamesDoNotAcquireUserMarkers :: IO ()
+testGeneratedNamesDoNotAcquireUserMarkers = do
+  let generated = GeneratedName (OperatorSectionFunction 0) :: ResolvedName
+  assertEqual "generated constructor" (GeneratedName (OperatorSectionFunction 0)) generated
+  assertEqual "generated name is unmarked" True (nameEffectMarker generated == Unmarked)
 
 testKernelBuiltinShadowing :: IO ()
 testKernelBuiltinShadowing = mapM_ check ["f", "__kernel_listPrependRaw"]
   where
     check name = do
-      let source = "invoke = \\(" <> name <> ") -> " <> name <> " 1 [True]. __kernel_add (invoke (\\(n, xs) -> n)) 1."
-      result <- runSourceWithPrelude defaultWarningSettings Nothing source
+      let source = "invoke = \\(" <> name <> ") -> " <> name <> " 1 [True]. __kernel_addInt64 (invoke (\\(n, xs) -> n)) 1."
+      result <- runSource SourceIdentity.standaloneSourceFile noPreludeOptions disabledRuntimeHost source
       assertEqual "shadowed callable compile errors" [] (runCompileErrors result)
       assertEqual "shadowed callable runtime errors" [] (runRuntimeErrors result)
       assertEqual "shadowed callable arithmetic result" (Just "2") (runOutput result)
 
 testDeclarationTargets :: IO ()
 testDeclarationTargets =
-  assertRight "lower rebinding and shadowing" (parseAndLowerStandaloneSource "x = 1. x = __kernel_add x 1. f = \\(x) -> x. x.") $ \lowered ->
+  assertRight "lower forward references and shadowing" (parseSourceUnit source) $ \lowered ->
     mapM_ (check lowered) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
   where
+    source = "x = 1. { saved = x. x = 2. f = \\(x) -> x. saved. }. x."
     path = mkModulePath (mkIdentifier "SamePath" :| [])
     check lowered owner =
-      let resolved = resolveExprNames (context owner) lowered
-       in case resolved of
-            EBlock _ [SLet firstNode _ _, SLet secondNode _ (EApply _ (EApply _ _ (EVar earlierUse _)) _), SLet _ _ (ELambda parameterNode _ (EVar parameterUse _)), SExpr _ (EVar finalUse _)] -> do
-              let firstBinder = CoreBinderId (owner, coreNodeId firstNode)
-                  secondBinder = CoreBinderId (owner, coreNodeId secondNode)
-                  parameterBinder = CoreBinderId (owner, coreNodeId parameterNode)
-              assertEqual "declaration carries its source owner" (Just firstBinder) (resolvedNodeBinder (coreNodeFacts firstNode))
-              assertEqual "rebind publishes the replaced declaration" (Just (LexicalReference firstBinder)) (resolvedNodeShadowedReference (coreNodeFacts secondNode))
-              assertEqual "lambda publishes the shadowed declaration" (Just (LexicalReference secondBinder)) (resolvedNodeShadowedReference (coreNodeFacts parameterNode))
-              assertEqual "rebind initializer selects earlier declaration" (Just (LexicalReference firstBinder)) (resolvedNodeReference (coreNodeFacts earlierUse))
-              assertEqual "later use selects rebind" (Just (LexicalReference secondBinder)) (resolvedNodeReference (coreNodeFacts finalUse))
-              assertEqual "lambda parameter has its own declaration identity" (Just parameterBinder) (resolvedNodeBinder (coreNodeFacts parameterNode))
-              assertEqual "lambda use selects parameter" (Just (LexicalReference parameterBinder)) (resolvedNodeReference (coreNodeFacts parameterUse))
-            _ -> fail ("unexpected rebinding core: " <> show resolved)
-    context owner = ResolutionContext owner Map.empty (exportInventory []) (exportInventory []) Map.empty emptyImportScope
+      let resolved = either (error . show) id (resolveWith (context owner) lowered)
+       in case sourceEntries (resolvedModuleScope resolved) of
+            [ SourceBinding (ResolvedBinding outerNode outer _ _),
+              SourceExpression (EBlock _ (ResolvedBlock (sourceEntries -> statements))),
+              SourceExpression (EVar _ finalUse)
+              ] ->
+                case statements of
+                  [ SourceBinding (ResolvedBinding _ _ _ (EVar _ forwardUse)),
+                    SourceBinding (ResolvedBinding innerNode inner _ _),
+                    SourceBinding
+                      ( ResolvedBinding
+                          _
+                          _
+                          _
+                          ( EFunction
+                              _
+                              _
+                              _
+                              (MatchRow _ (PVariable _ parameter :| []) _ (EVar _ parameterUse) :| [])
+                            )
+                        ),
+                    SourceExpression _
+                    ] -> do
+                      let outerBinder = BinderId (owner, workIdentity outerNode)
+                          innerBinder = BinderId (owner, workIdentity innerNode)
+                          parameterBinder@(BinderId (parameterOwner, _)) = binderIdentity parameter
+                      assertEqual
+                        "declaration carries its source owner"
+                        (Just outerBinder)
+                        (Just (binderIdentity outer))
+                      assertEqual
+                        "inner binding shadows outer declaration"
+                        (Just (LexicalReference outerBinder))
+                        (binderShadowedReference inner)
+                      assertEqual
+                        "lambda shadows the inner declaration"
+                        (Just (LexicalReference innerBinder))
+                        (binderShadowedReference parameter)
+                      assertEqual
+                        "forward use selects inner declaration"
+                        (Just (LexicalReference innerBinder))
+                        (Just (selectedReference forwardUse))
+                      assertEqual
+                        "outer use retains outer declaration"
+                        (Just (LexicalReference outerBinder))
+                        (Just (selectedReference finalUse))
+                      assertEqual
+                        "lambda parameter has its own identity"
+                        True
+                        (parameterBinder `notElem` [outerBinder, innerBinder])
+                      assertEqual "lambda parameter has the source owner" owner parameterOwner
+                      assertEqual
+                        "lambda use selects parameter"
+                        (Just (LexicalReference parameterBinder))
+                        (Just (selectedReference parameterUse))
+                  _ ->
+                    fail $
+                      "unexpected nested core: "
+                        <> show (resolvedModuleRoot resolved, resolvedModuleScope resolved)
+            _ -> fail ("unexpected scope core: " <> show (resolvedModuleRoot resolved, resolvedModuleScope resolved))
+    context owner = ResolutionContext owner mempty emptyImportScope
+
+testMethodDeclarationTargets :: IO ()
+testMethodDeclarationTargets =
+  assertRight "lower class method shadowing" (parseSourceUnit source) $ \lowered ->
+    mapM_ (check lowered) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
+  where
+    source =
+      "class C(a) { method : a -> a. }. method. C::method. "
+        <> "{ method = \\(x) -> x. method. C::method. }."
+    path = mkModulePath (mkIdentifier "SamePath" :| [])
+    check lowered owner =
+      assertRight "resolve class method shadowing" (resolveWith (context owner) lowered) $ \resolved ->
+        case (resolvedModuleDeclarations resolved, sourceEntries (resolvedModuleScope resolved)) of
+          ( [(_, NominalClass capability _ [ClassMethodSignature {}] _ _)],
+            [ SourceExpression (EVar _ ordinaryUse),
+              SourceExpression (EVar _ qualifiedUse),
+              SourceExpression (EBlock _ (ResolvedBlock (sourceEntries -> statements)))
+              ]
+            ) -> do
+              let reference = Just (CapabilityMethodReference (CapabilityId capability) (mkIdentifier "method"))
+              assertEqual "ordinary method reference" reference (Just (selectedReference ordinaryUse))
+              assertEqual "qualified method reference" reference (Just (selectedReference qualifiedUse))
+              assertEqual
+                "method declarations share the selected handle"
+                (selectedDeclaration ordinaryUse)
+                (selectedDeclaration qualifiedUse)
+              case statements of
+                [ SourceBinding (ResolvedBinding innerNode inner _ _),
+                  SourceExpression (EVar _ innerUse),
+                  SourceExpression (EVar _ innerQualifiedUse)
+                  ] -> do
+                    let binder = Just (LexicalReference (BinderId (owner, workIdentity innerNode)))
+                    assertEqual "inner callable shadows the method" reference (binderShadowedReference inner)
+                    assertEqual
+                      "inner ordinary reference selects the callable"
+                      binder
+                      (Just (selectedReference innerUse))
+                    assertEqual
+                      "inner qualified reference retains the method"
+                      reference
+                      (Just (selectedReference innerQualifiedUse))
+                _ ->
+                  fail ("unexpected method scope: " <> show (resolvedModuleRoot resolved, resolvedModuleScope resolved))
+          _ ->
+            fail ("unexpected method declarations: " <> show (resolvedModuleRoot resolved, resolvedModuleScope resolved))
+    context owner =
+      ResolutionContext
+        owner
+        mempty
+        emptyImportScope
+
+testPatternConstructorViews :: IO ()
+testPatternConstructorViews =
+  assertRight "lower constructor visibility scopes" (parseSourceUnit source) $ \lowered ->
+    case parsedSourceBody lowered of
+      [ SLet bindingNode bindingName signature (EFunction function slots constructors (MatchRow row (PVariable parameter _ :| []) Nothing valueBody :| [])),
+        block,
+        SExpr
+          statement
+          (ECase node caseConstructors value (MatchRow arm (PAs alias _ nested :| []) guard body :| [])),
+        declared,
+        final
+        ] ->
+          -- Value binders can shadow constructor expressions while constructor
+          -- patterns retain their own namespace.
+          let shadow = mkIdentifier "A"
+              binding = SLet bindingNode bindingName signature (EFunction function slots constructors (MatchRow row (PVariable parameter shadow :| []) Nothing valueBody :| []))
+              armMatching = ECase node caseConstructors value (MatchRow arm (PAs alias shadow nested :| []) guard body :| [])
+              scoped = lowered {parsedSourceBody = [binding, block, SExpr statement armMatching, declared, final]}
+           in mapM_ (check scoped) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
+      _ -> fail ("unexpected lowered visibility scopes: " <> show lowered)
+  where
+    matching = "case A of { | (_) -> 1. }"
+    source =
+      "f = \\(a) -> "
+        <> matching
+        <> ". { A = 1. "
+        <> matching
+        <> ". }. "
+        <> "case A of { | (x@A) if ("
+        <> matching
+        <> ") -> "
+        <> matching
+        <> ". }. "
+        <> "data Choice = A | B. "
+        <> matching
+        <> "."
+    path = mkModulePath (mkIdentifier "SamePath" :| [])
+    check lowered owner =
+      let context = ResolutionContext owner mempty emptyImportScope
+       in assertRight "resolve constructor visibility scopes" (resolveWith context lowered) $ \resolved ->
+            case (resolvedModuleDeclarations resolved, sourceEntries (resolvedModuleScope resolved)) of
+              ( [(_, NominalData _ _ [DataConstructor _ (first, _), DataConstructor _ (second, _)])],
+                [ SourceBinding (ResolvedBinding _ _ _ (EFunction _ _ _ (MatchRow _ _ _ lambdaView :| []))),
+                  SourceExpression
+                    (EBlock _ (ResolvedBlock (sourceEntries -> [SourceBinding {}, SourceExpression blockView]))),
+                  SourceExpression
+                    armView@(ECase _ _ _ (MatchRow _ (selectedPattern :| []) (Just guardView) bodyView :| [])),
+                  SourceExpression finalView
+                  ]
+                ) -> do
+                  let reference = declarationReference
+                      both = Set.fromList [reference first, reference second]
+                      views = map constructorView
+                      constructorView (ECase _ visible _ _) = visible
+                      constructorView _ = error "expected resolved case"
+                  assertEqual
+                    "constructor namespace is stable throughout the unit"
+                    (replicate 6 both)
+                    (views [lambdaView, blockView, armView, guardView, bodyView, finalView])
+                  case selectedPattern of
+                    PAs _ _ (PConstructor _ occurrence []) ->
+                      assertEqual
+                        "the arm resolves the constructor beside a same-spelled binder"
+                        (Just (reference first))
+                        (Just (declarationReference occurrence))
+                    _ -> fail ("unexpected selected arm pattern: " <> show selectedPattern)
+              _ ->
+                fail $
+                  "unexpected resolved visibility scopes: "
+                    <> show (resolvedModuleRoot resolved, resolvedModuleScope resolved)
+
+testReservedBuiltinNames :: IO ()
+testReservedBuiltinNames =
+  mapM_
+    check
+    [ source
+    | name <- ["True", "False", "Int", "Float", "Bool", "Char", "Text", "List"] <> map renderNumericTypeName [minBound .. maxBound],
+      source <-
+        [ name <> " = 1.",
+          "{ " <> name <> " = 1. 2. }.",
+          "data " <> name <> " = Box.",
+          "data Box = " <> name <> ".",
+          "class " <> name <> "(a) { method : a -> Bool. }.",
+          "class C(a) { " <> name <> " : a -> Bool. }."
+        ]
+    ]
+  where
+    check source = do
+      result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions source
+      assertEqual
+        ("reserved declaration " <> source)
+        ["E1011"]
+        (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
+
+-- Owner-sensitive fixtures retain unqualified authored positions and their chosen
+-- declaration owner while using the same prepared source-unit resolver.
+resolveWith :: ResolutionContext -> ParsedSource -> Either Diagnostic ResolvedModule
+resolveWith context parsed = do
+  let unit =
+        SourceUnit
+          (SourceIdentity.moduleIdentity (resolutionSourceOwnerPath context) SourceIdentity.standaloneSourceFile)
+          (parsedSourceHeader parsed)
+          (parsedSourceSpan parsed)
+          (parsedSourceImports parsed)
+          (parsedSourceBody parsed)
+  resolveUnit context unit
+  where
+    resolutionSourceOwnerPath = SourceIdentity.sourceUnitOwnerPath . resolutionSourceOwner

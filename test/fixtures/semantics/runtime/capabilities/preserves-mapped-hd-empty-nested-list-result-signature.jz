@@ -1,0 +1,13 @@
+class RuntimePick(a) {
+pick : [a] -> Bool.
+}.
+impl RuntimePick(Int) {
+pick = \(values) -> True.
+}.
+impl RuntimePick(UInt8) {
+pick = \(values) -> False.
+}.
+values : [[UInt8]].
+values = [].
+mapped = map hd values.
+RuntimePick::pick mapped.

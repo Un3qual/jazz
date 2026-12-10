@@ -1,0 +1,8 @@
+class C(a) {
+m : a -> Bool.
+}.
+impl C(Int) {
+m = \(x) -> True.
+}.
+x = { local = \(y) -> C::m y. 1. }.
+x.

@@ -4,15 +4,15 @@ module Collections (value wordCounts, value orderedValues, value selectedValues,
   import Queue as Queue.
   import Set as Set.
 
-  wordCounts :: Dictionary::Dictionary(Text, Int).
+  wordCounts : Dictionary::Dictionary(Text, Int).
   wordCounts = Dictionary::fromList [("parse", 2), ("run", 1), ("parse", 3)].
 
-  orderedValues :: Map::Map(Int, Text).
+  orderedValues : Map::Map(Int, Text).
   orderedValues = Map::fromList [(3, "three"), (1, "one"), (2, "two")].
 
-  selectedValues :: Set::Set(Int).
+  selectedValues : Set::Set(Int).
   selectedValues = Set::fromList [3, 1, 2, 3].
 
-  pendingValues :: Queue::Queue(Text).
+  pendingValues : Queue::Queue(Text).
   pendingValues = Queue::enqueueAll Queue::empty ["parse", "analyze", "run"].
 }

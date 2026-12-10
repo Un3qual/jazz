@@ -2,24 +2,24 @@
 
 module Main (main) where
 
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
-import Jazz.Compiler.CoreIdentity (CapabilityId (..))
-import Jazz.Compiler.DiagnosticCatalog
-  ( DiagnosticSeverity (..),
-    ErrorCode (..),
-    WarningCategory (..),
-    diagnosticCodeText,
-  )
+import Data.Text (Text)
 import Jazz.Compiler.Diagnostics
-  ( Diagnostic,
+  ( DeclarationErrorCause (..),
+    DeclarationRole (..),
+    Diagnostic,
     DiagnosticContext (..),
+    DiagnosticLabelRole (CustomLabel, DeclaredSignature),
     DiagnosticOrigin (..),
-    SourceSpan (..),
-    appendDiagnosticContext,
+    appendDiagnosticContexts,
     appendDiagnosticNote,
     appendDiagnosticSecondaryLabel,
+    contextualizeParseError,
     diagnosticCode,
     diagnosticContexts,
+    diagnosticDeclarationError,
     diagnosticHelp,
     diagnosticNotes,
     diagnosticOrigin,
@@ -33,25 +33,36 @@ import Jazz.Compiler.Diagnostics
     diagnosticWarningCategory,
     labelMessage,
     labelSpan,
+    mkDeclarationDiagnostic,
     mkErrorDiagnostic,
-    mkWarningDiagnostic,
-    prependDiagnosticSummary,
+    mkTypeErrorDiagnostic,
     promoteDiagnostic,
     qualifyDiagnosticSpans,
-    setDiagnosticHelp,
     setDiagnosticPrimaryLabel,
+    setDiagnosticPrimarySpan,
     setDiagnosticSubject,
   )
+import Jazz.Compiler.Diagnostics.Catalog
+  ( DiagnosticSeverity (..),
+    ErrorCode (..),
+    diagnosticCodeText,
+  )
+import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..), UnificationFailure (..))
+import Jazz.Compiler.Diagnostics.Modules (ParseContext (StandaloneParse))
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
-import Jazz.Compiler.Name (NameNamespace (CapabilityNamespace, ValueNamespace), mkIdentifier, resolvedLocalName)
-import Jazz.Compiler.TypeInference.DiagnosticCause (TypeErrorCause (..))
-import Jazz.Compiler.TypeInference.Diagnostics (addTypeError, annotateNewErrorsWithContext, mkSignatureTypeMismatchError)
-import qualified Jazz.Compiler.TypeInference.Diagnostics as Inference
-import Jazz.Compiler.TypeInference.State (inferErrorsRev, initialInferState)
-import Jazz.Compiler.TypeInference.Types (NumericConstraint (AnyNumericConstraint))
-import Jazz.Compiler.TypeRepresentation (SemanticType (..))
+import Jazz.Compiler.Identity (CapabilityId (..))
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath)
+import Jazz.Compiler.Name (NameNamespace (CapabilityNamespace, TypeNamespace, ValueNamespace), mkIdentifier, renderName, resolvedImportedName, resolvedLocalName)
+import Jazz.Compiler.SemanticDeclarations (linkNominalGroup)
+import Jazz.Compiler.SourceSpan (SourceSpan, pointSpan, qualifySourceSpan, rangeSpan)
+import Jazz.Compiler.TypeInference.Computation (typeError, withDiagnosticContext)
+import qualified Jazz.Compiler.TypeInference.Computation as Check
+import Jazz.Compiler.TypeInference.State (initialCheckState)
+import Jazz.Compiler.TypeInference.Types (ExpressionType)
+import Jazz.Compiler.TypeRepresentation (NumericType (..), SemanticType (..))
+import Jazz.Compiler.Validation.PatternCoverage (CoveragePattern (CoverageWildcard), PatternCoverageFailure (NonExhaustivePattern))
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
@@ -65,6 +76,8 @@ tests :: [NamedTest]
 tests =
   [ ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
     ("type errors name variables independently of allocation offsets", testStableTypeVariableNames),
+    ("hidden type-error details participate in variable naming order", testHiddenTypeVariableNames),
+    ("nominal type diagnostics render in the current source context", testNominalTypeDiagnosticContext),
     ("qualified type errors preserve exact primary and secondary ranges", testDiagnosticRanges),
     ("typed errors retain their cause when prefixed", testTypedErrorCause),
     ("checking context belongs only to newly emitted errors", testCheckingContext),
@@ -79,31 +92,36 @@ tests =
 testStructuredNativeError :: IO ()
 testStructuredNativeError = do
   let diagnostic =
-        setDiagnosticHelp "rename one of the bindings" $
-          appendDiagnosticNote "the last declaration wins" $
-            appendDiagnosticSecondaryLabel (SourceSpan 1 1) "previous binding" $
-              setDiagnosticPrimaryLabel (SourceSpan 2 1) "rebound here" $
-                setDiagnosticSubject "x" $
-                  mkErrorDiagnostic E1010 CompilationOrigin "binding 'x' cannot call impure callee 'print!'"
+        appendDiagnosticNote "same-scope rebinding is rejected" $
+          appendDiagnosticSecondaryLabel (pointSpan 1 1) (CustomLabel "previous binding") $
+            setDiagnosticPrimaryLabel (pointSpan 2 1) (CustomLabel "rebound here") $
+              setDiagnosticSubject "x" $
+                mkDeclarationDiagnostic (MarkedCallableReference BindingRole "x" "emit!")
+  assertEqual
+    "native declaration reason survives formatting"
+    (Just (MarkedCallableReference BindingRole "x" "emit!"))
+    (diagnosticDeclarationError diagnostic)
   assertEqual "native error severity" SeverityError (diagnosticSeverity diagnostic)
   assertEqual "native error code" "E1010" (diagnosticCodeText (diagnosticCode diagnostic))
   assertEqual "native error origin" CompilationOrigin (diagnosticOrigin diagnostic)
   assertEqual "native error warning category" Nothing (diagnosticWarningCategory diagnostic)
-  assertEqual "native error primary label" (Just (SourceSpan 2 1, "rebound here")) (labelPair <$> diagnosticPrimaryLabel diagnostic)
-  assertEqual "native error secondary labels" [(SourceSpan 1 1, "previous binding")] (map labelPair (diagnosticSecondaryLabels diagnostic))
-  assertEqual "native error help" (Just "rename one of the bindings") (diagnosticHelp diagnostic)
+  assertEqual "native error primary label" (Just (pointSpan 2 1, "rebound here")) (labelPair <$> diagnosticPrimaryLabel diagnostic)
+  assertEqual "native error secondary labels" [(pointSpan 1 1, "previous binding")] (map labelPair (diagnosticSecondaryLabels diagnostic))
+  assertEqual "native purity diagnostic has no coverage help" Nothing (diagnosticHelp diagnostic)
+  let coverage = mkTypeErrorDiagnostic (PatternCoverageError (NonExhaustivePattern CoverageWildcard))
+  assertEqual "coverage family owns help" (Just "add an unguarded arm that covers the missing pattern") (diagnosticHelp coverage)
+  assertEqual "coverage help is rendered" "error: E2018: non-exhaustive pattern match; missing pattern: _ (help: add an unguarded arm that covers the missing pattern)" (renderDiagnostic coverage)
   where
     labelPair label = (labelSpan label, labelMessage label)
 
 testWarningPromotionPreservesDiagnostic :: IO ()
 testWarningPromotionPreservesDiagnostic = do
   let warning =
-        setDiagnosticHelp "rename one of the bindings" $
-          appendDiagnosticNote "the last declaration wins" $
-            appendDiagnosticSecondaryLabel (SourceSpan 1 1) "previous binding" $
-              setDiagnosticPrimaryLabel (SourceSpan 2 1) "rebound here" $
-                setDiagnosticSubject "x" $
-                  mkWarningDiagnostic SameScopeRebinding CompilationOrigin "same-scope rebinding"
+        appendDiagnosticNote "same-scope rebinding is rejected" $
+          appendDiagnosticSecondaryLabel (pointSpan 1 1) (CustomLabel "previous binding") $
+            setDiagnosticPrimaryLabel (pointSpan 2 1) (CustomLabel "rebound here") $
+              setDiagnosticSubject "x" $
+                mkDeclarationDiagnostic (OuterScopeShadowing "x")
       promoted = promoteDiagnostic warning
   assertEqual "promoted severity" SeverityError (diagnosticSeverity promoted)
   assertEqual "promoted code" (diagnosticCode warning) (diagnosticCode promoted)
@@ -113,30 +131,28 @@ testWarningPromotionPreservesDiagnostic = do
   assertEqual "promoted subject" (diagnosticSubject warning) (diagnosticSubject promoted)
   assertEqual "promoted summary" (diagnosticSummary warning) (diagnosticSummary promoted)
   assertEqual "promoted notes" (diagnosticNotes warning) (diagnosticNotes promoted)
-  assertEqual "promoted help" (diagnosticHelp warning) (diagnosticHelp promoted)
 
 testRenderNativeError :: IO ()
 testRenderNativeError =
   assertEqual
     "native error line"
-    "error: E1010 2:1: binding 'x' cannot call impure callee 'print!' (rebound here; previous binding 1:1; note: the last declaration wins; help: rename one of the bindings)"
+    "error: E1010 2:1: binding 'x' cannot reference marked callable 'emit!' (rebound here; previous binding 1:1; note: same-scope rebinding is rejected)"
     (renderDiagnostic detailedNativeError)
 
 testRenderWarningAndPromotion :: IO ()
 testRenderWarningAndPromotion = do
   let warning =
-        setDiagnosticHelp "rename one of the bindings" $
-          appendDiagnosticNote "the last declaration wins" $
-            appendDiagnosticSecondaryLabel (SourceSpan 1 1) "previous binding" $
-              setDiagnosticPrimaryLabel (SourceSpan 2 1) "rebound here" $
-                mkWarningDiagnostic SameScopeRebinding CompilationOrigin "same-scope rebinding"
+        appendDiagnosticNote "same-scope rebinding is rejected" $
+          appendDiagnosticSecondaryLabel (pointSpan 1 1) (CustomLabel "previous binding") $
+            setDiagnosticPrimaryLabel (pointSpan 2 1) (CustomLabel "rebound here") $
+              mkDeclarationDiagnostic (OuterScopeShadowing "x")
   assertEqual
     "warning line"
-    "warning: W0001 [same-scope-rebinding] 2:1: same-scope rebinding (rebound here; previous binding 1:1; note: the last declaration wins; help: rename one of the bindings)"
+    "warning: W0002 [shadowing-outer-scope] 2:1: outer-scope shadowing: 'x' shadows a visible binding from an outer scope (rebound here; previous binding 1:1; note: same-scope rebinding is rejected)"
     (renderDiagnostic warning)
   assertEqual
     "promoted warning line"
-    "error: W0001 [same-scope-rebinding] 2:1: same-scope rebinding (rebound here; previous binding 1:1; note: the last declaration wins; help: rename one of the bindings)"
+    "error: W0002 [shadowing-outer-scope] 2:1: outer-scope shadowing: 'x' shadows a visible binding from an outer scope (rebound here; previous binding 1:1; note: same-scope rebinding is rejected)"
     (renderDiagnostic (promoteDiagnostic warning))
 
 testRenderDiagnosticWithSourceQualifiedSpans :: IO ()
@@ -144,11 +160,11 @@ testRenderDiagnosticWithSourceQualifiedSpans = do
   let rendered =
         renderDiagnostic $
           appendDiagnosticSecondaryLabel
-            (SourceSpanIn "src/Lib/Bad.jz" 2 1)
-            "related"
+            ((qualifySourceSpan "src/Lib/Bad.jz" (pointSpan 2 1)))
+            (CustomLabel "related")
             ( setDiagnosticPrimaryLabel
-                (SourceSpanIn "src/Lib/Bad.jz" 1 1)
-                "primary"
+                ((qualifySourceSpan "src/Lib/Bad.jz" (pointSpan 1 1)))
+                (CustomLabel "primary")
                 (mkErrorDiagnostic E2005 CompilationOrigin "binding 'x' declared as Int but inferred as Bool")
             )
   assertEqual
@@ -158,22 +174,42 @@ testRenderDiagnosticWithSourceQualifiedSpans = do
 
 detailedNativeError :: Diagnostic
 detailedNativeError =
-  setDiagnosticHelp "rename one of the bindings" $
-    appendDiagnosticNote "the last declaration wins" $
-      appendDiagnosticSecondaryLabel (SourceSpan 1 1) "previous binding" $
-        setDiagnosticPrimaryLabel (SourceSpan 2 1) "rebound here" $
-          setDiagnosticSubject "x" $
-            mkErrorDiagnostic E1010 CompilationOrigin "binding 'x' cannot call impure callee 'print!'"
+  appendDiagnosticNote "same-scope rebinding is rejected" $
+    appendDiagnosticSecondaryLabel (pointSpan 1 1) (CustomLabel "previous binding") $
+      setDiagnosticPrimaryLabel (pointSpan 2 1) (CustomLabel "rebound here") $
+        setDiagnosticSubject "x" $
+          mkDeclarationDiagnostic (MarkedCallableReference BindingRole "x" "emit!")
+
+standaloneOwner :: SourceUnitOwner
+standaloneOwner = StandaloneSourceUnit standaloneModulePath
+
+testNominalTypeDiagnosticContext :: IO ()
+testNominalTypeDiagnosticContext = do
+  let owner = NamedSourceUnit (mkModulePath ("Lib" :| ["Types"]))
+      typeName = resolvedImportedName (mkModulePath ("Lib" :| ["Types"])) TypeNamespace "Box"
+      nominalType = case linkNominalGroup Map.empty [(typeName, [], [])] of
+        [nominal] -> SemanticNamedConstructor nominal
+        _ -> error "expected one nominal diagnostic fixture"
+      report state = diagnosticSummary (Check.mkInferenceTypeError state (PatternTypeMismatch nominalType SemanticBool))
+  assertEqual
+    "defining source uses the local type spelling"
+    "case pattern of type Box does not match scrutinee type Bool"
+    (report owner)
+  assertEqual
+    "another source uses the canonical module spelling"
+    "case pattern of type Lib::Types::Box does not match scrutinee type Bool"
+    (report standaloneOwner)
 
 -- Allocating unrelated variables before this binding must not change its error.
 testStableTypeVariableNames :: IO ()
 testStableTypeVariableNames = do
   let report offset =
-        mkSignatureTypeMismatchError
+        signatureReport
+          standaloneOwner
           "f"
-          (SourceSpan 1 1)
+          (pointSpan 1 1)
           (SemanticFunction (SemanticVariable offset) (SemanticVariable offset))
-          (SourceSpan 2 1)
+          (pointSpan 2 1)
           (SemanticFunction (SemanticVariable (offset + 1)) SemanticBool)
   assertEqual "allocation-independent report" (diagnosticSummary (report 7)) (diagnosticSummary (report 107))
   assertEqual
@@ -181,43 +217,78 @@ testStableTypeVariableNames = do
     "binding 'f' declared as t0 -> t0 but inferred as t1 -> Bool"
     (diagnosticSummary (report 7))
 
+testHiddenTypeVariableNames :: IO ()
+testHiddenTypeVariableNames = mapM_ check [7, 1000000007]
+  where
+    check offset = do
+      let variable n = SemanticVariable (offset + n)
+          report = diagnosticSummary . mkTypeErrorDiagnostic
+      assertEqual
+        "suppressed mismatches reserve names before later visible details"
+        "if condition must have type Bool, found t0; would require infinite type t2 = t3 -> t0"
+        ( report $
+            UnificationError
+              ( Just $
+                  UnificationError
+                    (Just (IfConditionTypeMismatch (variable 0)))
+                    (IncompatibleTypes (variable 1) (variable 2))
+              )
+              (InfiniteType (variable 2) (SemanticFunction (variable 3) (variable 0)))
+        )
+      assertEqual
+        "masked targets reserve shared names for later visible details"
+        "missing impl fact 'Equatable((_, _))'; would require infinite type t1 = t2 -> t0"
+        ( report $
+            UnificationError
+              (Just (MissingExplicitConstraintImpl "Equatable" (SemanticTuple [variable 0, variable 1])))
+              (InfiniteType (variable 1) (SemanticFunction (variable 2) (variable 0)))
+        )
+
 testTypedErrorCause :: IO ()
 testTypedErrorCause = do
   let cause = SignatureTypeMismatch "f" (SemanticVariable 7) SemanticBool
       report =
-        prependDiagnosticSummary "module: " $
-          mkSignatureTypeMismatchError "f" (SourceSpan 1 1) (SemanticVariable 7) (SourceSpan 2 1) SemanticBool
+        contextualizeParseError StandaloneParse $
+          signatureReport
+            standaloneOwner
+            "f"
+            (pointSpan 1 1)
+            (SemanticVariable 7)
+            (pointSpan 2 1)
+            SemanticBool
   assertEqual "typed cause survives a reporting wrapper" (Just cause) (diagnosticTypeError report)
-  assertEqual "prefix preserves stable rendering" "module: binding 'f' declared as t0 but inferred as Bool" (diagnosticSummary report)
+  assertEqual "prefix preserves stable rendering" "parse error: binding 'f' declared as t0 but inferred as Bool" (diagnosticSummary report)
 
 testCheckingContext :: IO ()
 testCheckingContext = do
-  let earlier = mkErrorDiagnostic E2005 CompilationOrigin "earlier error"
-      specific = setDiagnosticPrimaryLabel (SourceSpan 4 9) "argument" $ mkErrorDiagnostic E2006 CompilationOrigin "wrong argument"
+  let specific = setDiagnosticPrimaryLabel (pointSpan 4 9) (CustomLabel "argument") $ mkErrorDiagnostic E2006 CompilationOrigin "wrong argument"
       unlocated = mkErrorDiagnostic E2005 CompilationOrigin "mismatch"
-      checkpoint = addTypeError initialInferState earlier
-      emitted = addTypeError (addTypeError checkpoint specific) unlocated
-      annotated = annotateNewErrorsWithContext (CheckingBinding "f") (SourceSpan 3 1) checkpoint emitted
+      report diagnostic = case Check.runCheck (error "unused diagnostic context") initialCheckState $
+        withDiagnosticContext (CheckingBinding "f") (pointSpan 3 1) (typeError diagnostic) of
+        Left failure -> pure failure
+        Right _ -> fail "expected failure"
+  located <- report specific
+  enclosing <- report unlocated
   assertEqual
-    "only new diagnostics receive the binding context"
-    [[CheckingBinding "f"], [CheckingBinding "f"], []]
-    (map diagnosticContexts (inferErrorsRev annotated))
+    "the failure receives the binding context"
+    [[CheckingBinding "f"], [CheckingBinding "f"]]
+    (map diagnosticContexts [located, enclosing])
   assertEqual
     "specific locations survive and unlocated errors receive the enclosing span"
-    [Just (SourceSpan 3 1), Just (SourceSpan 4 9), Nothing]
-    (map diagnosticPrimarySpan (inferErrorsRev annotated))
+    [Just (pointSpan 4 9), Just (pointSpan 3 1)]
+    (map diagnosticPrimarySpan [located, enclosing])
 
 testContextRendering :: IO ()
 testContextRendering = do
   let report =
-        appendDiagnosticContext (CheckingBinding "f") $
-          appendDiagnosticContext (CheckingImplMethod "Equatable::equals") $
-            appendDiagnosticContext (CheckingImplMethod "Equatable::equals") $
-              appendDiagnosticContext (SatisfyingConstraint "Equatable") $
+        appendDiagnosticContexts [CheckingBinding "f"] $
+          appendDiagnosticContexts [CheckingMethod "Equatable::equals"] $
+            appendDiagnosticContexts [CheckingMethod "Equatable::equals"] $
+              appendDiagnosticContexts [SatisfyingConstraint "Equatable"] $
                 mkErrorDiagnostic E2005 CompilationOrigin "mismatch"
   assertEqual
     "inner context precedes its owner without duplicate hints"
-    "error: E2005: mismatch (while satisfying constraint 'Equatable'; while checking impl method 'Equatable::equals'; while checking binding 'f')"
+    "error: E2005: mismatch (while satisfying constraint 'Equatable'; while checking method 'Equatable::equals'; while checking binding 'f')"
     (renderDiagnostic report)
 
 -- Exercise report constructors, so adding normalization to a renderer without
@@ -226,21 +297,15 @@ testSemanticErrorReports :: IO ()
 testSemanticErrorReports = do
   mapM_ check cases
   assertEqual
-    "method argument reports share names across their entire argument list"
-    "no matching qualified method body 'Equatable::equals' for argument types (t0, t1, t0), t1"
-    (diagnosticSummary (Inference.mkNoMatchingQualifiedMethodBodyError (equalityCapability, mkIdentifier "equals") [pair 7, variable 8]))
-  assertEqual
     "pattern and scrutinee share report names in presentation order"
     "case pattern of type (t0, t1, t0) does not match scrutinee type t1"
-    (diagnosticSummary (Inference.mkPatternTypeMismatchError (variable 8) (pair 7)))
+    (diagnosticSummary (Check.mkInferenceTypeError standaloneOwner (PatternTypeMismatch (pair 7) (variable 8))))
   assertEqual
-    "constraint report preserves code, source, and primitive wording"
-    "error: E2009 src/Lib/Check.jz:3:4: signature for 'f' does not declare required primitive constraint 'Numeric((t0, t1, t0))'"
-    (renderDiagnostic (Inference.mkUndeclaredSignatureConstraintError "f" True "Numeric" (pair 7) spanValue))
-  assertEqual
-    "non-report helper retains raw solver identities"
-    "t107"
-    (Inference.renderType (variable 107))
+    "constraint report preserves code, source, and class wording"
+    "error: E2009 src/Lib/Check.jz:3:4: signature for 'f' does not declare required constraint 'Equatable((t0, t1, t0))'"
+    ( renderDiagnostic
+        (Check.mkUndeclaredSignatureConstraintError standaloneOwner "f" "Equatable" (pair 7) spanValue)
+    )
   where
     check (label, report) = do
       let earlier = report 7
@@ -251,38 +316,66 @@ testSemanticErrorReports = do
     equalityCapability = CapabilityId (resolvedLocalName CapabilityNamespace (mkIdentifier "Equatable"))
     pair offset = SemanticTuple [variable offset, variable (offset + 1), variable offset]
     name = resolvedLocalName ValueNamespace (mkIdentifier "item")
-    spanValue = SourceRangeIn "src/Lib/Check.jz" 3 4 3 12
+    spanValue = (qualifySourceSpan "src/Lib/Check.jz" (rangeSpan 3 4 3 12))
     cases =
-      [ ("numeric constraint", \n -> Inference.mkTypeSchemeNumericConstraintError AnyNumericConstraint (pair n)),
-        ("equality constraint", \n -> Inference.mkTypeSchemeStrictEqualityConstraintError (pair n)),
-        ("missing method match", \n -> Inference.mkNoMatchingQualifiedMethodBodyError (equalityCapability, mkIdentifier "equals") [pair n, variable (n + 1)]),
-        ("undeclared class constraint", \n -> Inference.mkUndeclaredSignatureConstraintError "f" False "Equatable" (pair n) spanValue),
-        ("undeclared primitive constraint", \n -> Inference.mkUndeclaredSignatureConstraintError "f" True "Numeric" (pair n) spanValue),
-        ("ambiguous explicit constraint", \n -> Inference.mkAmbiguousDeferredConstraintError equalityCapability (pair n)),
-        ("pattern mismatch", \n -> Inference.mkPatternTypeMismatchError (variable (n + 1)) (pair n)),
-        ("list pattern mismatch", \n -> Inference.mkListPatternTypeMismatchError (pair n)),
-        ("tuple pattern mismatch", \n -> Inference.mkTuplePatternTypeMismatchError (pair n)),
-        ("case arms", \n -> Inference.mkPatternBranchTypeMismatchError (pair n) (variable (n + 1))),
-        ("if condition", \n -> Inference.mkIfConditionTypeError (pair n)),
-        ("case guard", \n -> Inference.mkCaseGuardTypeError (pair n)),
-        ("or-pattern binder", \n -> Inference.mkOrPatternBinderTypeMismatchError name (pair n) (variable (n + 1)))
+      [ ( "undeclared class constraint",
+          \n ->
+            Check.mkUndeclaredSignatureConstraintError
+              standaloneOwner
+              "f"
+              "Equatable"
+              (pair n)
+              spanValue
+        ),
+        ( "ambiguous explicit constraint",
+          \n ->
+            Check.mkAmbiguousConstraintError
+              standaloneOwner
+              equalityCapability
+              (pair n)
+        ),
+        ("pattern mismatch", \n -> Check.mkInferenceTypeError standaloneOwner (PatternTypeMismatch (pair n) (variable (n + 1)))),
+        ("list pattern mismatch", \n -> Check.mkInferenceTypeError standaloneOwner (ListPatternTypeMismatch (pair n))),
+        ("tuple pattern mismatch", \n -> Check.mkInferenceTypeError standaloneOwner (TuplePatternTypeMismatch (pair n))),
+        ("case arms", \n -> Check.mkInferenceTypeError standaloneOwner (PatternBranchTypeMismatch (pair n) (variable (n + 1)))),
+        ("if condition", \n -> Check.mkInferenceTypeError standaloneOwner (IfConditionTypeMismatch (pair n))),
+        ("case guard", \n -> Check.mkInferenceTypeError standaloneOwner (CaseGuardTypeMismatch (pair n))),
+        ( "or-pattern binder",
+          \n ->
+            Check.mkInferenceTypeError
+              standaloneOwner
+              (OrPatternBinderTypeMismatch (renderName name) (pair n) (variable (n + 1)))
+        )
       ]
 
 testDiagnosticRanges :: IO ()
 testDiagnosticRanges = do
   let report =
         qualifyDiagnosticSpans "Main.jz" $
-          appendDiagnosticContext (CheckingBinding "f") $
-            mkSignatureTypeMismatchError "f" (SourceRange 1 1 1 8) SemanticInt (SourceRange 2 1 3 6) SemanticBool
+          appendDiagnosticContexts [CheckingBinding "f"] $
+            signatureReport
+              standaloneOwner
+              "f"
+              (rangeSpan 1 1 1 8)
+              (SemanticNumeric NumericInt64)
+              (rangeSpan 2 1 3 6)
+              SemanticBool
   assertEqual
     "primary range survives qualification and context"
-    (Just (SourceRangeIn "Main.jz" 1 1 1 8))
+    (Just ((qualifySourceSpan "Main.jz" (rangeSpan 2 1 3 6))))
     (diagnosticPrimarySpan report)
   assertEqual
     "related range survives qualification and context"
-    [SourceRangeIn "Main.jz" 2 1 3 6]
+    [(qualifySourceSpan "Main.jz" (rangeSpan 1 1 1 8))]
     (map labelSpan (diagnosticSecondaryLabels report))
   assertEqual
     "type payload survives qualification"
-    (Just (SignatureTypeMismatch "f" SemanticInt SemanticBool))
+    (Just (SignatureTypeMismatch "f" (SemanticNumeric NumericInt64) SemanticBool))
     (diagnosticTypeError report)
+
+signatureReport ::
+  SourceUnitOwner -> Text -> SourceSpan -> ExpressionType -> SourceSpan -> ExpressionType -> Diagnostic
+signatureReport owner name declaration expected binding actual =
+  appendDiagnosticSecondaryLabel declaration DeclaredSignature $
+    setDiagnosticPrimarySpan binding $
+      Check.mkInferenceTypeError owner (SignatureTypeMismatch name expected actual)

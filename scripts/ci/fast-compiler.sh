@@ -30,13 +30,14 @@ test_components=(
   stdlib-spec
   parser-foundation-spec
   binding-signature-coherence-spec
-  purity-semantics-spec
+  effect-marker-semantics-spec
   runtime-semantics-spec
   repository-audit-spec
 )
 
 actionlint
 hlint src app test benchmark program-support --hint=.hlint.yaml
+hlint src/Jazz/Compiler --hint=.hlint.yaml --hint=.hlint-compiler.yaml
 
 cabal build all --jobs="$JAZZ_CABAL_JOBS"
 cabal test "${test_components[@]}" \
@@ -44,8 +45,10 @@ cabal test "${test_components[@]}" \
   --jobs="$JAZZ_CABAL_JOBS"
 cabal check
 python3 scripts/release/test-verify-artifacts.py
+pnpm --dir website install --frozen-lockfile
 jazz_bin="$(cabal list-bin jazz)"
 bash scripts/check-examples.sh --jazz-bin "$jazz_bin"
+bash scripts/check-public-docs.sh --jazz-bin "$jazz_bin"
 if [[ -n "${JAZZ_DIFF_BASE:-}" ]]; then
   git diff --check "$JAZZ_DIFF_BASE...HEAD"
 else

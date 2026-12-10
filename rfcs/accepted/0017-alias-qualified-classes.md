@@ -42,9 +42,10 @@ from multiple modules without opening their names into the same source scope.
 
 ## Names, identity, and visibility
 
-- A qualified class reference has exactly two adjacent components,
-  `Alias::Class`. A qualified class-method expression has exactly three,
-  `Alias::Class::method`. This introduces no arbitrary namespace traversal.
+- A qualified class reference has exactly two components, `Alias::Class`.
+  A qualified class-method expression has exactly three, `Alias::Class::method`.
+  [RFC 0031](0031-qualified-syntax-and-module-parsing.md) allows whitespace and
+  comments around `::`.
 - The first component must resolve to an explicit import alias. Class lookup
   uses the dependency's public capability inventory; a same-text value or type
   cannot satisfy it. Existing two-component expression lookup is preserved.

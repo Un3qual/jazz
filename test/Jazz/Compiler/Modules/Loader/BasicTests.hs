@@ -11,32 +11,32 @@ import Data.IORef
     writeIORef,
   )
 import qualified Data.Map.Strict as Map
-import Data.Text (Text)
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
 import Jazz.Compiler.Driver
-  ( ResolvedPrelude (..),
+  ( CompilerOptions (..),
+    PreludeSource (..),
     compileErrors,
-    compileModuleGraph,
-    compileModuleGraphWithPrelude,
     compileWarnings,
+    defaultCompilerOptions,
     runCompileErrors,
-    runModuleGraphWithPrelude,
-    runModuleGraphWithResolvedPrelude,
+    runModuleGraph,
     runOutput,
     runRuntimeErrors,
     runWarnings,
   )
+import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Modules.Loader.Shared
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
+import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     failTest,
+    noPreludeOptions,
+    testModulePath,
   )
 
 basicTests :: [NamedTest]
@@ -58,13 +58,7 @@ basicTests =
 
 testCompileModuleGraphSuccess :: IO ()
 testCompileModuleGraphSuccess = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
   where
     sourceMap =
@@ -85,20 +79,11 @@ testCompileModuleGraphSuccess = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphSuccess :: IO ()
 testRunModuleGraphSuccess = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "1") result
   where
     sourceMap =
       Map.fromList
@@ -118,16 +103,10 @@ testRunModuleGraphSuccess = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphDefaultLoadsBundledPrelude :: IO ()
 testCompileModuleGraphDefaultLoadsBundledPrelude = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   assertEqual "compile errors" [] (compileErrors result)
   where
@@ -149,44 +128,32 @@ testCompileModuleGraphDefaultLoadsBundledPrelude = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphExplicitPreludeExposesPublicHelpersAcrossFiles :: IO ()
 testRunModuleGraphExplicitPreludeExposesPublicHelpersAcrossFiles = do
   result <-
-    runModuleGraphWithResolvedPrelude
-      defaultWarningSettings
-      ( PreludeExplicit
-          """
-          __kernel_map = __kernel_map.
-          __kernel_hd = __kernel_hd.
-          map = __kernel_map.
-          hd = __kernel_hd.
-          """
+    runModuleSources
+      ( defaultCompilerOptions
+          { compilerPrelude =
+              ( PreludeExplicit
+                  (SourceIdentity.mkSourceFile "<explicit-prelude>")
+                  """
+                  map = __kernel_map.
+                  hd = __kernel_hd.
+                  """
+              )
+          }
       )
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+      sourceMap
   assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "[1, 3]") (runOutput result)
+  assertModuleOutput (Just "[1, 3]") result
   where
     sourceMap = moduleGraphProjectedSources "map hd values"
-    lookupSource = lookupSourceIn sourceMap
 
 testRunModuleGraphIgnoresDependencyExpressions :: IO ()
 testRunModuleGraphIgnoresDependencyExpressions = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "1") result
   where
     sourceMap =
       Map.fromList
@@ -202,30 +169,23 @@ testRunModuleGraphIgnoresDependencyExpressions = do
             """
             module Lib::Util {
             util = 1.
-            __kernel_divide 1 0.
+            __kernel_divideInt64 1 0.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphValidatesDependencyExpressions :: IO ()
 testCompileModuleGraphValidatesDependencyExpressions = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] ->
       assertContains
-        "signature adjacency"
-        "must be immediately followed by a matching binding"
+        "dependency expression type"
+        "E2006"
         (renderDiagnostic err)
-    _ -> failTest "expected exactly one dependency signature adjacency error"
+    _ -> failTest "expected exactly one dependency expression type error"
   where
     sourceMap =
       Map.fromList
@@ -240,24 +200,17 @@ testCompileModuleGraphValidatesDependencyExpressions = do
           ( "src/Lib/Util.jz",
             """
             module Lib::Util {
-            util :: Int.
-            True.
+            util : Int.
+            __kernel_addInt64 True 1.
             util = 1.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphValidatesDependencyExpressionsBeforeRuntime :: IO ()
 testRunModuleGraphValidatesDependencyExpressionsBeforeRuntime = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- runModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (runWarnings result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output is suppressed" Nothing (runOutput result)
@@ -265,7 +218,7 @@ testRunModuleGraphValidatesDependencyExpressionsBeforeRuntime = do
     [err] ->
       assertContains
         "dependency validation error"
-        "must be immediately followed by a matching binding"
+        "E2006"
         (renderDiagnostic err)
     _ -> failTest "expected exactly one dependency validation compile error"
   where
@@ -282,57 +235,47 @@ testRunModuleGraphValidatesDependencyExpressionsBeforeRuntime = do
           ( "src/Lib/Util.jz",
             """
             module Lib::Util {
-            util :: Int.
-            True.
+            util : Int.
+            __kernel_addInt64 True 1.
             util = 1.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphQualifiesSemanticDiagnosticSpans :: IO ()
 testCompileModuleGraphQualifiesSemanticDiagnosticSpans = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] -> do
       assertContains "semantic error code" "E2005" (renderDiagnostic err)
-      assertContains "semantic primary source" "src/Lib/Bad.jz:1:1" (renderDiagnostic err)
-      assertContains "semantic related source" "related src/Lib/Bad.jz:2:1" (renderDiagnostic err)
+      assertContains "semantic primary source" "src/Lib/Bad.jz:3:5" (renderDiagnostic err)
+      assertContains "semantic related source" "declared signature src/Lib/Bad.jz:2:1" (renderDiagnostic err)
     _ -> failTest "expected exactly one source-qualified dependency semantic error"
   where
     sourceMap =
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Bad (x).
             x.
+            }
             """
           ),
           ( "src/Lib/Bad.jz",
             """
-            x :: Int.
+            module Lib::Bad {
+            x : Int.
             x = True.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphQualifiesExplicitTypeApplicationDiagnosticSpans :: IO ()
 testCompileModuleGraphQualifiesExplicitTypeApplicationDiagnosticSpans = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] -> do
       assertContains "explicit type application error code" "E2009" (renderDiagnostic err)
@@ -351,43 +294,27 @@ testCompileModuleGraphQualifiesExplicitTypeApplicationDiagnosticSpans = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphParseFailure :: IO ()
 testCompileModuleGraphParseFailure = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   case compileErrors result of
     [err] -> do
       let rendered = renderDiagnostic err
       assertContains "module parse code" "E4004" rendered
       assertContains "module parse path" "src/App/Main.jz" rendered
-      assertContains "fail-fast module syntax" "expected '{'" rendered
+      assertContains "merged module syntax" "expected '(' or '::' or '{'" rendered
     _ -> failTest "expected exactly one module parse error"
   where
     sourceMap =
       Map.fromList
         [("src/App/Main.jz", "module App::Main.")]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation :: IO ()
 testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "1") result
   where
     sourceMap =
       Map.fromList
@@ -403,25 +330,16 @@ testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation = do
             """
             module Lib::Util {
             util = 1.
-            bomb = __kernel_divide 1 0.
+            bomb = __kernel_divideInt64 1 0.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules :: IO ()
 testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "Outer(Inner)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "Outer(Inner)") result
   where
     sourceMap =
       Map.fromList
@@ -443,22 +361,19 @@ testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testMemoizedLookupReuse :: IO ()
 testMemoizedLookupReuse = do
   readCountsRef <- newIORef (Map.empty :: Map.Map FilePath Int)
   result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
+    runModuleGraph
+      noPreludeOptions
+      disabledRuntimeHost
       resolverConfig
-      ["App", "Main"]
+      (testModulePath "App::Main")
       (lookupSource readCountsRef)
   readCounts <- readIORef readCountsRef
-  assertEqual "run succeeds" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
+  assertModuleOutput (Just "1") result
   assertEqual
     "entry module read exactly once"
     (Just 1)
@@ -475,26 +390,26 @@ testMemoizedLookupReuse = do
       writeIORef readCountsRef (Map.insert path nextReadCount readCounts)
       pure (lookupByReadCount path nextReadCount)
 
-    lookupByReadCount :: FilePath -> Int -> Maybe Text
+    lookupByReadCount :: FilePath -> Int -> SourceRead
     lookupByReadCount path readCount =
       case path of
         -- Without memoization this second read would replace the resolver-accepted
         -- source and fail compilation. Memoized lookup should keep first-read content.
         "src/App/Main.jz"
           | readCount == 1 ->
-              Just
+              SourceLoaded
                 """
                 module App::Main {
                 import Lib::Util.
                 util.
                 }
                 """
-          | otherwise -> Just "broken = ."
+          | otherwise -> SourceLoaded "broken = ."
         "src/Lib/Util.jz" ->
-          Just
+          SourceLoaded
             """
             module Lib::Util {
             util = 1.
             }
             """
-        _ -> Nothing
+        _ -> SourceMissing

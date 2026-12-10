@@ -1,0 +1,4 @@
+class Show(a) { show : a -> Bool. }.
+impl Show(Int) { show = \(x) -> True. }.
+bad : a -> Bool.
+bad = \(x) -> Show::show x.

@@ -5,6 +5,6 @@ module Syntax {
     | Reference Text
     | LetExpression Text Expression(a) Expression(a).
 
-  sampleExpression :: Expression(Int).
+  sampleExpression : Expression(Int).
   sampleExpression = LetExpression "answer" (Add (Literal 40) (Literal 2)) (Add (Reference "answer") (Literal 8)).
 }

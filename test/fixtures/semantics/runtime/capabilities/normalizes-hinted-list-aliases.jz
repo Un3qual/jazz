@@ -1,0 +1,12 @@
+class RuntimePick(a) {
+pick : [a] -> Bool.
+}.
+impl RuntimePick(Int64) {
+pick = \(values) -> True.
+}.
+impl RuntimePick(Bool) {
+pick = \(values) -> False.
+}.
+values : [Int].
+values = [].
+RuntimePick::pick values.

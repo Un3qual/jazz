@@ -1,0 +1,3 @@
+data Box a = Box a.
+bad : Box(a) -> Box(a).
+bad = \(x) -> Box 1.

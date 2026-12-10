@@ -5,7 +5,8 @@ sidebar_position: 7
 ---
 
 Modules give declarations a stable namespace and make dependencies explicit.
-Each module is compiled after its dependencies, while only the entry module's
+Named sources require a matching module header. Standalone scripts and the
+separately supplied Prelude may omit it. Each module is compiled after its dependencies, while only the entry module's
 top-level expressions are evaluated.
 
 `Example::Main` imports a value owned by `Example::Greeting`:
@@ -43,10 +44,14 @@ Expected output:
 "Hello from a Jazz module"
 ```
 
-An import can expose all public names, select particular names, or introduce a
-qualifier. Export lists distinguish values, types, constructors, and
+Imports precede all other statements in a module. Local declarations and imported
+names are then visible throughout its body. An import can expose all public names,
+select particular names, or introduce a qualifier. Export lists distinguish values, types, constructors, and
 capabilities. Explicit selectors can also re-export visible imported declarations.
 Selecting a class also selects its public ordinary method values.
+An import selection such as `import Tokens (Token).` includes a public abstract
+type and any public constructor of that same spelling. Differently named
+constructors must be selected separately.
 Every import supplies the dependency's transitive implementations, even if its
 export list exposes no names; aliases and selections do not hide instances.
 
@@ -65,7 +70,7 @@ constraint or impl head, and `Alias::Class::method` to call a method.
 ```jazz
 module Example::Equality (class Equal) {
   class Equal(a) {
-    equal :: a -> a -> Bool.
+    equal : a -> a -> Bool.
   }.
 
   impl Equal(Int) {
@@ -80,7 +85,7 @@ module Example::Equality (class Equal) {
 module Example::Compare {
   import Example::Equality as Equality.
 
-  same :: @{Equality::Equal(a)}: a -> a -> Bool.
+  same : @{Equality::Equal(a)}: a -> a -> Bool.
   same = \(left, right) -> Equality::Equal::equal left right.
 
   data Marker = Marker.
@@ -121,7 +126,7 @@ No wrapper function or replacement declaration is created.
 ```jazz
 module Example::OperatorLibrary (value (%%), value answer) {
   operator %% precedence 6 left.
-  (%%) :: Int -> Int -> Int.
+  (%%) : Int -> Int -> Int.
   (%%) = \(left, right) -> left - right.
   answer = 42.
 }
@@ -162,10 +167,19 @@ to select a visible subset. Constructors and methods come from the selected type
 or class's view. Hidden supporting definitions cannot be re-exported.
 
 Multiple paths to the same original declaration are compatible. Different
-original declarations with the same public name in one namespace conflict.
+original declarations with the same public expression name conflict; values and
+constructors share this rule. Types and classes have separate namespaces.
 Unqualified imports combine visible constructor subsets for the same type;
 qualified exports retain only the named alias's subset.
 
 Omitting the export list publishes locally owned ordinary declarations.
 Imported names and custom operators require explicit export selectors. `()`
 publishes no names while still carrying transitive implementations.
+
+## Custom Preludes
+
+Custom Prelude source follows ordinary binding, shadowing, and recursion rules.
+Public names come from the selected Prelude or explicit imports. Legacy
+self-alias declarations used to expose compiler intrinsics are no longer needed;
+remove them when migrating an older custom Prelude. Any retained declarations
+use ordinary name lookup, including aliases of existing intrinsic names.

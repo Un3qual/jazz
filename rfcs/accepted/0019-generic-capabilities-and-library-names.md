@@ -48,8 +48,8 @@ resolve to declarations before types select evidence; unrelated same-named
 functions do not become overloads.
 
 The active owners are `src/Jazz/Compiler/TypeRepresentation.hs`,
-`SemanticDeclarations.hs`, `Parser/CapabilityDeclaration.hs`,
-`TypeInference/Capabilities.hs`, `ModuleInterface.hs`, `ModuleResolver.hs`,
+`SemanticDeclarations.hs`, `Parser/Declaration.hs`,
+`TypeInference/Capabilities.hs`, `Modules/Interface.hs`, `Modules/Resolver.hs`,
 `BuiltinCatalog.hs`, the analyzed runtime, and `jazz/stdlib/`.
 
 ## Type constructors and inference
@@ -140,17 +140,18 @@ inferred constraints, use-site constraints such as `Equatable([Int])`, and
 method-local prerequisites continue to use ordinary constrained schemes.
 
 Two visible heads for the same class overlap if their targets unify after
-freshening with exact constructor identity. Numeric compatibility is not head
-identity: `Int` and `Int64`, and `Float` and `Float64`, remain distinct, so their
-existing Prelude implementations can coexist. Reject overlap independently of
+freshening and normalization to canonical type identities. Under
+[RFC 0027](0027-consistent-numeric-values-and-ambient-scope.md), `Int` and `Int64`
+name one type, as do `Float` and `Float64`. Heads spelled with both names of
+one width overlap and are rejected (`E2009`). Reject overlap independently of
 prerequisites. A generic list implementation cannot coexist with an `[Int]`
-specialization. Repeated aliases
-of one declaration deduplicate by implementation identity.
+specialization. Repeated imports of one declaration deduplicate by
+implementation identity.
 
-For resolved targets, preserve the existing preference for exact matches over
-numeric-compatible candidates. Select the head before solving its prerequisites;
-a missing prerequisite does not permit falling back to a different head.
-Expression-level numeric compatibility and literal defaulting are unchanged.
+Match a resolved target against canonical heads and select the unique head
+before solving its prerequisites. A missing prerequisite does not permit
+falling back to a different head. Literal defaulting is independent of
+implementation selection.
 
 Check generic method bodies once under their prerequisites and their own
 implementation evidence. Instance parameters and method-local quantified
@@ -302,8 +303,8 @@ retain their behavior and names.
 
 Remove redundant lower-camel module prefixes from public values in List, Queue,
 Maybe, Result, NonEmpty, Map, Set, Dictionary, Char, Text, and IOError. The
-inventory under `.codex/plans/2026-09-13-stdlib-api-renames.csv` records the 183
-current prefixed exports. For example, `listAppend` becomes `append` and
+archived [rename inventory](https://github.com/Un3qual/jazz/blob/85a5deb896645b3ec3dc3ecfc418d71c6834f58e/.codex/plans/2026-09-13-stdlib-api-renames.csv)
+records the 183 prefixed exports. For example, `listAppend` becomes `append` and
 `mapMapValues` becomes `mapValues`. New Text map and generic class methods are
 additions outside that rename inventory.
 
@@ -335,12 +336,14 @@ where needed. This does not add pattern synonyms to Jazz source syntax.
 
 Store each class parameter's kind once in class metadata. Represent method
 polymorphism with ordinary `SemanticScheme` values and reuse their instantiation
-path, preserving nominal method identity and explicit class-parameter binding
-order. Do not create a separate method generalization mechanism.
+path, preserving nominal method identity. Explicit type application uses the
+uniform function-type variable order specified by
+[RFC 0032](0032-uniform-explicit-type-argument-order.md), including direct
+method references.
 
 Use a local `StateT InferState Maybe` adapter for candidate trials. Every trial
 starts from the same state; failures discard trial changes. Inspect all matching
-heads, apply exact-match preference, and require a unique selection before
+heads and require a unique selection before
 solving its prerequisites. Retain independent declaration overlap checks.
 Keep diagnostics outside silent trials and defer obligations whose instance
 head is not yet determined. This requires no
@@ -391,8 +394,9 @@ outputs and outstanding constraints. Keep that distinct speculation behavior.
    including calls at both element and collection types inside one body.
    Missing prerequisites, overlapping heads, escaping variables, bare-variable
    targets, kind errors, and compound declaration prerequisites produce diagnostics.
-   Reject bodies that specialize quantified variables. Preserve exact numeric
-   instance selection and fix unconstrained kinds at declaration finalization.
+   Reject bodies that specialize quantified variables. Match numeric instances
+   by canonical width, reject overlapping alias and width heads, and fix
+   unconstrained kinds at declaration finalization.
 3. Stored, partial, higher-order, exported, and result-constrained methods use
    correct evidence, including on empty collections and in returned closures.
 4. Defaults, overrides, missing bodies, superclass evidence, and superclass

@@ -13,23 +13,23 @@ import Jazz.Compiler.Diagnostics.Render
 import Jazz.Compiler.Driver
   ( compileErrors,
     compileModuleGraph,
-    compileModuleGraphWithPrelude,
     compileWarnings,
+    defaultCompilerOptions,
     runCompileErrors,
     runModuleGraph,
-    runModuleGraphWithPrelude,
     runOutput,
     runRuntimeErrors,
   )
 import Jazz.Compiler.Modules.Loader.Shared
-import Jazz.Compiler.WarningConfig
-  ( defaultWarningSettings,
-  )
+import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
+import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     failTest,
+    noPreludeOptions,
+    testModulePath,
   )
 
 capabilitiesTests :: [NamedTest]
@@ -88,16 +88,8 @@ capabilitiesTests =
 
 testRunModuleGraphRebasesPunctuatedConcreteImplFacts :: IO ()
 testRunModuleGraphRebasesPunctuatedConcreteImplFacts = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "Tagged'") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "Tagged'") result
   where
     sourceMap =
       Map.fromList
@@ -115,22 +107,16 @@ testRunModuleGraphRebasesPunctuatedConcreteImplFacts = do
             data Tagged' = Tagged'.
             class Marked!(a) { }.
             impl Marked!(Tagged') { }.
-            markedIdentity :: @{Marked!(a)}: a -> a.
+            markedIdentity : @{Marked!(a)}: a -> a.
             markedIdentity = \\(candidate) -> candidate.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules :: IO ()
 testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   assertEqual "warnings" [] (compileWarnings result)
   assertEqual "compile errors" [] (compileErrors result)
   where
@@ -139,27 +125,21 @@ testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules = do
         [ ( "src/App/Main.jz",
             """
             module App::Main {
-            x :: @{Equatable(Int)}: Int.
+            x : @{Equatable(Int)}: Int.
             x = 1.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphExplicitImportListHidesCapabilityFacts :: IO ()
 testCompileModuleGraphExplicitImportListHidesCapabilityFacts = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   case compileErrors result of
     [err] ->
       assertContains
         "explicit import capability fact isolation"
-        "missing class declaration 'Hidden'"
+        "import symbol 'Hidden' is not visible"
         (renderDiagnostic err)
     errors ->
       failTest
@@ -171,30 +151,27 @@ testCompileModuleGraphExplicitImportListHidesCapabilityFacts = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Facts (facts).
-            use :: @{Hidden(Int)}: Int.
+            use : @{Hidden(Int)}: Int.
             use = 1.
+            }
             """
           ),
           ( "src/Lib/Facts.jz",
             """
+            module Lib::Facts {
             facts = 0.
             class Hidden(a) { }.
             impl Hidden(Int) { }.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphKeepsAliasQualifiedAdtEqualityDistinct :: IO ()
 testCompileModuleGraphKeepsAliasQualifiedAdtEqualityDistinct = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] ->
       assertContains
@@ -207,92 +184,82 @@ testCompileModuleGraphKeepsAliasQualifiedAdtEqualityDistinct = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Box as L.
             data Box a = Box a.
             left = L::Box 1.
             right = Box 1.
-            equals = __kernel_equals.
+            equals : L::Box(Int) -> L::Box(Int) -> Bool.
+            equals = \\(left, right) -> True.
             same = left == right.
+            }
             """
           ),
-          ("src/Lib/Box.jz", "data Box a = Box a.")
+          ("src/Lib/Box.jz", "module Lib::Box {\ndata Box a = Box a.\n}")
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphResolvesAliasQualifiedImplMethodReferences :: IO ()
 testCompileModuleGraphResolvesAliasQualifiedImplMethodReferences = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
   where
     sourceMap =
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Math as Math.
             class Sample(a) {
-            method :: Int.
+            method : Int.
             }.
             impl Sample(Int) {
             method = Math::one.
             }.
             x = 1.
+            }
             """
           ),
-          ("src/Lib/Math.jz", "one = 1.")
+          ("src/Lib/Math.jz", "module Lib::Math {\none = 1.\n}")
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRewritesHiddenImplMethodReferences :: IO ()
 testCompileModuleGraphRewritesHiddenImplMethodReferences = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
   where
     sourceMap =
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Thing as Thing.
             x = 0.
+            }
             """
           ),
           ( "src/Lib/Thing.jz",
             """
+            module Lib::Thing {
             helper = 1.
             class Sample(a) {
-            method :: Int.
+            method : Int.
             }.
             impl Sample(Int) {
             method = helper.
             }.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphKeepsModuleAdtImplFactsDistinct :: IO ()
 testCompileModuleGraphKeepsModuleAdtImplFactsDistinct = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] ->
       assertContains
         "module ADT impl fact isolation"
-        "missing impl fact 'Equatable(Box(Int))'"
+        "missing impl fact 'Equatable(Box(Int64))'"
         (renderDiagnostic err)
     errors ->
       failTest
@@ -304,32 +271,29 @@ testCompileModuleGraphKeepsModuleAdtImplFactsDistinct = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Box (Box).
             data Box a = Box a.
             class Equatable(a) { }.
-            use :: @{Equatable(Box(Int))}: Int.
+            use : @{Equatable(Box(Int))}: Int.
             use = 1.
+            }
             """
           ),
           ( "src/Lib/Box.jz",
             """
+            module Lib::Box {
             data Box a = Box a.
             class Equatable(a) { }.
             impl Equatable(Box(Int)) { }.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges :: IO ()
 testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
   where
     sourceMap =
@@ -338,9 +302,9 @@ testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges = do
             """
             module App::Main {
             import Lib::Poly.
-            intValue :: Int.
+            intValue : Int.
             intValue = id 1.
-            boolValue :: Bool.
+            boolValue : Bool.
             boolValue = id True.
             boolValue.
             }
@@ -352,26 +316,17 @@ testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges = do
             class Equatable(a) { }.
             impl Equatable(Int) { }.
             impl Equatable(Bool) { }.
-            id :: @{Equatable(a)}: a -> a.
+            id : @{Equatable(a)}: a -> a.
             id = \\(x) -> x.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport :: IO ()
 testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -387,27 +342,18 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport = do
           ( "src/Lib/Poly.jz",
             """
             module Lib::Poly {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
             same = \\(x) -> x == x.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport :: IO ()
 testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -423,14 +369,19 @@ testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport = do
           ( "src/Lib/Poly.jz",
             """
             module Lib::Poly {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable([Int]) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable([Int]) {
+              equals = \\(left, right) -> case (left, right) of {
+                | ([], []) -> True.
+                | ([x | xs], [y | ys]) -> if __kernel_equalsInt64 x y then equals xs ys else False.
+                | _ -> False.
+              }.
+            }.
             same = \\(xs) -> xs == xs.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability :: IO ()
 testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
@@ -452,11 +403,11 @@ testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
   where
     assertHiddenEqualityScope (label, appUse, sameDefinition) = do
       result <-
-        runModuleGraphWithPrelude
-          defaultWarningSettings
-          Nothing
+        runModuleGraph
+          noPreludeOptions
+          disabledRuntimeHost
           resolverConfig
-          ["App", "Main"]
+          (testModulePath "App::Main")
           (lookupSource sameDefinition appUse)
       case runCompileErrors result of
         [err] -> do
@@ -471,28 +422,22 @@ testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
         _ -> failTest (label <> ": expected exactly one hidden Equatable compile error")
 
     lookupSource sameDefinition appUse path =
-      pure (Map.lookup path (sourceMap sameDefinition appUse))
+      pure (maybe SourceMissing SourceLoaded $ Map.lookup path (sourceMap sameDefinition appUse))
 
     sourceMap sameDefinition appUse =
       -- Explicit fragments are intentional: these programs embed test-specific declarations.
       Map.fromList
         [ ( "src/App/Main.jz",
-            "module App::Main {\nimport Lib::Poly (same).\nclass Equatable(a) { equals :: a -> a -> Bool. }.\nimpl Equatable(Bool) { equals = __kernel_equals. }.\n" <> appUse <> "\n}"
+            "module App::Main {\nimport Lib::Poly (same).\nclass Equatable(a) { equals : a -> a -> Bool. }.\nimpl Equatable(Bool) { equals = __kernel_equalsBool. }.\n" <> appUse <> "\n}"
           ),
           ( "src/Lib/Poly.jz",
-            "module Lib::Poly {\nclass Equatable(a) { equals :: a -> a -> Bool. }.\nimpl Equatable(Int) { equals = __kernel_equals. }.\n" <> sameDefinition <> "\n}"
+            "module Lib::Poly {\nclass Equatable(a) { equals : a -> a -> Bool. }.\nimpl Equatable(Int) { equals = __kernel_equalsInt64. }.\n" <> sameDefinition <> "\n}"
           )
         ]
 
 testRunModuleGraphKeepsHelperOnlyInferredEqualityHiddenDespiteDirectSiblingImport :: IO ()
 testRunModuleGraphKeepsHelperOnlyInferredEqualityHiddenDespiteDirectSiblingImport = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- runModuleSources noPreludeOptions sourceMap
   case runCompileErrors result of
     [err] -> do
       assertContains
@@ -533,8 +478,8 @@ testRunModuleGraphKeepsHelperOnlyInferredEqualityHiddenDespiteDirectSiblingImpor
             """
             module App::HelperOnly {
             import Lib::Poly (same).
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Bool) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Bool) { equals = __kernel_equalsBool. }.
             helperResult = same True.
             }
             """
@@ -542,24 +487,17 @@ testRunModuleGraphKeepsHelperOnlyInferredEqualityHiddenDespiteDirectSiblingImpor
           ( "src/Lib/Poly.jz",
             """
             module Lib::Poly {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
             same = \\(x) -> x == x.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability :: IO ()
 testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] -> do
       assertContains
@@ -578,8 +516,8 @@ testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
             """
             module App::Main {
             import Lib::Poly (same).
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Bool) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Bool) { equals = __kernel_equalsBool. }.
             result = same True.
             }
             """
@@ -587,27 +525,18 @@ testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
           ( "src/Lib/Poly.jz",
             """
             module Lib::Poly {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
             same = \\(x) -> x == x.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport :: IO ()
 testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -623,8 +552,8 @@ testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport =
           ( "src/Lib/Facts.jz",
             """
             module Lib::Facts {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equals. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
+            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
             }
             """
           ),
@@ -637,20 +566,11 @@ testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport =
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected :: IO ()
 testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -666,7 +586,7 @@ testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected = do
           ( "src/Lib/Facts.jz",
             """
             module Lib::Facts {
-            class Equatable(a) { equals :: a -> a -> Bool. }.
+            class Equatable(a) { equals : a -> a -> Bool. }.
             }
             """
           ),
@@ -674,23 +594,16 @@ testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected = do
             """
             module Lib::Wrapper {
             import Lib::Facts (Equatable).
-            impl Equatable(Int) { equals = __kernel_equals. }.
+            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
             same = \\(x) -> x == x.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated :: IO ()
 testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] ->
       assertContains
@@ -703,68 +616,63 @@ testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated = do
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Facts.
             import Lib::UsesEq.
             uses.
+            }
             """
           ),
           ( "src/Lib/Facts.jz",
             """
+            module Lib::Facts {
             class Equatable(a) { }.
             impl Equatable(Int) { }.
             facts = 0.
+            }
             """
           ),
           ( "src/Lib/UsesEq.jz",
             """
-            uses :: @{Equatable(Int)}: Int.
+            module Lib::UsesEq {
+            uses : @{Equatable(Int)}: Int.
             uses = 1.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphExposesCapabilityFactsThroughVisibleImports :: IO ()
 testCompileModuleGraphExposesCapabilityFactsThroughVisibleImports = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
   where
     sourceMap =
       Map.fromList
         [ ( "src/App/Main.jz",
             """
+            module App::Main {
             import Lib::Facts.
-            use :: @{Equatable(Int)}: Int.
+            use : @{Equatable(Int)}: Int.
             use = 1.
+            }
             """
           ),
           ( "src/Lib/Facts.jz",
             """
+            module Lib::Facts {
             class Equatable(a) { }.
             impl Equatable(Int) { }.
             facts = 0.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphAllowsBundledClassQualifiedMethodLookup :: IO ()
 testRunModuleGraphAllowsBundledClassQualifiedMethodLookup = do
-  result <-
-    runModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources defaultCompilerOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -776,20 +684,11 @@ testRunModuleGraphAllowsBundledClassQualifiedMethodLookup = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified :: IO ()
 testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -797,7 +696,7 @@ testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified = do
             """
             module App::Main {
             class RuntimeEq(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             impl RuntimeEq(Char) {
             equals = \\(left, right) -> True.
@@ -810,20 +709,11 @@ testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphAllowsImportedClassQualifiedMethodLookup :: IO ()
 testRunModuleGraphAllowsImportedClassQualifiedMethodLookup = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -839,26 +729,19 @@ testRunModuleGraphAllowsImportedClassQualifiedMethodLookup = do
             """
             module Lib::Facts {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             impl Equatable(Int) {
-            equals = __kernel_equals.
+            equals = __kernel_equalsInt64.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup :: IO ()
 testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [err] -> do
       let rendered = renderDiagnostic err
@@ -881,29 +764,20 @@ testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup = do
             """
             module Lib::Facts {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             impl Equatable(Int) {
-            equals = __kernel_equals.
+            equals = __kernel_equalsInt64.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup :: IO ()
 testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -917,29 +791,22 @@ testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup = do
           ),
           ( "src/Lib/Facts.jz",
             """
+            module Lib::Facts {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             impl Equatable(Int) {
-            equals = __kernel_equals.
+            equals = __kernel_equalsInt64.
             }.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch :: IO ()
 testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -956,7 +823,7 @@ testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch = do
             """
             module Lib::Api {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> True.
@@ -976,20 +843,11 @@ testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings :: IO ()
 testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1005,7 +863,7 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings = do
             """
             module Lib::Api {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> True.
@@ -1015,20 +873,11 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies :: IO ()
 testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1044,13 +893,13 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies = do
             """
             module Lib::Api {
             class Flag(a) {
-            enabled :: Bool.
+            enabled : Bool.
             }.
             impl Flag(Int) {
             enabled = True.
             }.
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> Flag::enabled @Int.
@@ -1059,20 +908,11 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies :: IO ()
 testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -1081,7 +921,7 @@ testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies
             module App::Main {
             import Lib::Api (Choice).
             class Flag(a) {
-            enabled :: Bool.
+            enabled : Bool.
             }.
             impl Flag(Int) {
             enabled = False.
@@ -1094,13 +934,13 @@ testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies
             """
             module Lib::Api {
             class Flag(a) {
-            enabled :: Bool.
+            enabled : Bool.
             }.
             impl Flag(Int) {
             enabled = True.
             }.
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> Flag::enabled @Int.
@@ -1109,20 +949,11 @@ testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies :: IO ()
 testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1139,7 +970,7 @@ testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies = do
             module Lib::Api {
             helper = True.
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> helper.
@@ -1148,20 +979,11 @@ testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped :: IO ()
 testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -1180,7 +1002,7 @@ testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped = do
             module Lib::A {
             data Box a = Box a.
             class RuntimePick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl RuntimePick(Box(Int)) {
             pick = \\(box) -> True.
@@ -1198,7 +1020,7 @@ testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped = do
             module Lib::B {
             data Box a = Box a.
             class RuntimePick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl RuntimePick(Box(Int)) {
             pick = \\(box) -> True.
@@ -1206,26 +1028,17 @@ testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped = do
             impl RuntimePick(Box(UInt8)) {
             pick = \\(box) -> False.
             }.
-            box = Box (__kernel_toUInt8 1).
+            box = Box (__kernel_convertInt64ToUInt8 1).
             picked = RuntimePick::pick box.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped :: IO ()
 testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "False") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "False") result
   where
     sourceMap =
       Map.fromList
@@ -1241,7 +1054,7 @@ testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped = do
             """
             module Lib::Pick {
             class RuntimePick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl RuntimePick(Int) {
             pick = \\(candidate) -> True.
@@ -1250,27 +1063,18 @@ testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped = do
             pick = \\(candidate) -> False.
             }.
             picked = {
-            x = if True then 1 else __kernel_toUInt8 2.
+            x = if True then 1 else __kernel_convertInt64ToUInt8 2.
             RuntimePick::pick x.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped :: IO ()
 testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(False, True)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(False, True)") result
   where
     sourceMap =
       Map.fromList
@@ -1285,8 +1089,9 @@ testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped = do
           ),
           ( "src/Lib/A.jz",
             """
+            module Lib::A {
             class RuntimePick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl RuntimePick(Int) {
             pick = \\(candidate) -> True.
@@ -1295,15 +1100,17 @@ testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped = do
             pick = \\(candidate) -> False.
             }.
             picked = {
-            x = if True then 1 else __kernel_toUInt8 2.
+            x = if True then 1 else __kernel_convertInt64ToUInt8 2.
             RuntimePick::pick x.
             }.
+            }
             """
           ),
           ( "src/Lib/B.jz",
             """
+            module Lib::B {
             class RuntimePick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl RuntimePick(Int) {
             pick = \\(candidate) -> True.
@@ -1315,23 +1122,15 @@ testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped = do
             x = 1.
             RuntimePick::pick x.
             }.
+            }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRebasesExplicitGenericAdtApplicationHints :: IO ()
 testRunModuleGraphRebasesExplicitGenericAdtApplicationHints = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1340,7 +1139,7 @@ testRunModuleGraphRebasesExplicitGenericAdtApplicationHints = do
             module App::Main {
             data Box a = Box a.
             class RuntimeFlag(a) {
-            flag :: a -> Bool.
+            flag : a -> Bool.
             }.
             impl RuntimeFlag(Box([Int])) {
             flag = \\(box) -> True.
@@ -1355,20 +1154,11 @@ testRunModuleGraphRebasesExplicitGenericAdtApplicationHints = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRebasesFallbackExplicitGenericAdtHints :: IO ()
 testRunModuleGraphRebasesFallbackExplicitGenericAdtHints = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "fallback explicit hint compile errors" [] (runCompileErrors result)
-  assertEqual "fallback explicit hint runtime errors" [] (runRuntimeErrors result)
-  assertEqual "fallback explicit hint output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1377,7 +1167,7 @@ testRunModuleGraphRebasesFallbackExplicitGenericAdtHints = do
             module App::Main {
             data Box a = Box a.
             class Flag(a) {
-            flag :: a -> Bool.
+            flag : a -> Bool.
             }.
             impl Flag(Box([Int])) {
             flag = \\(box) -> True.
@@ -1385,7 +1175,7 @@ testRunModuleGraphRebasesFallbackExplicitGenericAdtHints = do
             impl Flag(Box([Bool])) {
             flag = \\(box) -> False.
             }.
-            use :: a -> b -> a.
+            use : a -> b -> a.
             use = \\(candidate, ignored) -> candidate.
             result = Flag::flag (use @Box([Int]) (Box []) True).
             result.
@@ -1393,20 +1183,11 @@ testRunModuleGraphRebasesFallbackExplicitGenericAdtHints = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRebasesClassMethodArgumentSignatures :: IO ()
 testRunModuleGraphRebasesClassMethodArgumentSignatures = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "class method argument compile errors" [] (runCompileErrors result)
-  assertEqual "class method argument runtime errors" [] (runRuntimeErrors result)
-  assertEqual "class method argument output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1415,7 +1196,7 @@ testRunModuleGraphRebasesClassMethodArgumentSignatures = do
             module App::Main {
             data Token a = Token a.
             class Check(a) {
-            check :: Token(Int) -> a -> Bool.
+            check : Token(Int) -> a -> Bool.
             }.
             impl Check(Int) {
             check = \\(token, candidate) -> True.
@@ -1426,20 +1207,11 @@ testRunModuleGraphRebasesClassMethodArgumentSignatures = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures :: IO ()
 testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "1") result
   where
     sourceMap =
       Map.fromList
@@ -1458,26 +1230,17 @@ testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures = do
             }.
             impl Need(Int) {
             }.
-            foo :: @{Need(Int)}: Int.
+            foo : @{Need(Int)}: Int.
             foo = 1.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities :: IO ()
 testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -1494,7 +1257,7 @@ testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities = do
             """
             module Lib::A {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> True.
@@ -1507,7 +1270,7 @@ testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities = do
             """
             module Lib::B {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> False.
@@ -1517,20 +1280,11 @@ testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphNamespacesAliasRetainedLocalCapabilities :: IO ()
 testRunModuleGraphNamespacesAliasRetainedLocalCapabilities = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -1547,7 +1301,7 @@ testRunModuleGraphNamespacesAliasRetainedLocalCapabilities = do
             """
             module Lib::A {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> True.
@@ -1560,7 +1314,7 @@ testRunModuleGraphNamespacesAliasRetainedLocalCapabilities = do
             """
             module Lib::B {
             class Choice(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             pick = \\(candidate) -> False.
@@ -1570,20 +1324,11 @@ testRunModuleGraphNamespacesAliasRetainedLocalCapabilities = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing :: IO ()
 testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1600,8 +1345,8 @@ testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing = do
             module Lib::A {
             data Marker = Choice.
             class Choice(a) {
-            flag :: a -> Bool.
-            pick :: a -> Bool.
+            flag : a -> Bool.
+            pick : a -> Bool.
             }.
             impl Choice(Int) {
             flag = \\(candidate) -> True.
@@ -1612,20 +1357,11 @@ testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphExposesDataReferencedByImportedClassMethods :: IO ()
 testRunModuleGraphExposesDataReferencedByImportedClassMethods = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "Box") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "Box") result
   where
     sourceMap =
       Map.fromList
@@ -1642,7 +1378,7 @@ testRunModuleGraphExposesDataReferencedByImportedClassMethods = do
             module Lib::Api {
             data Box = Box.
             class Make(a) {
-            make :: Box.
+            make : Box.
             }.
             impl Make(Int) {
             make = Box.
@@ -1651,20 +1387,11 @@ testRunModuleGraphExposesDataReferencedByImportedClassMethods = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch :: IO ()
 testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(True, False)") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "(True, False)") result
   where
     sourceMap =
       Map.fromList
@@ -1681,7 +1408,7 @@ testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch = do
             module Lib::Box {
             data Box a = Box a.
             class Pick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Pick(Box(Int)) {
             pick = \\(box) -> True.
@@ -1690,25 +1417,16 @@ testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch = do
             pick = \\(box) -> False.
             }.
             intBox = Box 1.
-            byteBox = Box (__kernel_toUInt8 1).
+            byteBox = Box (__kernel_convertInt64ToUInt8 1).
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphKeepsImportedAdtNamesInTypePositions :: IO ()
 testRunModuleGraphKeepsImportedAdtNamesInTypePositions = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1717,12 +1435,12 @@ testRunModuleGraphKeepsImportedAdtNamesInTypePositions = do
             module App::Main {
             import Lib::Box.
             class Pick(a) {
-            pick :: a -> Bool.
+            pick : a -> Bool.
             }.
             impl Pick(Box(UInt8)) {
             pick = \\(box) -> True.
             }.
-            box = Box (__kernel_toUInt8 1).
+            box = Box (__kernel_convertInt64ToUInt8 1).
             Pick::pick box.
             }
             """
@@ -1735,17 +1453,10 @@ testRunModuleGraphKeepsImportedAdtNamesInTypePositions = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRebasesDependencyClassMethodResultHints :: IO ()
 testRunModuleGraphRebasesDependencyClassMethodResultHints = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- runModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (runCompileErrors result)
   case runRuntimeErrors result of
     [diagnostic] -> do
@@ -1764,7 +1475,7 @@ testRunModuleGraphRebasesDependencyClassMethodResultHints = do
             """
             module App::Main {
             import Lib::Factory.
-            (\\(Box item) -> __kernel_add item 255) (Make::make 0).
+            (\\(Box item) -> __kernel_addUInt8 item 255) (Make::make 0).
             }
             """
           ),
@@ -1773,7 +1484,7 @@ testRunModuleGraphRebasesDependencyClassMethodResultHints = do
             module Lib::Factory {
             data Box = Box UInt8.
             class Make(a) {
-            make :: a -> Box.
+            make : a -> Box.
             }.
             impl Make(Int) {
             make = \\(candidate) -> Box 1.
@@ -1782,17 +1493,10 @@ testRunModuleGraphRebasesDependencyClassMethodResultHints = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphRebasesImportedClassMethodResultHintsFromClassOrigin :: IO ()
 testRunModuleGraphRebasesImportedClassMethodResultHintsFromClassOrigin = do
-  result <-
-    runModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- runModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (runCompileErrors result)
   case runRuntimeErrors result of
     [diagnostic] -> do
@@ -1814,7 +1518,7 @@ testRunModuleGraphRebasesImportedClassMethodResultHintsFromClassOrigin = do
             impl Make(Int) {
             make = \\(candidate) -> Box 1.
             }.
-            (\\(Box item) -> __kernel_add item 255) (Make::make 0).
+            (\\(Box item) -> __kernel_addUInt8 item 255) (Make::make 0).
             }
             """
           ),
@@ -1823,22 +1527,16 @@ testRunModuleGraphRebasesImportedClassMethodResultHintsFromClassOrigin = do
             module Lib::Api {
             data Box = Box UInt8.
             class Make(a) {
-            make :: a -> Box.
+            make : a -> Box.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRejectsAmbientClassCollision :: IO ()
 testCompileModuleGraphRejectsAmbientClassCollision = do
-  result <-
-    compileModuleGraph
-      defaultWarningSettings
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources defaultCompilerOptions sourceMap
   case compileErrors result of
     [diagnostic] ->
       let rendered = renderDiagnostic diagnostic
@@ -1857,23 +1555,16 @@ testCompileModuleGraphRejectsAmbientClassCollision = do
             """
             module App::Main {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRejectsImportedClassCollision :: IO ()
 testCompileModuleGraphRejectsImportedClassCollision = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [diagnostic] ->
       let rendered = renderDiagnostic diagnostic
@@ -1893,7 +1584,7 @@ testCompileModuleGraphRejectsImportedClassCollision = do
             module App::Main {
             import Lib::Facts (Equatable).
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             }
             """
@@ -1902,23 +1593,16 @@ testCompileModuleGraphRejectsImportedClassCollision = do
             """
             module Lib::Facts {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphDoesNotReexportImportedClasses :: IO ()
 testCompileModuleGraphDoesNotReexportImportedClasses = do
-  result <-
-    compileModuleGraphWithPrelude
-      defaultWarningSettings
-      Nothing
-      resolverConfig
-      ["App", "Main"]
-      lookupSource
+  result <- compileModuleSources noPreludeOptions sourceMap
   case compileErrors result of
     [diagnostic] -> do
       assertContains "non-transitive class code" "E4007" (renderDiagnostic diagnostic)
@@ -1958,14 +1642,11 @@ testCompileModuleGraphDoesNotReexportImportedClasses = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testRunModuleGraphPublishesExplicitlyExportedClass :: IO ()
 testRunModuleGraphPublishesExplicitlyExportedClass = do
-  result <- runModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] lookupSource
-  assertEqual "public class compile errors" [] (runCompileErrors result)
-  assertEqual "public class runtime errors" [] (runRuntimeErrors result)
-  assertEqual "public class runtime output" (Just "True") (runOutput result)
+  result <- runModuleSources noPreludeOptions sourceMap
+  assertModuleOutput (Just "True") result
   where
     sourceMap =
       Map.fromList
@@ -1981,21 +1662,20 @@ testRunModuleGraphPublishesExplicitlyExportedClass = do
             """
             module Lib::Facts (Equatable) {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             class Hidden(a) { }.
             impl Equatable(Int) {
-            equals = __kernel_equals.
+            equals = __kernel_equalsInt64.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphRejectsPrivateExplicitClassImport :: IO ()
 testCompileModuleGraphRejectsPrivateExplicitClassImport = do
-  result <- compileModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] lookupSource
+  result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sourceMap)
   case compileErrors result of
     [diagnostic] -> do
       assertContains "private class import code" "E4007" (renderDiagnostic diagnostic)
@@ -2016,21 +1696,20 @@ testCompileModuleGraphRejectsPrivateExplicitClassImport = do
             """
             module Lib::Facts (Equatable) {
             class Equatable(a) {
-            equals :: a -> a -> Bool.
+            equals : a -> a -> Bool.
             }.
             class Hidden(a) { }.
             impl Equatable(Int) {
-            equals = __kernel_equals.
+            equals = __kernel_equalsInt64.
             }.
             }
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testCompileModuleGraphAllowsLocalClassMatchingPrivateDependencyClass :: IO ()
 testCompileModuleGraphAllowsLocalClassMatchingPrivateDependencyClass = do
-  result <- compileModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] lookupSource
+  result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sourceMap)
   assertEqual "private dependency class collision errors" [] (compileErrors result)
   where
     sourceMap =
@@ -2053,7 +1732,6 @@ testCompileModuleGraphAllowsLocalClassMatchingPrivateDependencyClass = do
             """
           )
         ]
-    lookupSource path = pure (Map.lookup path sourceMap)
 
 testGenericInstanceImports :: IO ()
 testGenericInstanceImports = mapM_ check ["import Lib::Instances.", "import Lib::Instances as Instances.", "import Lib::Instances as First. import Lib::Instances as Second."]
@@ -2067,8 +1745,8 @@ testGenericInstanceImports = mapM_ check ["import Lib::Instances.", "import Lib:
                   module Lib::Class (class Same) {
                     helper = \\(answer) -> if answer then False else True.
                     class Same(a) {
-                      same :: a -> a -> Bool.
-                      different :: a -> a -> Bool.
+                      same : a -> a -> Bool.
+                      different : a -> a -> Bool.
                       different = \\(left, right) -> helper (same left right).
                     }.
                   }
@@ -2079,22 +1757,20 @@ testGenericInstanceImports = mapM_ check ["import Lib::Instances.", "import Lib:
                   module Lib::Instances () {
                     import Lib::Class.
                     helper = \\(answer) -> False.
-                    impl Same(Int) { same = __kernel_equals. }.
+                    impl Same(Int) { same = __kernel_equalsInt64. }.
                     impl @{Same(a)}: Same([a]) {
-                      same = \\(left, right) -> case (left, right) {
-                        | ([], []) -> True
-                        | ([x | xs], [y | ys]) -> if same x y then same xs ys else False
-                        | _ -> False
+                      same = \\(left, right) -> case (left, right) of {
+                        | ([], []) -> True.
+                        | ([x | xs], [y | ys]) -> if same x y then same xs ys else False.
+                        | _ -> False.
                       }.
                     }.
                   }
                   """
                 )
               ]
-      result <- runModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] (lookupSourceIn sources)
-      assertEqual "compile errors" [] (runCompileErrors result)
-      assertEqual "runtime errors" [] (runRuntimeErrors result)
-      assertEqual "runtime output" (Just "True") (runOutput result)
+      result <- runModuleSources noPreludeOptions sources
+      assertModuleOutput (Just "True") result
 
 testGenericInstanceOverlap :: IO ()
 testGenericInstanceOverlap =
@@ -2106,10 +1782,10 @@ testGenericInstanceOverlap =
       let sources =
             Map.fromList
               [ ("src/App/Main.jz", "module App::Main { " <> imports <> " 1. }"),
-                ("src/Lib/Class.jz", "module Lib::Class { class Same(a) { same :: a -> Bool. }. }"),
+                ("src/Lib/Class.jz", "module Lib::Class { class Same(a) { same : a -> Bool. }. }"),
                 ("src/Lib/Generic.jz", "module Lib::Generic () { import Lib::Class. impl Same([a]) { same = \\(xs) -> True. }. }"),
                 ("src/Lib/Concrete.jz", "module Lib::Concrete () { import Lib::Class. impl Same([Int]) { same = \\(xs) -> False. }. }")
               ]
-      result <- compileModuleGraphWithPrelude defaultWarningSettings Nothing resolverConfig ["App", "Main"] (lookupSourceIn sources)
+      result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sources)
       assertEqual "one overlap diagnostic" 1 (length (compileErrors result))
       assertContains "overlap does not depend on source-visible names" "overlapping impl declarations" (Text.unlines (map renderDiagnostic (compileErrors result)))

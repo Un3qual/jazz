@@ -1,0 +1,11 @@
+class Make(a) {
+make : Int -> a.
+}.
+impl Make(Int) {
+make = \(candidate) -> candidate.
+}.
+impl Make(Bool) {
+make = \(candidate) -> True.
+}.
+x : Int.
+x = Make::make 0.

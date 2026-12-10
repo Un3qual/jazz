@@ -23,73 +23,73 @@ module Set (
 
   data Set a = Set Map::Map(a, ()).
 
-  empty :: Set(a).
+  empty : Set(a).
   empty = Set Map::empty.
 
-  singleton :: a -> Set(a).
+  singleton : a -> Set(a).
   singleton = \(item) -> Set (Map::singleton item ()).
 
-  insert :: @{Comparable(a)}: Set(a) -> a -> Set(a).
-  insert = \(set, item) -> case set {
-    | Set map -> Set (Map::insert map item ())
+  insert : @{Comparable(a)}: Set(a) -> a -> Set(a).
+  insert = \(set, item) -> case set of {
+    | Set map -> Set (Map::insert map item ()).
   }.
 
-  fromList :: @{Comparable(a)}: [a] -> Set(a).
+  fromList : @{Comparable(a)}: [a] -> Set(a).
   fromList = \(values) -> List::foldLeft insert empty values.
 
-  toList :: Set(a) -> [a].
-  toList = \(set) -> case set {
-    | Set map -> Map::keys map
+  toList : Set(a) -> [a].
+  toList = \(set) -> case set of {
+    | Set map -> Map::keys map.
   }.
 
-  size :: Set(a) -> Int.
-  size = \(set) -> case set {
-    | Set map -> Map::size map
+  size : Set(a) -> Int.
+  size = \(set) -> case set of {
+    | Set map -> Map::size map.
   }.
 
-  isEmpty :: Set(a) -> Bool.
+  isEmpty : Set(a) -> Bool.
   isEmpty = \(set) -> size set == 0.
 
-  contains :: @{Comparable(a)}: Set(a) -> a -> Bool.
-  contains = \(set, item) -> case set {
-    | Set map -> Map::containsKey map item
+  contains : @{Comparable(a)}: Set(a) -> a -> Bool.
+  contains = \(set, item) -> case set of {
+    | Set map -> Map::containsKey map item.
   }.
 
-  remove :: @{Comparable(a)}: Set(a) -> a -> Set(a).
-  remove = \(set, item) -> case set {
-    | Set map -> Set (Map::remove map item)
+  remove : @{Comparable(a)}: Set(a) -> a -> Set(a).
+  remove = \(set, item) -> case set of {
+    | Set map -> Set (Map::remove map item).
   }.
 
-  foldLeft :: Set(a) -> b -> (b -> a -> b) -> b.
-  foldLeft = \(set, initial, combine) -> case set {
-    | Set map -> Map::foldLeft map initial (\(result, key, unit) -> combine result key)
+  foldLeft : Set(a) -> b -> (b -> a -> b) -> b.
+  foldLeft = \(set, initial, combine) -> case set of {
+    | Set map -> Map::foldLeft map initial (\(result, key, unit) -> combine result key).
   }.
 
-  foldRight :: Set(a) -> b -> (a -> b -> b) -> b.
-  foldRight = \(set, initial, combine) -> case set {
-    | Set map -> Map::foldRight map initial (\(key, unit, result) -> combine key result)
+  foldRight : Set(a) -> b -> (a -> b -> b) -> b.
+  foldRight = \(set, initial, combine) -> case set of {
+    | Set map -> Map::foldRight map initial (\(key, unit, result) -> combine key result).
   }.
 
-  union :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+  union : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
   union = \(left, right) -> foldLeft right left (\(result, item) -> insert result item).
 
-  filter :: @{Comparable(a)}: Set(a) -> (a -> Bool) -> Set(a).
-  filter = \(set, predicate) -> case set {
-    | Set map -> Set (Map::filter map (\(key, unit) -> predicate key))
+  filter : @{Comparable(a)}: Set(a) -> (a -> Bool) -> Set(a).
+  filter = \(set, predicate) -> case set of {
+    | Set map -> Set (Map::filter map (\(key, unit) -> predicate key)).
   }.
 
-  intersection :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+  intersection : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
   intersection = \(left, right) -> filter left (\(item) -> contains right item).
 
-  difference :: @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
+  difference : @{Comparable(a)}: Set(a) -> Set(a) -> Set(a).
   difference = \(left, right) -> filter left (\(item) -> not (contains right item)).
 
-  isSubset :: @{Comparable(a)}: Set(a) -> Set(a) -> Bool.
+  isSubset : @{Comparable(a)}: Set(a) -> Set(a) -> Bool.
   isSubset = \(subset, superset) -> foldLeft subset True (\(result, item) ->
     if result then contains superset item else False
   ).
 
-  map :: @{Comparable(b)}: Set(a) -> (a -> b) -> Set(b).
+  map : @{Comparable(b)}: Set(a) -> (a -> b) -> Set(b).
   map = \(set, transform) -> foldLeft set empty (\(result, item) -> insert result (transform item)).
 
   impl Reducible(Set) {

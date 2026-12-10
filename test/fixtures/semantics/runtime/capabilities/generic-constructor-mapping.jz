@@ -1,0 +1,17 @@
+class Transforming(f) { transform : (a -> b) -> f(a) -> f(b). }.
+impl Transforming(List) {
+  transform = \(change, xs) -> case xs of {
+    | [] -> [].
+    | [x | rest] -> __kernel_listPrependRaw (change x) (Transforming::transform change rest).
+  }.
+}.
+data Result error a = Error error | Success a.
+impl Transforming(Result(error)) {
+  transform = \(change, result) -> case result of {
+    | Error problem -> Error problem.
+    | Success x -> Success (change x).
+  }.
+}.
+success : Result(Text, Int).
+success = Success 1.
+(Transforming::transform (\(x) -> x == 1) [1, 2], Transforming::transform (\(x) -> x == 1) (Error "bad"), Transforming::transform (\(x) -> x == 1) success).

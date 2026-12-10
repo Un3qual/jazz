@@ -11,34 +11,36 @@ module Expression {
 
   data EvaluationResult = Evaluated Int | UnknownVariable Text.
 
-  lookupVariable :: Text -> [(Text, Int)] -> EvaluationResult.
-  lookupVariable = \(name, environment) -> case environment {
-    | [] -> UnknownVariable name
-    | [(candidate, item) | rest] -> if candidate == name then Evaluated item else lookupVariable name rest
+  lookupVariable : Text -> [(Text, Int)] -> EvaluationResult.
+  lookupVariable = \(name, environment) -> case environment of {
+    | [] -> UnknownVariable name.
+    | [(candidate, item) | rest] -> if candidate == name then Evaluated item else lookupVariable name rest.
   }.
 
-  evaluateBinary :: (Int -> Int -> Int) -> [(Text, Int)] -> Expression -> Expression -> EvaluationResult.
-  evaluateBinary = \(combine, environment, left, right) -> case evaluate environment left {
-    | UnknownVariable name -> UnknownVariable name
-    | Evaluated leftValue -> case evaluate environment right {
-      | UnknownVariable name -> UnknownVariable name
-      | Evaluated rightValue -> Evaluated (combine leftValue rightValue)
-    }
-  }.
 
-  evaluate :: [(Text, Int)] -> Expression -> EvaluationResult.
-  evaluate = \(environment, expression) -> case expression {
-    | Literal item -> Evaluated item
-    | Add left right -> evaluateBinary (\(leftValue, rightValue) -> leftValue + rightValue) environment left right
-    | Multiply left right -> evaluateBinary (\(leftValue, rightValue) -> leftValue * rightValue) environment left right
-    | Negate item -> case evaluate environment item {
-      | UnknownVariable name -> UnknownVariable name
-      | Evaluated result -> Evaluated (0 - result)
-    }
-    | Variable name -> lookupVariable name environment
-    | Let name item body -> case evaluate environment item {
-      | UnknownVariable missing -> UnknownVariable missing
-      | Evaluated result -> evaluate (List::prepend (name, result) environment) body
-    }
-  }.
+    evaluateBinary : (Int -> Int -> Int) -> [(Text, Int)] -> Expression -> Expression -> EvaluationResult.
+    evaluateBinary = \(combine, environment, left, right) -> case evaluate environment left of {
+      | UnknownVariable name -> UnknownVariable name.
+      | Evaluated leftValue -> case evaluate environment right of {
+        | UnknownVariable name -> UnknownVariable name.
+        | Evaluated rightValue -> Evaluated (combine leftValue rightValue).
+      }.
+    }.
+
+    evaluate : [(Text, Int)] -> Expression -> EvaluationResult.
+    evaluate = \(environment, expression) -> case expression of {
+      | Literal item -> Evaluated item.
+      | Add left right -> evaluateBinary (\(leftValue, rightValue) -> leftValue + rightValue) environment left right.
+      | Multiply left right -> evaluateBinary (\(leftValue, rightValue) -> leftValue * rightValue) environment left right.
+      | Negate item -> case evaluate environment item of {
+        | UnknownVariable name -> UnknownVariable name.
+        | Evaluated result -> Evaluated (0 - result).
+      }.
+      | Variable name -> lookupVariable name environment.
+      | Let name item body -> case evaluate environment item of {
+        | UnknownVariable missing -> UnknownVariable missing.
+        | Evaluated result -> evaluate (List::prepend (name, result) environment) body.
+      }.
+    }.
+
 }

@@ -21,23 +21,25 @@ Only the selected branch is evaluated.
 
 ## Cases and guards
 
-Cases try arms from top to bottom:
+Cases try arms from top to bottom. Every arm body ends with a period, including
+the last arm. Pipes remain available inside expressions and patterns:
 
 Fragment:
 
 <!-- jazz-example: fragment -->
 
 ```jazz
-case input {
-  | Just item -> item
-  | Nothing -> 0
+case input of {
+  | Just item -> item.
+  | Nothing -> 0.
 }
 ```
 
 Failed patterns fall through without evaluating their guards. A matching arm's
 guard can use names bound by the pattern; `False` continues to the next arm.
 Guards must be `Bool`, and every arm body must produce a compatible result
-type. Ordered pattern lambdas use the same selection rules.
+type. Ordered [pattern lambdas](bindings-and-functions.md) use the same selection
+rules, with braces around their clauses and a period after each clause body.
 
 Cases and pattern lambdas must be statically exhaustive. Only unguarded arms
 contribute to coverage, so a guarded arm always needs an unguarded covering arm

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 import math
-import os
 import shlex
 import shutil
 import subprocess
@@ -14,16 +13,10 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from example_cases import case_source_binding_violation
+from example_cases import case_source_binding_violation, checked_environment
 
 
 HEADER = ("name", "sources", "expected", "args")
-CLI_OVERRIDE_ENV = (
-    "JAZZ_PRELUDE",
-    "JAZZ_WARNING_FLAGS",
-    "JAZZ_WARNING_ERROR_FLAGS",
-    "JAZZ_WARNING_CONFIG",
-)
 
 
 def fail(message: str) -> int:
@@ -79,14 +72,6 @@ def resolve_jazz_binary(root: Path, explicit: str | None) -> tuple[Path | None, 
     if not binary.is_file():
         return None, fail(f"cabal reported a missing Jazz executable: {binary}")
     return binary, 0
-
-
-def checked_environment() -> dict[str, str]:
-    environment = os.environ.copy()
-    for name in CLI_OVERRIDE_ENV:
-        environment.pop(name, None)
-    environment["JAZZ_WARNING_CONFIG"] = os.devnull
-    return environment
 
 
 def run_case(

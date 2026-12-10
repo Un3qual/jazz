@@ -10,6 +10,7 @@ where
 
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
+import Jazz.Compiler.SourceRead (SourceRead (..), readSourceFile)
 import Jazz.Repository.Root (findJazzPackageRoot)
 import System.Directory (doesFileExist)
 import System.FilePath
@@ -43,10 +44,10 @@ readCheckedInJazzSource fileName = do
             )
         )
 
-readCheckedInJazzModuleSource :: FilePath -> IO (Maybe Text.Text)
+readCheckedInJazzModuleSource :: FilePath -> IO SourceRead
 readCheckedInJazzModuleSource sourcePath =
   case safeSourceRelativePath sourcePath of
-    Nothing -> pure Nothing
+    Nothing -> pure SourceMissing
     Just relativePath -> do
       rootResult <- findJazzPackageRoot
       packageRoot <-
@@ -54,10 +55,7 @@ readCheckedInJazzModuleSource sourcePath =
           Left message -> ioError (userError (Text.unpack message))
           Right root -> pure root
       let path = checkedInJazzSourcePath packageRoot relativePath
-      exists <- doesFileExist path
-      if exists
-        then Just <$> TextIO.readFile path
-        else pure Nothing
+      readSourceFile path
 
 readCheckedInJazzTestFixture :: FilePath -> IO Text.Text
 readCheckedInJazzTestFixture relativePath = do

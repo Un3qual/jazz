@@ -26,7 +26,7 @@ The bundled Prelude loads by default. `--no-prelude` disables it;
 `--prelude PATH` selects another Prelude. Runtime statistics and deterministic
 profiles are available in run mode.
 
-Warnings are opt-in. `-Wsame-scope-rebinding` enables `W0001`, while
-`-Werror=same-scope-rebinding` also makes it an error. See the exact option and
+Warnings are opt-in. `-Wunused-binding` enables `W0003`, while
+`-Werror=unused-binding` also makes it an error. See the exact option and
 source-selection rules in the [CLI reference](../reference/cli.md), and warning
 identities in the [diagnostics reference](../reference/diagnostics.md).

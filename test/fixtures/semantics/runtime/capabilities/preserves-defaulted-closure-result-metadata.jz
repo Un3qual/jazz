@@ -1,0 +1,12 @@
+class RuntimePick(a) {
+pick : a -> Bool.
+}.
+impl RuntimePick(Int) {
+pick = \(itemValue) -> True.
+}.
+impl RuntimePick(UInt8) {
+pick = \(itemValue) -> False.
+}.
+f = \(itemValue) -> 1.
+result = RuntimePick::pick (f True).
+result.

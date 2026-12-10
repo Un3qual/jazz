@@ -13,20 +13,24 @@ module Sieve (value primeSummary) {
       if number < divisor then number else remainder (number - divisor) divisor.
 
   sieve =
-    \|([]) -> []
-     |([prime | rest]) ->
-      List::prepend prime $
-        sieve $ List::filter (\(candidate) -> remainder candidate prime != 0) rest.
+    \{
+      | ([]) -> [].
+      | ([prime | rest]) ->
+        List::prepend prime $
+          sieve $ List::filter (\(candidate) -> remainder candidate prime != 0) rest.
+    }.
 
   lastItem =
-    \|([]) -> 0
-     |([item]) -> item
-     |([_ | rest]) -> lastItem rest.
+    \{
+      | ([]) -> 0.
+      | ([item]) -> item.
+      | ([_ | rest]) -> lastItem rest.
+    }.
 
   sumItems = List::foldLeft (+) 0.
 
   primeSummary =
-    case sieve (integerRangeFrom 2 2000) {
-      | primes -> (List::length primes, lastItem primes, sumItems primes)
+    case sieve (integerRangeFrom 2 2000) of {
+      | primes -> (List::length primes, lastItem primes, sumItems primes).
     }.
 }

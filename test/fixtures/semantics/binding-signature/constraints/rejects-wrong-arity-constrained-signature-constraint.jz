@@ -1,0 +1,4 @@
+class Equatable(a) { }.
+impl Equatable(Int) { }.
+x : @{Equatable(Int, Bool)}: Int.
+x = 1.
