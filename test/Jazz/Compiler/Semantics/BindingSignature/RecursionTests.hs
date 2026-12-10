@@ -30,7 +30,9 @@ recursionTests =
     ("explicit groups shadow prior bindings", withSourceFixture "recursion/explicit-group-shadows-prior-bindings.jz" assertSourceOk),
     ("explicit groups retain member signatures", withSourceFixture "recursion/explicit-group-signatures.jz" assertSourceOk),
     ("recursive groups reject duplicate bindings", withSourceFixture "recursion/rejects-duplicate-group-bindings.jz" (`assertSourceErrorContains` "duplicate value declaration")),
-    ("recursive definitions allow interleaved expressions", withSourceFixture "recursion/rejects-statements-inside-group.jz" assertSourceOk),
+    ( "recursive definitions allow interleaved expressions",
+      withSourceFixture "recursion/accepts-statements-between-recursive-bindings.jz" assertSourceOk
+    ),
     ("direct self initialization is rejected", testSelfRecursiveBinding),
     ("mutual alias initialization is rejected", testMutualRecursionGroup),
     ("three-node mutual alias initialization is rejected", testThreeNodeMutualRecursionGroup),
@@ -41,16 +43,30 @@ recursionTests =
     ("source pipeline keeps nested recursive helper inferred method obligations scoped", withSourceFixture "recursion/keeps-nested-recursive-helper-inferred-method-obligations-scoped.jz" assertSourceOkWithoutPrelude),
     ("source pipeline instantiates recursive binding schemes per use", withSourceFixture "recursion/instantiates-recursive-binding-schemes-per-use.jz" assertSourceOk),
     ("source pipeline instantiates mutual recursive binding schemes per use", withSourceFixture "recursion/instantiates-mutual-recursive-binding-schemes-per-use.jz" assertSourceOk),
-    ("source pipeline rejects interleaved implicit recursion", withSourceFixture "recursion/rejects-interleaved-implicit-recursion.jz" assertSourceOk),
-    ("source pipeline keeps later rebinding over recursive scheme", withSourceFixture "recursion/keeps-later-rebinding-over-recursive-scheme.jz" (`assertSourceSingleErrorContains` "duplicate value declaration")),
+    ( "source pipeline accepts interleaved mutual recursion",
+      withSourceFixture "recursion/accepts-interleaved-mutual-recursion.jz" assertSourceOk
+    ),
+    ( "source pipeline rejects rebinding a recursive member",
+      withSourceFixture
+        "recursion/rejects-rebinding-recursive-member.jz"
+        (`assertSourceSingleErrorContains` "duplicate value declaration")
+    ),
     ("source pipeline rejects implicit recursion before checking intervening uses", withSourceFixture "recursion/rejects-implicit-recursion-before-intervening-use.jz" (`assertSourceErrorContains` "E2006")),
     ("source pipeline types recursive guards against prior rebinding", withSourceFixture "recursion/types-recursive-guards-against-prior-rebinding.jz" assertSourceOk),
     ("source pipeline rejects implicit recursion across dependencies", withSourceFixture "recursion/rejects-implicit-recursion-across-dependencies.jz" (`assertSourceErrorContains` "E2006")),
-    ("source pipeline rejects implicit three-member recursion", withSourceFixture "recursion/rejects-implicit-three-member-recursion.jz" assertSourceOk),
-    ("source pipeline rejects overlapping implicit groups", withSourceFixture "recursion/rejects-overlapping-implicit-groups.jz" assertSourceOk),
-    ("source pipeline rejects non-recursive forward reference", withSourceFixture "recursion/rejects-non-recursive-forward-reference.jz" assertSourceOk),
+    ( "source pipeline accepts three-member mutual recursion",
+      withSourceFixture "recursion/accepts-three-member-mutual-recursion.jz" assertSourceOk
+    ),
+    ( "source pipeline accepts interleaved recursive components",
+      withSourceFixture "recursion/accepts-interleaved-recursive-components.jz" assertSourceOk
+    ),
+    ( "source pipeline accepts a non-recursive forward reference",
+      withSourceFixture "recursion/accepts-non-recursive-forward-reference.jz" assertSourceOk
+    ),
     ("source pipeline rejects retroactive rebinding recursion", withSourceFixture "recursion/rejects-retroactive-rebinding-recursion.jz" (`assertSourceErrorContains` "duplicate value declaration")),
-    ("source pipeline accepts mutual recursion group", withSourceFixture "recursion/accepts-mutual-recursion-group.jz" (`assertSourceErrorContains` "initialization cycle")),
+    ( "source pipeline rejects a mutual initialization cycle",
+      withSourceFixture "recursion/rejects-mutual-initialization-cycle.jz" (`assertSourceErrorContains` "initialization cycle")
+    ),
     ("source pipeline instantiates recursive constrained signatures per use", withSourceFixture "recursion/instantiates-recursive-constrained-signature-per-use.jz" assertSourceOkWithoutPrelude),
     ("source pipeline reports signed recursive rhs type errors", withSourceFixture "recursion/reports-signed-recursive-rhs-type-error.jz" (`assertSourceSingleErrorContains` "E2006"))
   ]

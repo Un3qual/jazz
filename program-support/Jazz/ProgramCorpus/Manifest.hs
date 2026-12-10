@@ -251,7 +251,7 @@ validateCase corpusRoot document = do
         case (entryResult, moduleRootResult) of
           (Right entryPath, Right moduleRoot) ->
             Just $
-              (\path -> (entryPath, moduleRoot, path))
+              (entryPath,moduleRoot,)
                 <$> validateEntryModulePath document moduleRoot entryPath
           _ -> Nothing
       violations =

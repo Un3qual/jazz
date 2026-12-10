@@ -188,6 +188,7 @@ class ExampleRunnerTests(unittest.TestCase):
         invalid_flags = {
             "-W": "empty warning token",
             "-Wbogus": "unknown warning category: bogus",
+            "-Wdeprecated-syntax": "unknown warning category: deprecated-syntax",
         }
         for warning_flag, expected_violation in invalid_flags.items():
             with self.subTest(warning_flag=warning_flag):
@@ -208,7 +209,7 @@ class ExampleRunnerTests(unittest.TestCase):
             "-Werror=unused-binding",
             "-Werror",
             "-Wnone",
-            "-WDEPRECATED-SYNTAX",
+            "-WUNUSED-BINDING",
         ):
             with self.subTest(warning_flag=warning_flag):
                 self.write_cases(

@@ -45,6 +45,7 @@ if [[ "$JAZZ_MAIN_PHASE" != nix ]]; then
 fi
 
 run_compiler_phase() {
+  hlint src/Jazz/Compiler --hint=.hlint.yaml --hint=.hlint-compiler.yaml
   cabal build all --jobs="$JAZZ_CABAL_JOBS"
   cabal test all --test-show-details=direct --jobs="$JAZZ_CABAL_JOBS"
   cabal check

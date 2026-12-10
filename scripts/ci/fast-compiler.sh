@@ -37,6 +37,7 @@ test_components=(
 
 actionlint
 hlint src app test benchmark program-support --hint=.hlint.yaml
+hlint src/Jazz/Compiler --hint=.hlint.yaml --hint=.hlint-compiler.yaml
 
 cabal build all --jobs="$JAZZ_CABAL_JOBS"
 cabal test "${test_components[@]}" \

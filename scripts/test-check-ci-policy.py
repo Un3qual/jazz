@@ -16,6 +16,7 @@ CHECKER = Path(__file__).with_name("check-ci-policy.mjs")
 REPOSITORY_ROOT = CHECKER.parents[1]
 CHECK_EXAMPLES_SCRIPT = REPOSITORY_ROOT / "scripts/check-examples.sh"
 MAIN_FUNCTIONAL_SCRIPT = REPOSITORY_ROOT / "scripts/ci/main-functional.sh"
+COMPILER_LINT = "hlint src/Jazz/Compiler --hint=.hlint.yaml --hint=.hlint-compiler.yaml"
 
 
 # Parse the committed workflows once with the same YAML library as the policy
@@ -160,6 +161,7 @@ class CiScriptTests(unittest.TestCase):
             [
                 "pnpm --dir website install --frozen-lockfile",
                 "actionlint ",
+                COMPILER_LINT,
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
@@ -200,6 +202,7 @@ class CiScriptTests(unittest.TestCase):
             [
                 "pnpm --dir website install --frozen-lockfile",
                 "actionlint ",
+                COMPILER_LINT,
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
@@ -222,6 +225,7 @@ class CiScriptTests(unittest.TestCase):
             self.logged_commands(),
             [
                 "pnpm --dir website install --frozen-lockfile",
+                COMPILER_LINT,
                 "cabal build all --jobs=1",
                 "cabal test all --test-show-details=direct --jobs=1",
                 "cabal check",
@@ -384,6 +388,7 @@ class CiScriptTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         commands = self.logged_commands()
+        self.assertLess(commands.index(COMPILER_LINT), commands.index("cabal build all --jobs=1"))
         tests = next(
             command.split()[2:] for command in commands if command.startswith("cabal test ")
         )
@@ -428,6 +433,7 @@ class CiScriptTests(unittest.TestCase):
                 [
                     "pnpm",
                     "actionlint",
+                    "hlint",
                     "cabal",
                     "scripts/check-examples.sh",
                     "scripts/check-public-docs.sh",

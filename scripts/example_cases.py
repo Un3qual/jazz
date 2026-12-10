@@ -62,7 +62,6 @@ WARNING_CATEGORY_TOKENS = frozenset(
     {
         "shadowing-outer-scope",
         "unused-binding",
-        "deprecated-syntax",
     }
 )
 

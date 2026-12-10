@@ -46,10 +46,10 @@ Pattern coverage uses two strict type diagnostics:
 
 Guarded arms never contribute to exhaustiveness or shadow later arms. A guarded
 arm is still checked for reachability, so earlier unguarded arms can make it
-report `E2019`. A rejected scrutinee, pattern, guard or body suppresses that match's
-coverage reports. Coverage for separate completed matches continues.
-Missing witnesses are deterministic;
-excluding a redundant row can change which valid uncovered example is reported.
+report `E2019`. The compiler checks coverage after type inference succeeds for
+the module, and reports one principal error per module. Missing witnesses are
+deterministic. Excluding a redundant row can change which valid uncovered example
+is reported.
 
 An expression block without a terminal expression is rejected during checking
 with `E2020`, at the block location. This includes empty blocks and blocks

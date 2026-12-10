@@ -82,7 +82,10 @@ function htmlFacts(source) {
         fragments.push(attributes.id);
     }
     const location = node.sourceCodeLocation;
-    let end = Math.max(location?.endOffset ?? 0, location?.startTag?.endOffset ?? 0);
+    let end = Math.max(
+      location?.endOffset ?? 0,
+      location?.startTag?.endOffset ?? 0,
+    );
     for (const child of node.childNodes ?? []) {
       end = Math.max(end, visit(child, suppressed));
     }
@@ -104,6 +107,8 @@ export function inspectMarkdown(source) {
   const inlineCode = [];
   const blocks = [];
   const comments = [];
+  const markdownRanges = [];
+  let htmlEnd = 0;
   const definitions = new Map();
   walk(tree, (node, parent) => {
     nodes.push([node, parent]);
@@ -111,15 +116,20 @@ export function inspectMarkdown(source) {
     if (node.type === "inlineCode") inlineCode.push(bounds(node));
     if (node.type === "yaml") blocks.push(bounds(node));
     if (node.type === "html") {
+      const [start, end] = bounds(node);
+      markdownRanges.push([htmlEnd, start]);
+      htmlEnd = end;
       if (parent.type !== "paragraph" && parent.type !== "heading")
-        blocks.push(bounds(node));
-      if (node.value.startsWith("<!--")) comments.push(bounds(node));
+        blocks.push([start, end]);
+      if (node.value.startsWith("<!--")) comments.push([start, end]);
     }
     if (node.type === "definition" && !definitions.has(node.identifier)) {
       definitions.set(node.identifier, node.url);
     }
   });
-  const html = htmlFacts(mask(source, [...code, ...inlineCode, ...comments]));
+  // Only Markdown's HTML nodes can open elements. Preserve their source offsets.
+  markdownRanges.push([htmlEnd, source.length]);
+  const html = htmlFacts(mask(source, markdownRanges));
   const visible = (node) =>
     !html.hidden.some(
       ([start, end]) =>
@@ -215,7 +225,10 @@ export function inspectMarkdown(source) {
     if (node.type !== "heading" || node.depth !== 2 || !visible(node)) continue;
     const end = tree.children.findIndex(
       (child, next) =>
-        next > index && child.type === "heading" && child.depth === 2,
+        next > index &&
+        child.type === "heading" &&
+        child.depth === 2 &&
+        visible(child),
     );
     sections[source.slice(...bounds(node))] = tree.children
       .slice(index + 1, end < 0 ? undefined : end)

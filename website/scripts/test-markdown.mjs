@@ -40,6 +40,24 @@ test("HTML openers in comments and inline code remain inert", () => {
   assert.deepEqual(facts.headings, ["## Visible heading"]);
 });
 
+test("frontmatter and escaped HTML leave Markdown contracts visible", () => {
+  for (const prefix of [
+    '---\ndescription: "Writing about <script>"\n---\n',
+    "Write \\<script> to display a tag.\n",
+  ]) {
+    const facts = inspectMarkdown(
+      prefix +
+        "\n## Visible heading\n\n[Link](target.md)\n\n```jazz\n42.\n```\n",
+    );
+    assert.deepEqual(facts.headings, ["## Visible heading"]);
+    assert.deepEqual(facts.links, ["target.md"]);
+    assert.deepEqual(
+      facts.fences.map(({ lang }) => lang),
+      ["jazz"],
+    );
+  }
+});
+
 test("rendered grammar code survives while comments are hidden", () => {
   const facts = inspectMarkdown(
     "<!-- hidden grammar -->\n```grammar\ncase-arm-pattern := pattern\n```\n",
@@ -117,6 +135,16 @@ test("hidden attributes and escaped CSS hide contracts but visible HTML links su
     assert.deepEqual(facts.links, ["good.md?a=1&b=2"]);
     assert.deepEqual(facts.fragments, []);
   }
+});
+
+test("a hidden heading does not end a visible section", () => {
+  const facts = inspectMarkdown(
+    "## Decision\n\n<div hidden>\n\n## Hidden\n\n</div>\n\nKeep this decision.\n\n## Context\n\nVisible context.\n",
+  );
+  assert.deepEqual(facts.sections, {
+    "## Decision": "Keep this decision.",
+    "## Context": "Visible context.",
+  });
 });
 
 test("unclosed inert elements mask their parsed content and preserve siblings", () => {
