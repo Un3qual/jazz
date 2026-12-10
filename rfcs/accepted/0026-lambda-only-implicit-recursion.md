@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-09-24
 Supersedes: RFC 0023 allowance for implicit self-recursion through arbitrary initializers.
 
+> Superseded by [RFC 0030](0030-scope-wide-bindings-and-initialization.md).
+
 ## Decision
 
 An ordinary binding may introduce its own name into its initializer only when

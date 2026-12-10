@@ -87,8 +87,9 @@ A signature without a local binding uses `E1002`; signatures need not be adjacen
 to their definitions. The old adjacency diagnostic `E1003` is retired.
 Certain unconditional initialization cycles use `E2021`; demanded cycles that
 are not rejected statically use runtime `E3021`.
-Implementation target validity and overlap are checked together after type
-normalization (`E2009`), including exact duplicate concrete implementations.
+Invalid implementation targets and overlapping heads report `E2009` after type
+normalization. Overlap includes identical concrete heads and heads written using
+both a numeric alias and its canonical width, such as `Int` and `Int64`.
 
 An undetermined capability target uses the ordinary ambiguous-constraint diagnostic
 (`E2009`), including qualified methods and stored method values. Qualifying a
@@ -166,9 +167,9 @@ suppress the final rendered value. Warning-only runs still evaluate.
 `E0004` and `E0005` are retired. Custom Preludes use ordinary binding and name
 checking; kernel self-alias declarations have no special validation protocol.
 
-Inactive codes `E2004`, `E2008`, `E3002`, `E3003`, `E3006`, `E3007`, `E3008`,
-`E3016`, and `E3026` are retired and will not be reused. Malformed trusted compiler
-products are compiler defects rather than source or runtime diagnostics.
+Inactive codes `E2004`, `E2008`, `E2010`, `E3002`, `E3003`, `E3006`, `E3007`,
+`E3008`, `E3016`, and `E3026` are retired and will not be reused. Malformed trusted
+compiler products are compiler defects rather than source or runtime diagnostics.
 
 Read and UTF-8 decoding failures use `E5004` for a positional source or stdin,
 `E0003` for an explicitly selected Prelude, and `E4001` for a named module.

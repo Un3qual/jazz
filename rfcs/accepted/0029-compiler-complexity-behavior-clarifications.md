@@ -2,30 +2,42 @@
 
 Status: Accepted
 Date: 2026-10-01
-Supersedes: Earlier incidental parser expectation, dependency tie, marker-scope and exact witness-selection behavior where specified below.
+Supersedes: [RFC 0021](0021-module-reexports-and-operator-transport.md) on body resolution before export selection and structural ordering of sibling dependencies.
 
 ## Decision
 
-The maintainer approved these bounded changes during the compiler complexity
-discussion and its independent review. Acceptance authorizes implementation;
-the status table distinguishes that authority from shipped behavior.
+The maintainer approved these rules, which the compiler implements.
 
-| Clause           | Authorized behavior                                                                                                                                                                                                                                                                                                                                                                    | Implementation                          |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| D15              | At the selected parser failure location, retain distinct merged expectations in stable order with the offending token or end-of-input and its location.                                                                                                                                                                                                                                | Implemented; compiler complexity task 3 |
-| D17              | Each capability constraint and implementation has one parenthesized target type. Empty, absent and multiple targets fail parsing with E0001. The one type may be a tuple or an application with several type arguments.                                                                                                                                                                | Implemented; compiler complexity task 3 |
-| D51/D52; R02/R03 | Within an unmarked declaration, reject each explicit reference to a known marked callable, including passing, storing, returning, capturing and unreachable branches. Restrictions also apply through nested declarations and lambdas; an inner marker cannot lift an outer unmarked restriction. A known marked scalar remains allowed, and applying one retains E2006 without E1010. | Implemented in Task 9                   |
-| D13              | Resolve the unit body before public export selection in ordinary, standalone and Prelude entry paths. Type checking still follows export selection.                                                                                                                                                                                                                                    | Implemented — Task 11                   |
-| D14              | Traverse sibling dependencies in ascending structural module-path order, placing `A::B` before `A1`. Preserve dependency-first topology and runtime activation semantics.                                                                                                                                                                                                              | Implemented — Task 11                   |
-| D46; R01         | Non-exhaustiveness may choose a different valid missing witness. Its choice remains deterministic, readable and compatible with source constructor nameability; exhaustiveness and unreachable-arm results remain unchanged.                                                                                                                                                           | Implemented — Task 12                   |
+- At the selected parser failure location, retain distinct merged expectations
+  in stable order with the offending token or end-of-input and its location.
+- Each capability constraint and implementation has one parenthesized target
+  type. Empty, absent and multiple targets fail parsing with `E0001`. The one
+  type may be a tuple or an application with several type arguments.
+- Within an unmarked declaration, reject each explicit reference to a known
+  marked callable, including passing, storing, returning, capturing and uses in
+  unreachable branches. Enforce the restriction through nested declarations
+  and lambdas, even when an inner declaration has a marker. A known marked
+  scalar remains allowed, and applying one reports `E2006` without `E1010`.
+- Resolve the unit body before public export selection in ordinary, standalone
+  and Prelude entry paths. Type checking follows export selection.
+- Traverse sibling dependencies in ascending structural module-path order,
+  placing `A::B` before `A1`. Keep the graph dependency-first and preserve
+  runtime activation rules.
+- Report a deterministic, readable missing witness that respects which
+  constructors are nameable in source. The compiler may choose any valid
+  witness that meets these rules.
+  Keep the exhaustiveness and unreachable-arm rules of
+  [RFC 0012](0012-static-pattern-coverage.md).
 
 ## Context
 
 Compiler simplification exposed behavior tied to duplicated parser expectations,
 entry-specific resolution order, rendered module paths, repeated coverage rows and
-incomplete callable classification. These approved clarifications give those paths
-one explicit contract while retaining their checking and runtime boundaries.
-All clauses in the implementation table are now implemented.
+incomplete callable classification. This RFC retains the single-target
+capability model of [RFC 0019](0019-generic-capabilities-and-library-names.md)
+and defines where malformed target lists are rejected. It replaces earlier
+implementation defaults for parser expectations, explicit references to marked
+callables, and missing-witness selection.
 
 ## Boundaries
 
@@ -62,7 +74,4 @@ Consumers of malformed-input diagnostic text or exact missing-witness strings
 should use the stable diagnostic code and semantic facts. Diagnostic location,
 parse commitment, visibility and independent error collection retain their
 specified boundaries. Update the relevant public contract and behavior tests
-with the implementation of each clause.
-
-Implementation evidence lives in the compiler complexity plan and receipts under
-`.codex/plans/`; those execution records do not define public language semantics.
+when changing these rules.

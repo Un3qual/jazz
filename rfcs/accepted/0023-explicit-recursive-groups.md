@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-09-23
 Supersedes: Implicit mutual-recursion discovery across ordinary statements.
 
+> Superseded by [RFC 0030](0030-scope-wide-bindings-and-initialization.md).
+
 ## Decision
 
 Declare mutually recursive bindings together in `rec { ... }.`. The maintainer

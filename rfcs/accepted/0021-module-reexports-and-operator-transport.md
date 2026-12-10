@@ -112,8 +112,9 @@ entries are the same declaration:
 
 An unqualified import exposes `(%%)`, `a %% b`, `(a %%)`, and `(%% b)`.
 An alias import exposes `(API::%%)`, `a API::%% b`, `(a API::%%)`, and
-`(API::%% b)`, without exposing unqualified `%%`. The qualifier, `::`, and
-operator spelling must be adjacent. The existing symbol vocabulary is unchanged.
+`(API::%% b)`, without exposing unqualified `%%`.
+[RFC 0031](0031-qualified-syntax-and-module-parsing.md) allows whitespace and
+comments around `::`. The existing symbol vocabulary is unchanged.
 
 All forms resolve to the same original ordinary function. Explicit type
 application to a parenthesized operator value follows ordinary value rules.
@@ -138,18 +139,17 @@ same-spelled operators with different fixities to coexist.
 Imported operators cannot be rebound, re-signed, or assigned a new local fixity.
 A local operator declaration with the same spelling as an unqualified imported
 operator is an error. Import that dependency through an alias to define a
-distinct local operator of the same spelling. Existing local declaration order,
-rebinding behavior, and the requirement to declare local fixity before use
-remain for operators that do not conflict with imports.
+distinct local operator of the same spelling. Declare local fixity before use.
 
 ### Module discovery and diagnostics
 
-The accepted parse-first amendment requires imports to form a prefix before
-other module statements. Imported names remain module-scoped. The compiler
-parses each module once, including its body, before following its parsed
-imports. Expression syntax preserves operator chains for resolution, where
-imported fixities apply throughout the module and local declarations update
-the operator environment in source order. See the
+Under [RFC 0031](0031-qualified-syntax-and-module-parsing.md), imports form a
+prefix before other module statements. Imported names and implementations are
+available throughout the module body. The compiler parses each module once,
+including its body, before following its parsed imports. Expression syntax
+preserves operator chains for resolution, where imported fixities apply
+throughout the module and local declarations update the operator environment
+in source order. See the
 [module resolution reference](../../docs/reference/module-resolution.md).
 
 The dependency graph remains acyclic, traversed deterministically by module
@@ -206,10 +206,10 @@ With this left-associative declaration, `10 API::%% 3 API::%% 1` evaluates to `6
 Acceptance also covers abstract/grouped type re-exports, imported class methods
 and generic instances, diamond imports, private selections, conflicting origins,
 alias isolation, non-associative operators, section evaluation, and Prelude-free
-ordinary function dispatch. Existing successful programs retain their results
-and effects. The dependency-first diagnostic order applies to all modules,
-including those using no new selectors. Jazz is unreleased; this becomes the
-single parsing path, without an opt-in flag or legacy parsing mode.
+ordinary function dispatch. Operator notation and re-export paths preserve the
+original callable's results and effects. In every module, including modules
+without re-exports or custom operators, body syntax errors precede dependency
+failures.
 
 The original proposal required hosted syntax and lowering parity. That
 requirement was retired by accepted [RFC 0022](../accepted/0022-hosted-compiler-removal.md)
@@ -225,15 +225,16 @@ cells keyed by resolved references. Re-exports and operator transport extend
 these same boundaries. Defining them together prevents incompatible answers to
 visibility, original ownership, and duplicate import paths.
 
-The significant ordering change is making imported fixity available before
-expression parsing. Reusing the token stream and existing import parser is
-smaller than introducing an unresolved-expression representation or parsing a
-body twice. The existing acyclic module graph supplies the dependency order.
+Parsing a module before loading its dependencies makes the parsed import prefix
+the source for dependency discovery. Surface operator chains retain the
+authored operands, operators, and grouping until the acyclic module graph has
+supplied the imported fixities. Association then applies those fixities and the
+source-ordered local declarations.
 
 Reuse existing compiler records, names, references, selector constructors, and
 operator tables. The implementation adds original-name and exported-fixity
-metadata to their current owners; it does not require new export/target/header
-record families, a new operator AST, or forwarding runtime objects.
+metadata to their current owners. Operator association consumes surface chains,
+and runtime publication uses the original cells.
 
 ## Consequences
 
