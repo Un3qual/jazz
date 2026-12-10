@@ -145,7 +145,7 @@ renderModuleError cause = case cause of
       <> "' by '"
       <> importer
       <> "'; available exports: "
-      <> Text.intercalate ", " (Set.toAscList available)
+      <> renderAvailable available
   UnknownImportAlias alias importer member ->
     "qualified import alias '"
       <> alias

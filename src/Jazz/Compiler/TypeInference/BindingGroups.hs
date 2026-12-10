@@ -50,6 +50,7 @@ import Jazz.Compiler.Identity
     binderIdentity,
     renderCapabilityIdIn,
   )
+import Jazz.Compiler.Invariant (requireInvariant)
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
 import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSpan))
 import Jazz.Compiler.Name (ResolvedName, resolvedNameMemberText)
@@ -415,8 +416,10 @@ propagateRecursiveConstraints ::
   [BindingCheck] ->
   Map.Map BinderId [TypeSchemeConstraint]
 propagateRecursiveConstraints outside state normalize members =
-  Map.map (normalized Map.!) assigned
+  Map.map lookupNormalized assigned
   where
+    lookupNormalized indices =
+      requireInvariant "missing normalized recursive constraints" (Map.lookup indices normalized)
     unsigned =
       [ (memberBinder member, member)
       | member <- members,

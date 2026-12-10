@@ -80,7 +80,7 @@ data TypeErrorCause typeValue
   | OrPatternBinderTypeMismatch Text typeValue typeValue
   | MissingBlockResult
   | InvalidExplicitTypeApplicationTarget
-  | FractionalLiteralOverflow Double NumericType Double
+  | FractionalLiteralOverflow NumericType Double
   | MissingClassMethod Text
   | MissingImplMethodBody Text
   | UnknownConstructorPayloadType Text
@@ -228,13 +228,12 @@ renderTypeErrorCauseUsing render original = case original of
       <> render right
   MissingBlockResult -> "block expression requires a terminal expression"
   InvalidExplicitTypeApplicationTarget -> "explicit type application target must be a generalized binding"
-  FractionalLiteralOverflow value target maximumMagnitude ->
-    "fractional literal "
-      <> tshow value
-      <> " cannot target finite "
+  FractionalLiteralOverflow target maximumMagnitude ->
+    "fractional literal is outside the finite "
       <> renderNumericTypeName target
-      <> " magnitude "
+      <> " range (maximum magnitude "
       <> tshow maximumMagnitude
+      <> ")"
   MissingClassMethod key -> "missing class method '" <> key <> "'"
   MissingImplMethodBody key -> "missing impl method body '" <> key <> "'"
   UnknownConstructorPayloadType name ->

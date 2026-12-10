@@ -136,6 +136,7 @@ tests =
     ("higher-kinded constructor arguments preserve coverage", testHigherKindedConstructorArgumentCoverage),
     ("source pipeline rejects a non-exhaustive match", testIncompleteSourceMatch),
     ("source pipeline rejects an unreachable arm", testUnreachableSourceArm),
+    ("independent source matches report the earlier site", testIndependentSourceMatches),
     ("nested source matches retain traversal order", testNestedSourceMatches),
     ("rejected bodies stop module coverage", testCoverageSuppression),
     ("source pipeline closes locally declared ADTs", testLocalAdtCoverage),
@@ -617,6 +618,18 @@ testUnreachableSourceArm = do
   assertEqual
     "unreachable source diagnostics"
     [("E2019", "pattern arm 2 is unreachable because earlier unguarded arms cover it")]
+    (diagnosticIdentities (compileErrors result))
+
+testIndependentSourceMatches :: IO ()
+testIndependentSourceMatches = do
+  result <-
+    compileSource
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      "case True of { | True -> 0. }.\ncase False of { | False -> 0. }."
+  assertEqual
+    "independent source matches"
+    [("E2018", "non-exhaustive pattern match; missing pattern: False")]
     (diagnosticIdentities (compileErrors result))
 
 testNestedSourceMatches :: IO ()

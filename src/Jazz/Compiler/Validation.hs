@@ -9,10 +9,13 @@ where
 
 import Control.Applicative ((<|>))
 import Data.IntMap.Strict (IntMap)
+import Data.List (sortBy)
 import Data.Maybe (listToMaybe)
+import Data.Ord (comparing)
 import Jazz.Compiler.Diagnostics (Diagnostic, mkTypeErrorDiagnostic, setDiagnosticPrimarySpan)
 import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (PatternCoverageError))
 import Jazz.Compiler.Identity (NodeId)
+import Jazz.Compiler.SourceSpan (sourceSpanStart)
 import Jazz.Compiler.TypeInference.TypeOps (applySubstitution)
 import Jazz.Compiler.TypeInference.Types (ExpressionType)
 import Jazz.Compiler.Validation.PatternCoverage (PatternCoverageSite (..), analyzePatternCoverage)
@@ -38,7 +41,7 @@ firstValidationError hiddenRoot substitution facts =
     firstCoverageError =
       listToMaybe
         [ setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (PatternCoverageError failure))
-        | site <- validationCoverageSitesRev facts,
+        | site <- coverageSites,
           (at, failure) <-
             analyzePatternCoverage
               (patternCoverageSiteConstructorInventory site)
@@ -46,3 +49,6 @@ firstValidationError hiddenRoot substitution facts =
               (patternCoverageSiteSpan site)
               (patternCoverageSiteArms site)
         ]
+    -- Inference visits dependencies first and records nested sites as they finish.
+    coverageSites =
+      sortBy (comparing (sourceSpanStart . patternCoverageSiteSpan)) (validationCoverageSitesRev facts)

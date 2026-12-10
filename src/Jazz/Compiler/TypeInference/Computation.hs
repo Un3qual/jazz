@@ -233,8 +233,8 @@ checkRelation reason left right = do
 
 floatLiteralDiagnostic :: Literal -> Maybe Diagnostic
 floatLiteralDiagnostic literal = case literal of
-  LFloat value (Just limit) target ->
-    Just (mkTypeErrorDiagnostic (FractionalLiteralOverflow value target limit))
+  LFloat _ (Just limit) target ->
+    Just (mkTypeErrorDiagnostic (FractionalLiteralOverflow target limit))
   _ -> Nothing
 
 mkMissingImplMethodBodyError ::
