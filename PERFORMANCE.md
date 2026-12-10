@@ -146,7 +146,7 @@ the historical `parse-lower` ID and stops before normalizing resolution:
 | Group                | Timed work                                                             |
 | -------------------- | ---------------------------------------------------------------------- |
 | `source-preparation` | Tokenize, parse shared source syntax and validate source-unit metadata |
-| `compilation`        | Discover, resolve and analyze a module program                         |
+| `compilation`        | Discover, resolve and check modules, then emit executable code        |
 | `runtime`            | Allocate a fresh graph, execute prepared code and render its result    |
 | `whole-program`      | Load the entry program through final runtime result                    |
 
@@ -182,9 +182,6 @@ for every group once without collecting meaningful timing:
 cabal bench jazz-bench --benchmark-options='--jazz-smoke'
 ```
 
-Analysis setup fully resolves the program. The timed action checks its modules
-against dependency interfaces, closes evidence and emits executable code.
-
 ### Haskell and Jazz list traversal
 
 Both the CLI and benchmark runner accept `--list-implementation=haskell|jazz`.
@@ -211,7 +208,7 @@ For an ordinary timing/allocation comparison, run the same case in both modes:
 ```bash
 for implementation in haskell jazz; do
   cabal bench jazz-bench --enable-optimization=2 --jobs=1 \
-    --benchmark-options="--environment-label=list-$implementation --list-implementation=$implementation --jazz-case=text-processing --pattern=runtime --time-mode=cpu +RTS -T -RTS"
+    --benchmark-options="--environment-label=list-local --list-implementation=$implementation --jazz-case=text-processing --pattern=runtime --time-mode=cpu +RTS -T -RTS"
 done
 ```
 
@@ -684,7 +681,7 @@ For an ordinary whole-program comparison while keeping map/filter in Haskell:
 ```bash
 for implementation in haskell jazz; do
   cabal bench jazz-bench --enable-optimization=2 --jobs=1 \
-    --benchmark-options="--environment-label=stdlib-$implementation --stdlib-implementation=$implementation --list-implementation=haskell --jazz-case=text-processing --pattern=whole-program --time-mode=cpu +RTS -T -RTS"
+    --benchmark-options="--environment-label=stdlib-local --stdlib-implementation=$implementation --list-implementation=haskell --jazz-case=text-processing --pattern=whole-program --time-mode=cpu +RTS -T -RTS"
 done
 ```
 

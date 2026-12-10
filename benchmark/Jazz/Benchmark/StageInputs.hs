@@ -18,6 +18,7 @@ where
 
 import Control.DeepSeq (NFData (rnf))
 import Control.Exception (evaluate)
+import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
@@ -34,7 +35,7 @@ import Jazz.Benchmark.ScaleCases
     compilerScaleCaseSource,
   )
 import Jazz.Compiler.BundledPrelude (LibraryImplementations, bundledPreludeSourceFor, selectBundledLibrarySource)
-import Jazz.Compiler.Diagnostics (Diagnostic)
+import Jazz.Compiler.Diagnostics (Diagnostic, isErrorDiagnostic)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
 import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver (PreludeSource (PreludeBundled), buildModuleProgram)
@@ -200,8 +201,10 @@ buildCompilerScaleProgram implementation programCase =
 
 requireCompiledProgram :: BuildResult -> IO CompiledProgram
 requireCompiledProgram (BuildSucceeded compiled) = pure compiled
-requireCompiledProgram (BuildRejected (diagnostic : _)) = failBenchmarkDiagnostic diagnostic
-requireCompiledProgram (BuildRejected []) = fail "rejected benchmark has no diagnostic"
+requireCompiledProgram (BuildRejected diagnostics) =
+  case find isErrorDiagnostic diagnostics of
+    Just diagnostic -> failBenchmarkDiagnostic diagnostic
+    Nothing -> fail "rejected benchmark has no error diagnostic"
 
 runCompilerScaleCase :: LibraryImplementations -> CompilerScaleCase -> IO Text
 runCompilerScaleCase implementation programCase = do

@@ -68,7 +68,10 @@ runProgramCase :: LibraryImplementations -> RuntimeObservationRequest -> Program
 runProgramCase implementation observationRequest programCase = do
   runResult <-
     runModuleGraph
-      (defaultCompilerOptions {compilerPrelude = PreludeBundled (bundledPreludeSourceFor implementation), compilerObservation = observationRequest})
+      defaultCompilerOptions
+        { compilerPrelude = PreludeBundled (bundledPreludeSourceFor implementation),
+          compilerObservation = observationRequest
+        }
       disabledRuntimeHost
       (programCaseResolutionConfig programCase)
       (programCaseEntryModulePath programCase)
