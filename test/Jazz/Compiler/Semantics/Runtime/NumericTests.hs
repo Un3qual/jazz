@@ -50,6 +50,7 @@ numericTests =
     ("Float16 arithmetic preserves target width at runtime", testFloat16ArithmeticPreservesRuntimeWidth),
     ("Float32 arithmetic preserves target width at runtime", testFloat32ArithmeticPreservesRuntimeWidth),
     ("suffixed Float16 and Float32 fractional literals round at runtime", testSuffixedFloat16Float32FractionalLiteralRoundsRuntimeValue),
+    ("narrow conversions round the original value once", testNarrowMidpoints),
     ("Float16 arithmetic overflow produces runtime diagnostic", testFloat16ArithmeticOverflowRuntimeError),
     ("Float64 arithmetic overflow produces runtime diagnostic", testFloat64ArithmeticOverflowRuntimeError),
     ("Float64 comparison and equality evaluate at runtime", testFloat64ComparisonEqualityRuntimeSuccess),
@@ -315,6 +316,27 @@ testSuffixedFloat16Float32FractionalLiteralRoundsRuntimeValue = do
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "(2048.0, 1.0, 1.5)") (runOutput result)
+
+-- Just above each midpoint, rounding through Double would instead choose
+-- the lower, even neighbor. An explicit Float64 conversion keeps that tie.
+testNarrowMidpoints :: IO ()
+testNarrowMidpoints = do
+  result <-
+    runSource
+      SourceIdentity.standaloneSourceFile
+      defaultCompilerOptions
+      disabledRuntimeHost
+      """
+      (1.00048828125f16, 1.00048828125000001f16,
+       1.0000000596046447753906251f32, toFloat32 1.0000000596046447753906251,
+       toInt64 (toFloat32 9007199791611905),
+       0.00000002980232238769531250001f16 == 0.0f16).
+      """
+  assertEqual "midpoint diagnostics" [] (runCompileErrors result <> runRuntimeErrors result)
+  assertEqual
+    "direct target rounding including the smallest subnormal"
+    (Just "(1.0, 1.0009765625, 1.0000001192092896, 1.0, 9007200328482816, False)")
+    (runOutput result)
 
 testFloat16ArithmeticOverflowRuntimeError :: IO ()
 testFloat16ArithmeticOverflowRuntimeError = do

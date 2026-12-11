@@ -179,7 +179,7 @@ testRuntimeValueMatchesLiteral = do
     "different text literal does not match"
     False
     (matchesLiteral (VText "Jazz") (Right (TextAtom "jazz")))
-  let float32Literal = mkFloatLiteral 1.1 (fractionalLiteralToRational (mkFractionalLiteralSource 1 1 1)) NumericFloat32
+  let float32Literal = mkFloatLiteral (fractionalLiteralToRational (mkFractionalLiteralSource 1 1 1)) NumericFloat32
   assertEqual
     "targeted Float32 test value rounds away from source Double"
     False

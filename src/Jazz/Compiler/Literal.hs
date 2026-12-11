@@ -60,45 +60,40 @@ pattern LFloat value overflow target <- FloatLiteral value overflow target
 {-# COMPLETE LAtom, LFloat, LBool #-}
 
 -- Checking consumes the fact and releases exact provenance; earlier syntax stays lazy.
-mkFloatLiteral :: Double -> Rational -> NumericType -> Literal
-mkFloatLiteral value exact target =
-  FloatLiteral value overflow target
+mkFloatLiteral :: Rational -> NumericType -> Literal
+mkFloatLiteral exact target = FloatLiteral value overflow target
   where
+    -- Check the authored number before rounding. Demand the stored value
+    -- on success so the checked literal releases its exact input.
     overflow = case numericTypeFloatMax target of
-      Just limit
-        | isNaN value || isInfinite value || abs value > limit || abs exact > toRational limit ->
-            Just limit
-      _ -> Nothing
+      Just limit | abs exact > toRational limit -> Just limit
+      _ -> value `seq` Nothing
+    value = case target of
+      NumericFloat16 -> roundFloat16 exact
+      NumericFloat32 -> realToFrac (fromRational exact :: Float)
+      _ -> fromRational exact
 
--- | Floating values have one representation after width-specific rounding.
+-- | Narrow an already represented floating value.
 roundFloatTarget :: NumericType -> Double -> Double
 roundFloatTarget targetType value
-  | isNaN value || isInfinite value = value
+  | value == 0 || isNaN value || isInfinite value = value
   | otherwise = case targetType of
       NumericFloat16 -> roundFloat16 value
       NumericFloat32 -> realToFrac (realToFrac value :: Float)
       _ -> value
 
-roundFloat16 :: Double -> Double
+-- The exponent only selects the binary16 spacing. Round the original input
+-- to that grid so a decimal just above a midpoint cannot become a tie.
+-- Subnormals have fixed spacing 2^-24, normals have 11 significant bits.
+roundFloat16 :: (RealFrac a) => a -> Double
 roundFloat16 value
-  | value == 0 = value
-  | magnitude < (halfMinSubnormal / 2.0) = withSign 0
-  | magnitude < halfMinNormal =
-      withSign (fromInteger (round (magnitude / halfMinSubnormal) :: Integer) * halfMinSubnormal)
-  | otherwise =
-      let exponentValue = floor (logBase 2 magnitude) :: Int
-          unit = 2.0 ** fromIntegral (exponentValue - 10)
-          roundedMagnitude = fromInteger (round (magnitude / unit) :: Integer) * unit
-       in withSign (min float16MaxFinite roundedMagnitude)
+  | value < 0 = negate rounded
+  | otherwise = rounded
   where
     magnitude = abs value
-    float16MaxFinite = 65504.0 :: Double
-    halfMinNormal = 2.0 ** (-14.0 :: Double)
-    halfMinSubnormal = 2.0 ** (-24.0 :: Double)
-    withSign roundedMagnitude =
-      if value < 0
-        then negate roundedMagnitude
-        else roundedMagnitude
+    scale = max (-24) (exponent (realToFrac magnitude :: Double) - 11)
+    unit = encodeFloat 1 scale :: Double
+    rounded = encodeFloat (round (magnitude / realToFrac unit)) scale
 
 -- | Recover an integer only when it exactly equals the represented finite value.
 floatIntegralValue :: Double -> Maybe Integer

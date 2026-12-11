@@ -40,7 +40,7 @@ import Jazz.Compiler.Diagnostics (SourceSpan (..))
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Invariant (requireInvariant)
-import Jazz.Compiler.Literal (Literal (..), roundFloatTarget)
+import Jazz.Compiler.Literal (Literal (..))
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), renderModulePath, sourceUnitOwnerPath)
 import Jazz.Compiler.Name
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (ClosureCallable, MethodCallable))
@@ -297,7 +297,7 @@ lowerArm context unavailable patternValue guard body = do
 prepareLiteral :: Literal -> PreparedLiteral
 prepareLiteral literal = case literal of
   LInt value -> IntegerConstant value
-  LFloat value _ width -> FloatConstant (roundFloatTarget width value)
+  LFloat value _ _ -> FloatConstant value
   LBool value -> BooleanConstant value
   LChar value -> CharacterConstant value
   LText value -> TextConstant value

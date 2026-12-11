@@ -705,7 +705,7 @@ testSourcePipelineRejectsSourceExactNegativeFloatTargetLiteralOverflow =
   assertSingleDiagnosticContains
     "source-exact negative float-target literal overflow"
     "E2006"
-    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral (-65504.0) literalExact NumericFloat16)))
+    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral literalExact NumericFloat16)))
   where
     literalExact = fractionalLiteralToRational (mkFractionalLiteralSource (-65504) 1 18)
 
@@ -714,7 +714,7 @@ testCorePipelineRejectsTargetedFloat64FractionalLiteralOverflow =
   assertSingleDiagnosticContains
     "targeted Float64 fractional literal overflow"
     "E2006"
-    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral (1 / 0) literalSource NumericFloat64)))
+    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral literalSource NumericFloat64)))
   where
     literalSource =
       fractionalLiteralToRational $
