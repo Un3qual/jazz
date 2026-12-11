@@ -320,33 +320,34 @@ resolveStatement ::
   Syntax.Fixities ->
   ScopeEntry ->
   Resolution ResolvedStatement
-resolveStatement outer environment annotations fixities (ScopeEntry node statement members) = case (statement, members) of
-  (SLet _ name body, [entry]) -> do
-    checkResolution (Syntax.validateBinder fixities name (workLocation node))
-    let target = valueName entry
-        signature = Map.lookup name annotations
-    value <- resolveExpr context environment fixities body
-    tellWarnings (shadowingWarnings (workLocation node) (valueSite entry) (valuePrevious entry) target)
-    signature `seq` pure (ValueStatement (ResolvedBinding node (valueBinder entry) signature value))
-  (SNominal _ (NominalData name parameters constructors), _) -> do
-    checkResolution $ do
-      Syntax.validateDeclarationName name (workLocation node)
-      checkDuplicateNames DuplicateDataParameter $
-        [(identifierText parameter, nameLocation parameter) | parameter <- parameters]
-    values <- traverse resolveConstructor (zip members constructors)
-    pure (NominalStatement (node, NominalData (nominal TypeNamespace name) (map nameMember parameters) values))
-  (SNominal _ (NominalClass name parameter methods parents defaults), _) -> do
-    checkResolution $ Syntax.validateDeclarationName name (workLocation node) >> Syntax.validateClass methods defaults
-    signatures <- traverse resolveClassSignature (zip members methods)
-    let capability = nominal CapabilityNamespace name
-    bodies <- censor withoutStrictReferences (traverse resolveMethod defaults)
-    pure (NominalStatement (node, NominalClass capability parameter signatures parents bodies))
-  (SNominal _ (NominalImplementation name (arguments, prerequisites) methods), _) -> do
-    checkResolution (Syntax.checkDuplicateMethods DuplicateImplementationMethod methods)
-    bodies <- censor withoutStrictReferences (traverse resolveMethod methods)
-    pure (NominalStatement (node, NominalImplementation name (arguments, prerequisites) bodies))
-  (SExpr _ body, _) -> ExpressionStatement <$> resolveExpr context environment fixities body
-  _ -> checkResolution (Syntax.invalid (workLocation node) SignatureWithoutDeclarationScope)
+resolveStatement outer environment annotations fixities (ScopeEntry node statement members) =
+  case (statement, members) of
+    (SLet _ name body, [entry]) -> do
+      checkResolution (Syntax.validateBinder fixities name (workLocation node))
+      let target = valueName entry
+          signature = Map.lookup name annotations
+      value <- resolveExpr context environment fixities body
+      tellWarnings (shadowingWarnings (workLocation node) (valueSite entry) (valuePrevious entry) target)
+      signature `seq` pure (ValueStatement (ResolvedBinding node (valueBinder entry) signature value))
+    (SNominal _ (NominalData name parameters constructors), _) -> do
+      checkResolution $ do
+        Syntax.validateDeclarationName name (workLocation node)
+        checkDuplicateNames DuplicateDataParameter $
+          [(identifierText parameter, nameLocation parameter) | parameter <- parameters]
+      values <- traverse resolveConstructor (zip members constructors)
+      pure (NominalStatement (node, NominalData (nominal TypeNamespace name) (map nameMember parameters) values))
+    (SNominal _ (NominalClass name parameter methods parents defaults), _) -> do
+      checkResolution $ Syntax.validateDeclarationName name (workLocation node) >> Syntax.validateClass methods defaults
+      signatures <- traverse resolveClassSignature (zip members methods)
+      let capability = nominal CapabilityNamespace name
+      bodies <- censor withoutStrictReferences (traverse resolveMethod defaults)
+      pure (NominalStatement (node, NominalClass capability parameter signatures parents bodies))
+    (SNominal _ (NominalImplementation name (arguments, prerequisites) methods), _) -> do
+      checkResolution (Syntax.checkDuplicateMethods DuplicateImplementationMethod methods)
+      bodies <- censor withoutStrictReferences (traverse resolveMethod methods)
+      pure (NominalStatement (node, NominalImplementation name (arguments, prerequisites) bodies))
+    (SExpr _ body, _) -> ExpressionStatement <$> resolveExpr context environment fixities body
+    _ -> checkResolution (Syntax.invalid (workLocation node) SignatureWithoutDeclarationScope)
   where
     context = outer {nameResolutionSpan = workLocation node}
     owner = nameResolutionSourceOwner context

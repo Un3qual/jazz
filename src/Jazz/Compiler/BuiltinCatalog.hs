@@ -134,7 +134,8 @@ builtinContract symbol = case symbol of
   BuiltinFilter -> ("filter", signature [SemanticFunction a SemanticBool, SemanticList a] (SemanticList a))
   BuiltinHd -> ("hd", unary (SemanticList a) a)
   BuiltinTl -> ("tl", unary (SemanticList a) (SemanticList a))
-  BuiltinConvert source target -> (conversionName source target, unary (SemanticNumeric source) (SemanticNumeric target))
+  BuiltinConvert source target ->
+    (conversionName source target, unary (SemanticNumeric source) (SemanticNumeric target))
   BuiltinListPrependRaw -> ("listPrependRaw", signature [a, SemanticList a] (SemanticList a))
   BuiltinListReverseRaw -> ("listReverseRaw", unary (SemanticList a) (SemanticList a))
   BuiltinCharToUInt32 -> ("charToUInt32", unary SemanticChar (SemanticNumeric NumericUInt32))
@@ -149,7 +150,8 @@ builtinContract symbol = case symbol of
   BuiltinCharToLower -> ("charToLower", unary SemanticChar SemanticChar)
   BuiltinCharToUpper -> ("charToUpper", unary SemanticChar SemanticChar)
   BuiltinTextLength -> ("textLength", unary SemanticText (SemanticNumeric NumericInt64))
-  BuiltinTextUnconsRaw -> ("textUnconsRaw", unary SemanticText (SemanticList (SemanticTuple [SemanticChar, SemanticText])))
+  BuiltinTextUnconsRaw ->
+    ("textUnconsRaw", unary SemanticText (SemanticList (SemanticTuple [SemanticChar, SemanticText])))
   BuiltinTextAppend -> ("textAppend", binary SemanticText SemanticText)
   BuiltinTextAppendChar -> ("textAppendChar", signature [SemanticText, SemanticChar] SemanticText)
   BuiltinTextFromChars -> ("textFromChars", unary (SemanticList SemanticChar) SemanticText)

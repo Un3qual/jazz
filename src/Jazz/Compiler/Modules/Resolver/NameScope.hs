@@ -454,7 +454,7 @@ prepareDeclarations ::
   Bool -> NameResolution -> BoundNames -> NodeId -> [Statement] -> NamePreparation PreparedDeclarations
 prepareDeclarations topLevel context outer scope statements = do
   (prepared, _) <- foldM collect (PreparedDeclarations [] outer Map.empty mempty False, Set.empty) statements
-  lift $ mapM_ (requireBinding prepared) (Map.toList (preparedSignatures prepared))
+  lift $ mapM_ (requireBinding (preparedBindings prepared)) (Map.toList (preparedSignatures prepared))
   pure prepared {preparedEntries = reverse (preparedEntries prepared)}
   where
     collect (prepared, operators) statement = case statement of
@@ -502,7 +502,7 @@ prepareDeclarations topLevel context outer scope statements = do
             declaredOperators
           )
 
-    requireBinding prepared (name, (at, _)) = case Map.lookup (Left (identifierText name)) (preparedBindings prepared) of
+    requireBinding bindings (name, (at, _)) = case Map.lookup (Left (identifierText name)) bindings of
       Just entry
         | declarationScope (valueSite entry) == scope,
           declarationKind (valueSite entry) == ValueDeclaration ->
