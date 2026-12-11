@@ -37,6 +37,7 @@ import Jazz.Compiler.Identity
     ResolvedReference (CapabilityMethodReference),
   )
 import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.LexicalScope (closeBindingUses)
 import Jazz.Compiler.Modules.Identity
   ( ModulePath,
     SourceUnitOwner,
@@ -52,10 +53,10 @@ import Jazz.Compiler.Modules.Interface
 import Jazz.Compiler.Modules.Resolved
   ( ResolvedModule,
     resolvedModuleDeclarations,
-    resolvedModuleExportedBindings,
     resolvedModuleNames,
     resolvedModuleNamesContext,
     resolvedModuleOwner,
+    resolvedModuleReachableUses,
     resolvedModuleRoot,
     resolvedModuleScope,
   )
@@ -121,7 +122,7 @@ checkResolvedModule inputs hidden imported resolved =
           let reports =
                 {-# SCC "jazz-stage:validation" #-}
                 map (applyWarningPolicy settings) $
-                  bindingWarnings settings externalUses hiddenRoot node scope
+                  bindingWarnings settings rootUses hiddenRoot node scope
            in rnf reports `seq`
                 if any isErrorDiagnostic reports
                   then CheckRejected reports
@@ -151,7 +152,9 @@ checkResolvedModule inputs hidden imported resolved =
     owner = resolvedModuleOwner resolved
     settings = compileInputWarningSettings inputs
     hiddenRoot = if hidden then Just node else Nothing
-    externalUses = (<> resolvedModuleExportedBindings resolved) <$> compileInputExternalUses inputs
+    rootUses =
+      closeBindingUses (scopeBindingUses scope) (resolvedModuleReachableUses resolved)
+        <$> compileInputExternalUses inputs
 
 -- Close the semantic scope. Only warning validation needs the late use graph and warning candidates.
 forceScopeStructure :: ResolvedScope -> ()

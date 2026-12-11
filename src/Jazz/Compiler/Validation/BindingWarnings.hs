@@ -24,7 +24,7 @@ import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Catalog (WarningCategory (..))
 import Jazz.Compiler.Diagnostics.Warnings (WarningSettings, isWarningEnabled)
 import Jazz.Compiler.Identity
-import Jazz.Compiler.LexicalScope (closeBindingUses, reachableScopeBindingIds)
+import Jazz.Compiler.LexicalScope (closeBindingUses)
 import Jazz.Compiler.Name (ResolvedName, resolvedNameMemberText)
 
 bindingWarnings ::
@@ -34,16 +34,12 @@ bindingWarnings ::
   NodeId ->
   ResolvedScope ->
   [Diagnostic]
-bindingWarnings settings externalUses hiddenRoot root scope
+bindingWarnings settings rootUses hiddenRoot root scope
   | unused || shadowing = sortWarnings (mapMaybe finish (scopeWarnings scope))
   | otherwise = []
   where
     unused = isWarningEnabled settings UnusedBinding
     shadowing = isWarningEnabled settings ShadowingOuterScope
-    rootUses = fmap closeRoots externalUses
-    closeRoots uses
-      | Set.null uses = Set.empty
-      | otherwise = reachableScopeBindingIds uses scope
     finish warning = case warning of
       ShadowingWarning previous diagnostic
         | shadowing,

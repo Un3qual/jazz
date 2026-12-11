@@ -46,7 +46,6 @@ import Jazz.Compiler.Diagnostics.Catalog (WarningCategory (UnusedBinding))
 import Jazz.Compiler.Diagnostics.Warnings (WarningSettings, applyWarningPolicy, isWarningEnabled)
 import Jazz.Compiler.Identity (ResolvedReference)
 import Jazz.Compiler.Invariant (invariantFailure, requireInvariant)
-import Jazz.Compiler.LexicalScope (reachableScopeBindingIds)
 import Jazz.Compiler.Lowering
 import Jazz.Compiler.Modules.Identity
   ( ModulePath,
@@ -179,13 +178,14 @@ sourceProgram file settings source text initial = do
   unit <- exceptOne (prepareSource (StandaloneInput file) text)
   resolved <- resolve (Resolver.resolveStandaloneModule (preludeNames prepared) unit)
   let inputs = emptyCompileInputs settings
-      used = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
+      used = resolvedModuleReachableUses resolved
+      path = resolvedModulePath resolved
   (ambient, initialized) <-
     compilePrelude lowerScope (inputs {compileInputExternalUses = Just used}) prepared initial
   let Ambient _ imported = ambient
-  (interface, checked) <- compileModule lowerScope inputs False imported resolved initialized
-  let finished = publishModule (resolvedModulePath resolved) interface checked
-  pure (StandaloneSourceUnit (resolvedModulePath resolved), finished)
+  -- Detach the path before lowering so publishing the result cannot retain the resolved tree.
+  (interface, checked) <- path `seq` compileModule lowerScope inputs False imported resolved initialized
+  pure (StandaloneSourceUnit path, publishModule path interface checked)
 
 runBuild ::
   Maybe ProgramLoweringState ->
@@ -297,7 +297,7 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
                   unit
           let scope = resolvedModuleImportScope resolved
               selected = imported <> foldMap (uncurry (dependencyImportInterface scope)) available
-              uses = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
+              uses = resolvedModuleReachableUses resolved
               pending = builtPendingUnused checked >>= applyExternalUses uses
               updated = checked {builtPendingUnused = pending}
               (lower, ready) = case stack of

@@ -17,7 +17,7 @@ module Jazz.Compiler.Modules.Resolved
     resolvedModuleScope,
     resolvedModuleDeclarations,
     resolvedModuleNames,
-    resolvedModuleExportedBindings,
+    resolvedModuleReachableUses,
     resolvedModuleNamesContext,
     resolvedModuleImportScope,
     resolvedModulePath,

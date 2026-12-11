@@ -7,6 +7,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Jazz.Compiler.AST
 import Jazz.Compiler.Identity (BinderId (..), Declaration (..), ResolvedReference (LexicalReference))
+import Jazz.Compiler.LexicalScope (reachableScopeBindingIds)
 import Jazz.Compiler.Modules.Exports (exportTargets)
 import Jazz.Compiler.Modules.Identity (ModuleIdentity, ModulePath, SourceUnitOwner (NamedSourceUnit), moduleIdentityPath)
 import Jazz.Compiler.Modules.ImportScope (ValidatedImportScope)
@@ -19,10 +20,12 @@ data ResolvedModule = ResolvedModule
     storedResolvedModuleScope :: ResolvedScope,
     storedResolvedModuleDeclarations :: [ResolvedNominal],
     storedModuleNames :: ModuleNames,
-    resolvedModuleNamesContext :: NameResolution
+    resolvedModuleNamesContext :: NameResolution,
+    -- Shared by local warnings and Prelude consumers only when requested.
+    resolvedModuleReachableUses :: Set BinderId
   }
 
--- Borrowed ambient lookup inputs are not part of the owned resolution receipt.
+-- Force owned inputs, leaving borrowed lookups and derived warning reachability lazy.
 instance NFData ResolvedModule where
   rnf value =
     rnf
@@ -58,18 +61,16 @@ resolvedModuleNames :: ResolvedModule -> ModuleNames
 resolvedModuleNames = storedModuleNames
 
 -- Anonymous standalone declarations have no external users.
-resolvedModuleExportedBindings :: ResolvedModule -> Set BinderId
-resolvedModuleExportedBindings resolved = case owner of
+exportedBindings :: SourceUnitOwner -> ModuleNames -> Set BinderId
+exportedBindings owner exports = case owner of
   NamedSourceUnit _ ->
     Set.fromList
       [ binder
-      | ModuleTerm declaration _ <- Map.elems (exportTargets (resolvedModuleNames resolved)),
+      | ModuleTerm declaration _ <- Map.elems (exportTargets exports),
         LexicalReference binder@(BinderId (binderOwner, _)) <- [declarationReference declaration],
         binderOwner == owner
       ]
   _ -> Set.empty
-  where
-    owner = resolvedModuleOwner resolved
 
 resolvedModulePath :: ResolvedModule -> ModulePath
 resolvedModulePath = moduleIdentityPath . resolvedModuleIdentity
@@ -83,7 +84,9 @@ moduleFromScope ::
   ModuleNames ->
   ResolvedModule
 moduleFromScope identity names root scope declarations exports =
-  ResolvedModule identity root scope declarations exports names
+  ResolvedModule identity root scope declarations exports names (reachableScopeBindingIds roots scope)
+  where
+    roots = exportedBindings (nameResolutionSourceOwner names) exports
 
 data ResolvedPrelude
   = NoResolvedPrelude
