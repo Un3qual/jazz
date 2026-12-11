@@ -33,7 +33,8 @@ import Data.Void (Void)
 import GHC.Generics (Generic)
 import Jazz.Compiler.CheckedSyntax (CheckedDeclaration, CheckedEvidence, CheckedScope)
 import Jazz.Compiler.Checking
-  ( checkResolvedModule,
+  ( CheckedModule,
+    checkResolvedModule,
     checkedModuleDeclarations,
     checkedModuleEvidence,
     checkedModuleInterface,
@@ -71,31 +72,24 @@ data CompiledModule = CompiledModule
     compiledModuleScope :: !LoweredScope
   }
 
-type ModulePreparation =
+type ModuleLowering =
+  CheckedEvidence -> [CheckedDeclaration] -> CheckedScope Maybe -> State ProgramLoweringState LoweredScope
+
+lowerChecked :: ModuleLowering -> CheckedModule -> State ProgramLoweringState LoweredScope
+lowerChecked lower checked =
+  lower (checkedModuleEvidence checked) (checkedModuleDeclarations checked) (checkedModuleScope checked)
+
+compileResolvedModule ::
   CompileInputs ->
   Bool ->
   DeclarationEnvironment Void ->
   ResolvedModule ->
   State ProgramLoweringState (CheckResult CompiledModule)
-
-compileResolvedModule :: ModulePreparation
-compileResolvedModule = compileResolvedWith lowerScope
-
-compileResolvedWith ::
-  (CheckedEvidence -> [CheckedDeclaration] -> CheckedScope Maybe -> State ProgramLoweringState LoweredScope) ->
-  ModulePreparation
-compileResolvedWith lower inputs hidden imported resolved =
+compileResolvedModule inputs hidden imported resolved =
   case checkResolvedModule inputs hidden imported resolved of
     CheckRejected reports -> pure (CheckRejected reports)
-    CheckComplete reports checked -> do
-      scope <-
-        lower
-          (checkedModuleEvidence checked)
-          (checkedModuleDeclarations checked)
-          (checkedModuleScope checked)
-      pure $
-        CheckComplete reports $
-          CompiledModule (checkedModuleInterface checked) scope
+    CheckComplete reports checked ->
+      CheckComplete reports . CompiledModule (checkedModuleInterface checked) <$> lowerChecked lowerScope checked
 
 -- Solver, frontend and per-module linking work never escape publication.
 data CompiledProgram
@@ -171,7 +165,7 @@ moduleProgram ::
 moduleProgram settings source config entry load initial = do
   prepared <- exceptOne (preparePrelude source)
   (ambient, initialized) <-
-    compilePrelude (compileResolvedWith lowerScopeDefinitions) (emptyCompileInputs settings) prepared initial
+    compilePrelude lowerScopeDefinitions (emptyCompileInputs settings) prepared initial
   finished <- visitModule settings config ambient load Nothing Set.empty [] entry initialized
   pure (NamedSourceUnit entry, finished)
 
@@ -191,9 +185,9 @@ sourceProgram file settings source text initial = do
   let inputs = emptyCompileInputs settings
       used = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
   (ambient, initialized) <-
-    compilePrelude compileResolvedModule (inputs {compileInputExternalUses = used}) prepared initial
+    compilePrelude lowerScope (inputs {compileInputExternalUses = used}) prepared initial
   let Ambient _ imported = ambient
-  (artifact, checked) <- compileModule compileResolvedModule inputs False imported resolved initialized
+  (artifact, checked) <- compileModule lowerScope inputs False imported resolved initialized
   let finished = publishModule (resolvedModulePath resolved) artifact checked
   pure (StandaloneSourceUnit (resolvedModulePath resolved), finished)
 
@@ -222,11 +216,11 @@ resolve action =
     first (: [])
       <$> withCompilerStageResult ModuleResolutionStage (evaluate . rnf) (pure action)
 
-compilePrelude :: ModulePreparation -> CompileInputs -> ResolvedPrelude -> BuildState -> Build (Ambient, BuildState)
-compilePrelude prepare inputs prepared state = case prepared of
+compilePrelude :: ModuleLowering -> CompileInputs -> ResolvedPrelude -> BuildState -> Build (Ambient, BuildState)
+compilePrelude lower inputs prepared state = case prepared of
   NoResolvedPrelude -> pure (Ambient mempty mempty, state)
   ResolvedPrelude bundled resolved -> do
-    (result, checked) <- compileModule prepare inputs bundled mempty resolved state
+    (result, checked) <- compileModule lower inputs bundled mempty resolved state
     case result of
       Nothing -> throwE (buildReports checked)
       Just artifact ->
@@ -237,32 +231,29 @@ compilePrelude prepare inputs prepared state = case prepared of
 
 -- Only public facts and successful code escape; no whole-interface deep force.
 compileModule ::
-  ModulePreparation ->
+  ModuleLowering ->
   CompileInputs ->
   Bool ->
   DeclarationEnvironment Void ->
   ResolvedModule ->
   BuildState ->
   Build (Maybe ModuleArtifact, BuildState)
-compileModule prepare inputs hidden imported resolved state = lift $
+compileModule lower inputs hidden imported resolved state = lift $
   withCompilerStageResult ModuleCompilationStage (evaluate . forceReceipt) $ do
-    let (result, emission) = case builtLowering state of
-          Nothing ->
-            ( (\checked -> ModuleArtifact (checkedModuleInterface checked) Nothing)
-                <$> checkResolvedModule inputs hidden imported resolved,
-              Nothing
-            )
-          Just lowering ->
-            let (compiled, nextLowering) = runState (prepare inputs hidden imported resolved) lowering
-             in (toArtifact <$> compiled, Just nextLowering)
+    let result = checkResolvedModule inputs hidden imported resolved
         reports = checkDiagnostics result
-        next = state {builtLowering = emission, builtDiagnosticsRev = reports : builtDiagnosticsRev state}
+        next = state {builtDiagnosticsRev = reports : builtDiagnosticsRev state}
     rnf reports `seq` case result of
       CheckRejected _ -> pure (Nothing, next)
-      CheckComplete _ artifact ->
-        maybe () forceLinks (artifactScope artifact) `seq` pure (Just artifact, next)
+      CheckComplete _ checked -> do
+        let (emitted, emission) = case builtLowering state of
+              Nothing -> (Nothing, Nothing)
+              Just initial ->
+                let (scope, final) = runState (lowerChecked lower checked) initial
+                 in (Just scope, Just final)
+            artifact = ModuleArtifact (checkedModuleInterface checked) emitted
+        maybe () forceLinks emitted `seq` artifact `seq` pure (Just artifact, next {builtLowering = emission})
   where
-    toArtifact (CompiledModule interface scope) = ModuleArtifact interface (Just scope)
     forceLinks emitted =
       rnf
         ( loweredScopeBoundReferences emitted,
@@ -320,10 +311,8 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
                         dependencyImportInterface scope dependency (artifactInterface value)
                     )
                     available
-          let prepare = case stack of
-                [] -> compileResolvedModule
-                _ -> compileResolvedWith lowerScopeDefinitions
-          (artifact, finished) <- compileModule prepare (emptyCompileInputs settings) False selected resolved checked
+          let lower = if null stack then lowerScope else lowerScopeDefinitions
+          (artifact, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved checked
           pure (publishModule path artifact finished)
   where
     childActive = Set.insert path active

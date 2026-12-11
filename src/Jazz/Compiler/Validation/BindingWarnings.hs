@@ -23,23 +23,25 @@ bindingWarnings ::
   NodeId ->
   ResolvedScope ->
   [Diagnostic]
-bindingWarnings settings externalUses hiddenRoot root scope =
-  sortWarnings (mapMaybe finish (scopeWarnings scope))
+bindingWarnings settings externalUses hiddenRoot root scope
+  | unused || shadowing = sortWarnings (mapMaybe finish (scopeWarnings scope))
+  | otherwise = []
   where
-    rootId = root
+    unused = isWarningEnabled settings UnusedBinding
+    shadowing = isWarningEnabled settings ShadowingOuterScope
     rootUses
       | Set.null externalUses = Set.empty
       | otherwise = reachableScopeBindingIds externalUses scope
     finish warning = case warning of
       ShadowingWarning previous diagnostic
-        | isWarningEnabled settings ShadowingOuterScope,
+        | shadowing,
           declarationKind previous /= ParameterDeclaration,
           Just (declarationScope previous) /= hiddenRoot ->
             Just diagnostic
         | otherwise -> Nothing
       UnusedWarning warningScope binder diagnostic
-        | isWarningEnabled settings UnusedBinding,
-          not (warningScope == rootId && (Just rootId == hiddenRoot || Set.member binder rootUses)) ->
+        | unused,
+          not (warningScope == root && (Just root == hiddenRoot || Set.member binder rootUses)) ->
             Just diagnostic
         | otherwise -> Nothing
 

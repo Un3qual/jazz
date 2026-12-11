@@ -153,14 +153,12 @@ checkResolvedModule inputs hidden imported resolved =
     hiddenRoot = if hidden then Just node else Nothing
     externalUses = compileInputExternalUses inputs <> resolvedModuleExportedBindings resolved
 
--- Close owned scope views, without walking shared constructor inventories or bodies.
+-- Close the semantic scope. Only warning validation needs the late use graph and warning candidates.
 forceScopeStructure :: ResolvedScope -> ()
 forceScopeStructure scope =
   foldr forceGroup () (scopeGroups scope) `seq`
     foldr seq () (scopeSteps scope) `seq`
-      foldr seq () (scopeResult scope) `seq`
-        rnf (scopeBindingUses scope, scopeReachableUses scope) `seq`
-          foldr seq () (scopeWarnings scope)
+      foldr seq () (scopeResult scope)
   where
     forceGroup (BindingGroup _ members) rest = foldr seq rest members
 
