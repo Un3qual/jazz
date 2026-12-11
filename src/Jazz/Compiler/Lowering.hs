@@ -176,7 +176,7 @@ prepareSelection unavailable at reference proof proofs = do
     then do
       address <- lift $ State.state $ \(LocalLowering program bindings) ->
         let next = nextSelectedAddress program
-            binding = SelectionCode (Code at instruction) Nothing references
+            binding = BindingCode (Code at instruction) Selection references
             allocated = program {nextSelectedAddress = next - 1}
          in (next, LocalLowering allocated ((next, binding) : bindings))
       tell (IntSet.singleton address)
@@ -374,16 +374,14 @@ prepareBinding context binding = do
   ((executable, references), selected) <-
     prepareLocal (prepareExpression context IntSet.empty (Just label) 1 (checkedBindingBody binding))
   bindings <- traverse prepareParameter (zip [0 ..] (checkedIncomingEvidence binding))
-  let parameters = case bindings of
-        [] -> Nothing
-        _ -> Just bindings
-      parametersSet = foldMap (IntSet.fromList . map fst) parameters
+  let mode = maybe Ordinary WithDictionaries (NonEmpty.nonEmpty bindings)
+      parametersSet = IntSet.fromList (map fst bindings)
       selectedSet = IntSet.fromList (map fst selected)
       captures = (references <> foldMap (bindingCaptures . snd) selected) IntSet.\\ selectedSet
       retained = case selected of
         [] -> executable
         _ -> Code (codeLocation executable) (Block (ScopeCode selected [] [] executable))
-  pure (BindingCode retained parameters (captures IntSet.\\ parametersSet))
+  pure (BindingCode retained mode (captures IntSet.\\ parametersSet))
   where
     BinderId (owner, _) = checkedBinder binding
     label = renderName (runtimeDefinitionName owner (checkedBindingName binding))

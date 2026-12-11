@@ -71,23 +71,22 @@ data ScopeRecipe terminal = ScopeCode
   deriving stock (Generic)
   deriving anyclass (NFData)
 
--- Selection recipes share the immutable body/capture representation, while
--- their constructor makes first-demand recursion behavior explicit.
-data BindingCode
-  = BindingCode
-      { bindingBody :: Code,
-        bindingDictionaries :: Maybe DictionaryParameters,
-        bindingCaptures :: IntSet
-      }
-  | SelectionCode
-      { bindingBody :: Code,
-        bindingDictionaries :: Maybe DictionaryParameters,
-        bindingCaptures :: IntSet
-      }
+data BindingCode = BindingCode
+  { bindingBody :: Code,
+    bindingMode :: BindingMode,
+    bindingCaptures :: IntSet
+  }
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-type DictionaryParameters = [(RuntimeAddress, Int)]
+-- Only ordinary bindings can abstract over dictionaries. A selection has
+-- a distinct recursion diagnostic on first demand.
+data BindingMode
+  = Ordinary
+  | Selection
+  | WithDictionaries (NonEmpty (RuntimeAddress, Int))
+  deriving stock (Eq, Generic)
+  deriving anyclass (NFData)
 
 data ActionCode = Initialize RuntimeAddress | Execute Code
   deriving stock (Generic)

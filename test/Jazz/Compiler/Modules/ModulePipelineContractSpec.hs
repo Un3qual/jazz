@@ -803,7 +803,7 @@ testBuiltinAliasStatementScheme = do
   checked <- buildFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { alias = __kernel_convertInt64ToInt8. alias. }")
   let executable = compiledExecutable checked
       bindings = Code.scopeBindings (Code.executableScope executable)
-  assertEqual "concrete aliases need no dictionaries" True (all ((== Nothing) . Code.bindingDictionaries . snd) bindings)
+  assertEqual "concrete aliases need no dictionaries" True (all ((== Code.Ordinary) . Code.bindingMode . snd) bindings)
 
 testSignedBuiltinAliasStatementScheme :: IO ()
 testSignedBuiltinAliasStatementScheme = do

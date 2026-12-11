@@ -7,6 +7,7 @@ import Data.Foldable (traverse_)
 import Data.IORef (atomicModifyIORef', newIORef)
 import qualified Data.IntMap.Lazy as LazyMap
 import qualified Data.IntMap.Strict as IntMap
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import Jazz.Compiler.Diagnostics.Runtime
@@ -40,44 +41,30 @@ allocateScope allocator initial scope =
       pure (reference, value)
 
 bindingEntry :: MemoAllocator -> ExecutionEnv -> BindingCode -> IO RuntimeEntry
-bindingEntry allocator environment binding = case binding of
-  BindingCode body parameters captures -> prepare False body parameters captures
-  SelectionCode body parameters captures -> prepare True body parameters captures
+bindingEntry allocator environment (BindingCode body mode captures) =
+  case mode of
+    Ordinary -> case codeInstruction body of
+      Constant literal -> pure (ValueEntry (preparedLiteralValue literal))
+      Kernel symbol -> pure (ValueEntry (VBuiltin symbol []))
+      _ -> defer RecursiveBindingWithoutValue
+    Selection -> defer $ case codeInstruction body of
+      SupplyDictionaries receiver _ -> receiverCause (IntMap.lookup receiver captured)
+      _ -> RecursiveBindingWithoutValue
+    WithDictionaries incoming -> do
+      cache <- newMemoOwner allocator
+      pure
+        DictionaryFunction
+          { recipeMemo = cache,
+            recipeParameters = NonEmpty.toList incoming,
+            recipeBody = body,
+            recipeEnvironment = captured
+          }
   where
-    -- Destructure once so deferred recipes retain fields, not selector thunks.
-    prepare selected body parameters captures =
-      let captured = IntMap.restrictKeys environment captures
-          recipe diagnostic =
-            DeferredRecipe
-              { deferredRecursionDiagnostic = diagnostic,
-                deferredExpression = body,
-                deferredEnvironment = captured
-              }
-          -- Inspect only the capture projection; diagnostics must not keep a scope.
-          recursionDiagnostic = case codeInstruction body of
-            SupplyDictionaries receiver _ ->
-              runtimeDiagnostic (receiverCause (IntMap.lookup receiver captured))
-            _ -> runtimeDiagnostic RecursiveBindingWithoutValue
-       in case parameters of
-            Nothing
-              | Constant literal <- codeInstruction body -> pure (ValueEntry (preparedLiteralValue literal))
-              | Kernel symbol <- codeInstruction body -> pure (ValueEntry (VBuiltin symbol []))
-            Nothing -> do
-              cell <-
-                newCell $!
-                  recipe $
-                    if selected then recursionDiagnostic else runtimeDiagnostic RecursiveBindingWithoutValue
-              pure (DeferredEntry cell)
-            Just incoming -> do
-              cache <- newMemoOwner allocator
-              pure
-                ( DictionaryFunction
-                    { recipeMemo = cache,
-                      recipeParameters = incoming,
-                      recipeBody = body,
-                      recipeEnvironment = captured
-                    }
-                )
+    -- Deferred diagnostics may retain the capture projection, never the whole scope.
+    captured = IntMap.restrictKeys environment captures
+    defer cause = do
+      cell <- newCell $! DeferredRecipe (runtimeDiagnostic cause) body captured
+      pure (DeferredEntry cell)
     receiverCause :: Maybe RuntimeEntry -> RuntimeErrorCause
     receiverCause (Just (AnnotatedEntry _ inner)) = receiverCause (Just inner)
     receiverCause (Just DictionaryFunction {}) = RecursiveDictionaryWithoutValue

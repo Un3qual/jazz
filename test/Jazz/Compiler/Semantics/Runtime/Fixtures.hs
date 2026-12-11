@@ -232,7 +232,7 @@ buildScope (Context owner outer origin stage) statements = do
           LetFixture name at body -> do
             (value, captures) <- listen (buildExpression (Context owner next (Just (identifierText name)) 1) body)
             let address = sites Map.! fixtureValueName name
-                binding = BindingCode (value {codeLocation = at}) Nothing captures
+                binding = BindingCode (value {codeLocation = at}) Ordinary captures
             pure ((address, binding) : bindings, declarations, Initialize address : actions, next)
           DataFixture constructors ->
             pure (bindings, [Constructor (sites Map.! target name) (RuntimeConstructorShape (target name) arity) | (name, arity) <- constructors] <> declarations, actions, next)
