@@ -29,6 +29,7 @@ import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
 import Jazz.Compiler.Driver (CompilerOptions (..), compileErrors, compileSource, defaultCompilerOptions)
 import Jazz.Compiler.Identity (selectedName)
 import Jazz.Compiler.Lowering (initialLoweringState, loweredScopeCode)
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Identity (mkSourceFile, moduleIdentity, standaloneModulePath)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Modules.Resolved (importedModule, resolvedModuleDeclarations, resolvedModuleScope)
@@ -42,9 +43,7 @@ import qualified Jazz.Compiler.Runtime.Executable as Code
 import Jazz.Compiler.SourceSpan (mkSourcePath, pointSpan, rangeSpan, sourcePathFilePath, sourceSpanSortKey)
 import Jazz.Compiler.SourceUnit (prepareSourceUnit, sourceUnitImports)
 import Jazz.TestCore
-  ( CompiledModule (..),
-    SourceEntry (..),
-    compileResolvedModule,
+  ( SourceEntry (..),
     resolveFixture,
     resolveParsedModule,
     resolveSourceFixture,

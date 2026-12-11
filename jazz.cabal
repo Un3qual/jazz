@@ -436,7 +436,9 @@ test-suite module-exports-spec
 
 test-suite module-pipeline-contract-spec
   import: test-common
-  other-modules: Jazz.Compiler.NominalFixtures
+  other-modules:
+      Jazz.Compiler.ModuleInspection
+      Jazz.Compiler.NominalFixtures
   type: exitcode-stdio-1.0
   main-is: Jazz/Compiler/Modules/ModulePipelineContractSpec.hs
 
@@ -474,7 +476,9 @@ test-suite source-ranges-spec
   import: test-common
   build-depends: megaparsec >= 9 && < 10
   type: exitcode-stdio-1.0
-  other-modules: Jazz.Compiler.Parser.TestSupport
+  other-modules:
+      Jazz.Compiler.ModuleInspection
+      Jazz.Compiler.Parser.TestSupport
   main-is: Jazz/Compiler/Parser/SourceRangesSpec.hs
 
 test-suite expression-parser-spec
@@ -625,6 +629,7 @@ test-suite runtime-semantics-spec
   build-depends: deepseq >= 1.5 && < 1.6
   other-modules:
       Jazz.TestRuntime
+      Jazz.Compiler.ModuleInspection
       Jazz.Compiler.Semantics.Runtime.CapabilitiesTests
       Jazz.Compiler.Semantics.Runtime.ControlFlowTests
       Jazz.Compiler.Semantics.Runtime.Fixtures

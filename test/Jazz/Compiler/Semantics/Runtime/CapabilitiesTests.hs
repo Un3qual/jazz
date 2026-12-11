@@ -48,6 +48,7 @@ import Jazz.Compiler.Identity
   )
 import Jazz.Compiler.Invariant (CompilerInvariantViolation)
 import Jazz.Compiler.Lowering
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Name (mkIdentifier)
@@ -76,7 +77,7 @@ import Jazz.Compiler.Semantics.Runtime.ResolvedFixture
 import Jazz.Compiler.Semantics.Runtime.Shared
 import Jazz.Compiler.SourceSpan (pointSpan)
 import Jazz.Compiler.TypeInference.Evidence
-import Jazz.TestCore (CompiledModule (..), compileResolvedModule, resolveSourceFixture)
+import Jazz.TestCore (resolveSourceFixture)
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,

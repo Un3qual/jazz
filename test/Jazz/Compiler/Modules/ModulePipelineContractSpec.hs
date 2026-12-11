@@ -80,6 +80,7 @@ import Jazz.Compiler.Driver
 import Jazz.Compiler.Identity (BinderId (..), CapabilityId (..), Declaration (..), ResolvedBinder (..), ResolvedReference (..), binderIdentity, selectedReference)
 import Jazz.Compiler.Invariant (CompilerInvariantViolation, invariantFailure)
 import Jazz.Compiler.Lowering
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Compiler
   ( BuildResult (..),
     CompiledProgram,
@@ -178,9 +179,7 @@ import Jazz.Compiler.TypeRepresentation
     SemanticType (..),
   )
 import Jazz.TestCore
-  ( CompiledModule (..),
-    SourceEntry (..),
-    compileResolvedModule,
+  ( SourceEntry (..),
     moduleReferences,
     resolveModuleFixture,
     sourceEntries,
