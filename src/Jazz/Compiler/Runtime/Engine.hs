@@ -32,7 +32,8 @@ evaluateScope ::
   IO (Either RuntimeControl (Maybe RuntimeValue), RuntimeObservationState)
 evaluateScope allocator initialObservation host initial scope = do
   environment <- allocateScope allocator initial scope
-  runEvaluationMachine allocator host initialObservation (scopeMachine environment (scopeActions scope) (scopeFinal scope))
+  let machine = scopeMachine environment (scopeActions scope) (scopeFinal scope)
+  runEvaluationMachine allocator host initialObservation machine
 
 -- The sole execution loop owns pending cell completion and interruption cleanup.
 -- Cell transitions are masked so every started cell is present in a cleanup

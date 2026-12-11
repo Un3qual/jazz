@@ -26,14 +26,11 @@ import Jazz.Compiler.AST
 import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics (SourceSpan (..), diagnosticPrimarySpan, qualifySourceSpan, sourceSpanEnd, sourceSpanStart)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
-import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver (CompilerOptions (..), compileErrors, compileSource, defaultCompilerOptions)
 import Jazz.Compiler.Identity (selectedName)
 import Jazz.Compiler.Lowering (initialLoweringState, loweredScopeCode)
-import Jazz.Compiler.Modules.Compiler (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Identity (mkSourceFile, moduleIdentity, standaloneModulePath)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
-import Jazz.Compiler.Modules.Interface (emptyCompileInputs)
 import Jazz.Compiler.Modules.Resolved (importedModule, resolvedModuleDeclarations, resolvedModuleScope)
 import Jazz.Compiler.Modules.Resolver.Imports (validateImportBindings)
 import Jazz.Compiler.Name (renderName)
@@ -44,7 +41,15 @@ import Jazz.Compiler.Prelude (PreludeSource (..))
 import qualified Jazz.Compiler.Runtime.Executable as Code
 import Jazz.Compiler.SourceSpan (mkSourcePath, pointSpan, rangeSpan, sourcePathFilePath, sourceSpanSortKey)
 import Jazz.Compiler.SourceUnit (prepareSourceUnit, sourceUnitImports)
-import Jazz.TestCore (SourceEntry (..), resolveFixture, resolveParsedModule, resolveSourceFixture, sourceEntries)
+import Jazz.TestCore
+  ( CompiledModule (..),
+    SourceEntry (..),
+    compileResolvedModule,
+    resolveFixture,
+    resolveParsedModule,
+    resolveSourceFixture,
+    sourceEntries,
+  )
 import Jazz.TestHarness (assertContains, assertEqual, assertRight, failTest, firstSecondarySpan, noPreludeOptions, runTestSuite)
 
 main :: IO ()
@@ -218,7 +223,7 @@ patternRangePropagation = do
         _ -> []
   assertRight "resolve alternative ranges" (resolveSourceFixture source) $ \resolved -> do
     assertEqual "resolved pattern ranges" expected (spans resolved)
-    case evalState (compileResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved) initialLoweringState of
+    case evalState (compileResolvedModule mempty resolved) initialLoweringState of
       CheckComplete _ _ -> pure ()
       CheckRejected diagnostics -> fail (show diagnostics)
   let unreachable =
@@ -253,7 +258,7 @@ lowerAndAnalyze = assertRight "parse" (parseSourceUnit "[1,\n 2].") $ \surface -
         _ -> []
       check locations resolved = do
         assertEqual "resolved ranges" locations (spans resolved)
-        case evalState (compileResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved) initialLoweringState of
+        case evalState (compileResolvedModule mempty resolved) initialLoweringState of
           CheckComplete _ artifact -> assertEqual "executable ranges" locations (executableSpans artifact)
           CheckRejected diagnostics -> fail (show diagnostics)
   check expected (resolveFixture surface)

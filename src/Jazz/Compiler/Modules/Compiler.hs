@@ -12,8 +12,7 @@ module Jazz.Compiler.Modules.Compiler
     CompiledProgram,
     compiledExecutable,
     compiledDiagnostics,
-    CompiledModule (..),
-    compileResolvedModule,
+    lowerChecked,
   )
 where
 
@@ -69,29 +68,12 @@ import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceUnit
 import Jazz.Compiler.Validation.BindingWarnings (PendingUnused, applyExternalUses, pendingUnused, remainingWarnings)
 
-data CompiledModule = CompiledModule
-  { compiledModuleInterface :: !ModuleInterface,
-    compiledModuleScope :: !LoweredScope
-  }
-
 type ModuleLowering =
   CheckedEvidence -> [CheckedDeclaration] -> CheckedScope Maybe -> State ProgramLoweringState LoweredScope
 
 lowerChecked :: ModuleLowering -> CheckedModule -> State ProgramLoweringState LoweredScope
 lowerChecked lower checked =
   lower (checkedModuleEvidence checked) (checkedModuleDeclarations checked) (checkedModuleScope checked)
-
-compileResolvedModule ::
-  CompileInputs ->
-  Bool ->
-  DeclarationEnvironment Void ->
-  ResolvedModule ->
-  State ProgramLoweringState (CheckResult CompiledModule)
-compileResolvedModule inputs hidden imported resolved =
-  case checkResolvedModule inputs hidden imported resolved of
-    CheckRejected reports -> pure (CheckRejected reports)
-    CheckComplete reports checked ->
-      CheckComplete reports . CompiledModule (checkedModuleInterface checked) <$> lowerChecked lowerScope checked
 
 -- Solver, frontend and per-module linking work never escape publication.
 data CompiledProgram
@@ -174,15 +156,15 @@ moduleProgram settings source config entry load initial = do
           | isWarningEnabled settings UnusedBinding ->
               pendingUnused (resolvedModuleRoot resolved) (resolvedModuleScope resolved)
         _ -> Nothing
-  finished <- visitModule settings config ambient load Nothing Set.empty [] entry (initialized {builtPendingUnused = pending})
-  pure (NamedSourceUnit entry, finishPreludeWarnings settings entry finished)
+      ready = initialized {builtPendingUnused = pending}
+  finished <- visitModule settings config ambient load Nothing Set.empty [] entry ready
+  pure (NamedSourceUnit entry, finished)
 
--- Unresolved consumers cannot establish that a Prelude binding is unused.
--- On a complete graph, merge late reports back into the Prelude's source order.
-finishPreludeWarnings :: WarningSettings -> ModulePath -> BuildState -> BuildState
-finishPreludeWarnings settings entry state
+-- Once the entry resolves, every consumer is known, even if checking the
+-- entry subsequently fails. Incomplete graphs never reach this point.
+finishPreludeWarnings :: WarningSettings -> BuildState -> BuildState
+finishPreludeWarnings settings state
   | Just pending <- builtPendingUnused state,
-    Just (Just _) <- Map.lookup entry (builtModules state),
     prelude : modules <- reverse (builtDiagnosticsRev state) =
       let late = map (applyWarningPolicy settings) (remainingWarnings pending)
           reports = sortWarnings (prelude <> late)
@@ -331,11 +313,14 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
                         dependencyImportInterface scope dependency (artifactInterface value)
                     )
                     available
-          let lower = if null stack then lowerScope else lowerScopeDefinitions
-          (artifact, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved checked
           let uses = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
-              pending = builtPendingUnused finished >>= applyExternalUses uses
-          pure (publishModule path artifact (finished {builtPendingUnused = pending}))
+              pending = builtPendingUnused checked >>= applyExternalUses uses
+              updated = checked {builtPendingUnused = pending}
+              (lower, ready) = case stack of
+                [] -> (lowerScope, finishPreludeWarnings settings updated)
+                _ -> (lowerScopeDefinitions, updated)
+          (artifact, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved ready
+          pure (publishModule path artifact finished)
   where
     childActive = Set.insert path active
     childStack = (path, at) : stack

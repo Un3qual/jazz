@@ -85,7 +85,7 @@ data BindingMode
   = Ordinary
   | Selection
   | WithDictionaries (NonEmpty (RuntimeAddress, Int))
-  deriving stock (Eq, Generic)
+  deriving stock (Generic)
   deriving anyclass (NFData)
 
 data ActionCode = Initialize RuntimeAddress | Execute Code

@@ -82,10 +82,8 @@ import Jazz.Compiler.Invariant (CompilerInvariantViolation, invariantFailure)
 import Jazz.Compiler.Lowering
 import Jazz.Compiler.Modules.Compiler
   ( BuildResult (..),
-    CompiledModule (..),
     CompiledProgram,
     buildDiagnostics,
-    compileResolvedModule,
   )
 import Jazz.Compiler.Modules.Exports
   ( ModuleExport (..),
@@ -179,7 +177,14 @@ import Jazz.Compiler.TypeRepresentation
     NumericType (NumericInt64),
     SemanticType (..),
   )
-import Jazz.TestCore (SourceEntry (..), moduleReferences, resolveModuleFixture, sourceEntries)
+import Jazz.TestCore
+  ( CompiledModule (..),
+    SourceEntry (..),
+    compileResolvedModule,
+    moduleReferences,
+    resolveModuleFixture,
+    sourceEntries,
+  )
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
@@ -345,8 +350,7 @@ testPreludeEntryExecution = do
 testSingleModuleAnalysis :: IO ()
 testSingleModuleAnalysis = do
   checkedArtifact <- buildFixtureProgram sources
-  let inputs = emptyCompileInputs defaultWarningSettings
-      (factsUnit, entryUnit) =
+  let (factsUnit, entryUnit) =
         evalState
           ( do
               hidden <- inspectModule sources [] "Lib::Hidden"
@@ -375,7 +379,7 @@ testSingleModuleAnalysis = do
     either (fail . show) pure $
       resolveModuleFixture (moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")) [] failingSource
   programDiagnostics <- compileErrors <$> compileGraph (Map.singleton "src/App/Main.jz" failingSource)
-  failedInference <- evaluate $ evalState (compileResolvedModule inputs False mempty failingEntry) initialLoweringState
+  failedInference <- evaluate $ evalState (compileResolvedModule mempty failingEntry) initialLoweringState
   case failedInference of
     CheckRejected _ -> pure ()
     CheckComplete {} -> fail "rejected module published an artifact"
@@ -804,7 +808,9 @@ testBuiltinAliasStatementScheme = do
   checked <- buildFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { alias = __kernel_convertInt64ToInt8. alias. }")
   let executable = compiledExecutable checked
       bindings = Code.scopeBindings (Code.executableScope executable)
-  assertEqual "concrete aliases need no dictionaries" True (all ((== Code.Ordinary) . Code.bindingMode . snd) bindings)
+      ordinary (_, Code.BindingCode _ Code.Ordinary _) = True
+      ordinary _ = False
+  assertEqual "concrete aliases need no dictionaries" True (all ordinary bindings)
 
 testSignedBuiltinAliasStatementScheme :: IO ()
 testSignedBuiltinAliasStatementScheme = do
@@ -1250,7 +1256,7 @@ inspectModule sources dependencies name = do
                 (compiledModuleInterface artifact)
           )
           dependencies
-  result <- compileResolvedModule (emptyCompileInputs defaultWarningSettings) False imported resolved
+  result <- compileResolvedModule imported resolved
   case result of
     CheckComplete _ artifact -> pure (resolved, artifact)
     CheckRejected diagnostics -> error ("inspection fixture rejected: " <> show diagnostics)
@@ -1537,6 +1543,11 @@ testGraphPreludeUses = do
     "unused Prelude promoted in source order"
     [Just "helper", Just "identity"]
     (map diagnosticSubject (compileErrors unused))
+  rejected <- check "if 1 then 2 else 3."
+  assertEqual
+    "a resolved entry retains Prelude diagnostics ahead of its own type error"
+    [Just "helper", Just "identity", Nothing]
+    (map diagnosticSubject (compileErrors rejected))
   incomplete <- check "import Missing. identity 1."
   assertEqual
     "missing import takes precedence"

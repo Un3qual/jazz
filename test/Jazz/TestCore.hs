@@ -4,7 +4,9 @@
 
 -- | Source fixtures use the same normalization and resolution as the driver.
 module Jazz.TestCore
-  ( resolveFixture,
+  ( CompiledModule (..),
+    compileResolvedModule,
+    resolveFixture,
     resolveSourceFixture,
     resolveParsedModule,
     resolveModuleFixture,
@@ -20,6 +22,7 @@ module Jazz.TestCore
   )
 where
 
+import Control.Monad.Trans.State.Strict (State)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -28,13 +31,18 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Void (Void)
 import Jazz.Compiler.AST
+import Jazz.Compiler.Checking (checkResolvedModule, checkedModuleInterface)
+import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
+import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Identity (BinderId, Declaration (..), ResolvedBinder (..), ResolvedReference, declarationBinder, selectedReference)
 import Jazz.Compiler.Literal (PatternLiteral)
+import Jazz.Compiler.Lowering (LoweredScope, ProgramLoweringState, lowerScope)
+import Jazz.Compiler.Modules.Compiler (lowerChecked)
 import Jazz.Compiler.Modules.Exports (ExportTable, ModuleExport, exportTable)
 import Jazz.Compiler.Modules.Identity
-import Jazz.Compiler.Modules.Interface (ModuleInterface, publishModuleInterface)
+import Jazz.Compiler.Modules.Interface (ModuleInterface, emptyCompileInputs, publishModuleInterface)
 import Jazz.Compiler.Modules.Resolved
 import Jazz.Compiler.Modules.Resolver (resolveModule, resolveStandaloneModule, resolveUnit)
 import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
@@ -42,6 +50,20 @@ import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution, ResolutionConte
 import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts)
 import Jazz.Compiler.SemanticFacts (SemanticFactInvariantFailure (MissingExportScheme))
 import Jazz.Compiler.SourceUnit
+
+-- Inspection fixtures keep both products of a single fully lowered unit.
+data CompiledModule = CompiledModule
+  { compiledModuleInterface :: !ModuleInterface,
+    compiledModuleScope :: !LoweredScope
+  }
+
+compileResolvedModule ::
+  DeclarationEnvironment Void -> ResolvedModule -> State ProgramLoweringState (CheckResult CompiledModule)
+compileResolvedModule imported resolved =
+  case checkResolvedModule (emptyCompileInputs defaultWarningSettings) False imported resolved of
+    CheckRejected reports -> pure (CheckRejected reports)
+    CheckComplete reports checked ->
+      CheckComplete reports . CompiledModule (checkedModuleInterface checked) <$> lowerChecked lowerScope checked
 
 fixtureNames :: SourceUnitOwner -> ModuleNames -> NameResolution
 fixtureNames owner ambient =

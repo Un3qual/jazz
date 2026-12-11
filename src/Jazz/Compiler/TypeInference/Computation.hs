@@ -55,7 +55,7 @@ import Control.Monad.Trans.Except (ExceptT (..), mapExceptT, runExceptT, throwE,
 import Control.Monad.Trans.Reader (ReaderT, asks, local, runReaderT)
 import qualified Control.Monad.Trans.State.Strict as State
 import Control.Monad.Trans.Writer.Strict (WriterT (..), mapWriterT, tell)
-import Data.Bifunctor (first)
+import Data.Bifunctor (bimap, first)
 import qualified Data.Map.Strict as Map
 import Data.Sequence (Seq)
 import Data.Text (Text)
@@ -214,7 +214,7 @@ withDiagnosticSpan at = mapCheckDiagnostic (ensurePrimarySpan at)
 
 withDiagnosticContext :: DiagnosticContext -> SourceSpan -> Check a -> Check a
 withDiagnosticContext label at =
-  withExceptT $ \(diagnostic, contexts) -> (ensurePrimarySpan at diagnostic, label : contexts)
+  withExceptT (bimap (ensurePrimarySpan at) (label :))
 {-# INLINE withDiagnosticContext #-}
 
 ensurePrimarySpan :: SourceSpan -> Diagnostic -> Diagnostic
