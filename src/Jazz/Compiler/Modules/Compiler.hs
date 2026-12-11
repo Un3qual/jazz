@@ -61,7 +61,7 @@ import Jazz.Compiler.Modules.Interface
 import Jazz.Compiler.Modules.Resolved
 import qualified Jazz.Compiler.Modules.Resolver as Resolver
 import Jazz.Compiler.Prelude (PreludeSource, preparePrelude)
-import Jazz.Compiler.Profiling (CompilerStage (..), withCompilerStageResult)
+import Jazz.Compiler.Profiling (CompilerStage (..), withCompilerStage, withCompilerStageResult)
 import Jazz.Compiler.Runtime.Executable
 import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..))
 import Jazz.Compiler.SourceRead (SourceRead (..))
@@ -100,17 +100,11 @@ buildDiagnostics :: BuildResult -> [Diagnostic]
 buildDiagnostics (BuildRejected diagnostics) = diagnostics
 buildDiagnostics (BuildSucceeded compiled) = compiledDiagnostics compiled
 
-data ModuleArtifact = ModuleArtifact
-  { artifactInterface :: !ModuleInterface,
-    artifactScope :: !(Maybe LoweredScope)
-  }
-
 data BuildState = BuildState
-  { builtModules :: Map.Map ModulePath (Maybe ModuleArtifact),
+  { builtModules :: Map.Map ModulePath (Maybe ModuleInterface),
     builtOrderRev :: [LoweredScope],
     builtDiagnosticsRev :: [[Diagnostic]],
     builtLowering :: Maybe ProgramLoweringState,
-    builtPrelude :: Maybe LoweredScope,
     builtPendingUnused :: !(Maybe PendingUnused)
   }
 
@@ -138,7 +132,7 @@ diagnoseModuleProgram ::
   (FilePath -> IO SourceRead) ->
   IO [Diagnostic]
 diagnoseModuleProgram settings source config entry load =
-  runBuild Nothing id (\_ _ _ reports -> reports) (moduleProgram settings source config entry load)
+  runBuild Nothing id (\_ reports -> reports) (moduleProgram settings source config entry load)
 
 moduleProgram ::
   WarningSettings ->
@@ -177,7 +171,7 @@ buildSourceProgram file settings source text =
 
 diagnoseSourceProgram :: SourceFile -> WarningSettings -> PreludeSource -> Text -> IO [Diagnostic]
 diagnoseSourceProgram file settings source text =
-  runBuild Nothing id (\_ _ _ reports -> reports) (sourceProgram file settings source text)
+  runBuild Nothing id (\_ reports -> reports) (sourceProgram file settings source text)
 
 sourceProgram :: SourceFile -> WarningSettings -> PreludeSource -> Text -> ProgramBuild
 sourceProgram file settings source text initial = do
@@ -189,19 +183,19 @@ sourceProgram file settings source text initial = do
   (ambient, initialized) <-
     compilePrelude lowerScope (inputs {compileInputExternalUses = Just used}) prepared initial
   let Ambient _ imported = ambient
-  (artifact, checked) <- compileModule lowerScope inputs False imported resolved initialized
-  let finished = publishModule (resolvedModulePath resolved) artifact checked
+  (interface, checked) <- compileModule lowerScope inputs False imported resolved initialized
+  let finished = publishModule (resolvedModulePath resolved) interface checked
   pure (StandaloneSourceUnit (resolvedModulePath resolved), finished)
 
 runBuild ::
   Maybe ProgramLoweringState ->
   ([Diagnostic] -> result) ->
-  (SourceUnitOwner -> BuildState -> ModuleArtifact -> [Diagnostic] -> result) ->
+  (BuildState -> [Diagnostic] -> result) ->
   ProgramBuild ->
   IO result
 runBuild emission rejected completed action =
   either rejected (uncurry (finishProgram rejected completed))
-    <$> runExceptT (action (BuildState Map.empty [] [] emission Nothing Nothing))
+    <$> runExceptT (action (BuildState Map.empty [] [] emission Nothing))
 
 exceptOne :: Either Diagnostic value -> Build value
 exceptOne = except . first (: [])
@@ -225,10 +219,10 @@ compilePrelude lower inputs prepared state = case prepared of
     (result, checked) <- compileModule lower inputs bundled mempty resolved state
     case result of
       Nothing -> throwE (buildReports checked)
-      Just artifact ->
+      Just interface ->
         pure
-          ( Ambient (resolvedModuleNames resolved) (interfaceEnvironment (artifactInterface artifact)),
-            checked {builtPrelude = artifactScope artifact}
+          ( Ambient (resolvedModuleNames resolved) (interfaceEnvironment interface),
+            checked
           )
 
 -- Only public facts and successful code escape; no whole-interface deep force.
@@ -239,30 +233,26 @@ compileModule ::
   DeclarationEnvironment Void ->
   ResolvedModule ->
   BuildState ->
-  Build (Maybe ModuleArtifact, BuildState)
-compileModule lower inputs hidden imported resolved state = lift $
-  withCompilerStageResult ModuleCompilationStage (evaluate . forceReceipt) $ do
+  Build (Maybe ModuleInterface, BuildState)
+compileModule lower inputs hidden imported resolved state@BuildState {builtOrderRev = earlier} = lift $
+  withCompilerStage ModuleCompilationStage $ do
     let result = checkResolvedModule inputs hidden imported resolved
         reports = checkDiagnostics result
         next = state {builtDiagnosticsRev = reports : builtDiagnosticsRev state}
     rnf reports `seq` case result of
       CheckRejected _ -> pure (Nothing, next)
       CheckComplete _ checked -> do
-        let (emitted, emission) = case builtLowering state of
-              Nothing -> (Nothing, Nothing)
-              Just initial ->
-                let (scope, final) = runState (lowerChecked lower checked) initial
-                 in (Just scope, Just final)
-            artifact = ModuleArtifact (checkedModuleInterface checked) emitted
-        maybe () forceLinks emitted `seq` artifact `seq` pure (Just artifact, next {builtLowering = emission})
-  where
-    forceLinks emitted =
-      rnf
-        ( loweredScopeBoundReferences emitted,
-          loweredScopeDefinitionReferences emitted,
-          loweredScopeActionReferences emitted
-        )
-    forceReceipt (artifact, _) = maybe () (\scope -> loweredScopeCode scope `seq` ()) (artifact >>= artifactScope)
+        let interface = checkedModuleInterface checked
+        interface `seq` case builtLowering state of
+          Nothing -> pure (Just interface, next)
+          Just initial -> do
+            let (scope, final) = runState (lowerChecked lower checked) initial
+                links = (loweredScopeBoundReferences scope, loweredScopeRequiredReferences scope)
+            -- The entry is emitted last. Every earlier scope contributes only
+            -- the definitions and actions that lowering actually prepared.
+            loweredScopeCode scope `seq`
+              rnf links `seq`
+                pure (Just interface, next {builtLowering = Just final, builtOrderRev = scope : earlier})
 
 visitModule ::
   WarningSettings ->
@@ -302,25 +292,19 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
                 Resolver.resolveModule
                   facts
                   ( Map.fromList
-                      [(dependency, interfaceNames (artifactInterface value)) | (dependency, value) <- available]
+                      [(dependency, interfaceNames value) | (dependency, value) <- available]
                   )
                   unit
           let scope = resolvedModuleImportScope resolved
-              selected =
-                imported
-                  <> foldMap
-                    ( \(dependency, value) ->
-                        dependencyImportInterface scope dependency (artifactInterface value)
-                    )
-                    available
-          let uses = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
+              selected = imported <> foldMap (uncurry (dependencyImportInterface scope)) available
+              uses = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
               pending = builtPendingUnused checked >>= applyExternalUses uses
               updated = checked {builtPendingUnused = pending}
               (lower, ready) = case stack of
                 [] -> (lowerScope, finishPreludeWarnings settings updated)
                 _ -> (lowerScopeDefinitions, updated)
-          (artifact, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved ready
-          pure (publishModule path artifact finished)
+          (interface, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved ready
+          pure (publishModule path interface finished)
   where
     childActive = Set.insert path active
     childStack = (path, at) : stack
@@ -344,63 +328,50 @@ rememberDependency previous@(spans, dependencies) declaration =
   where
     dependency = importedModule declaration
 
-publishModule :: ModulePath -> Maybe ModuleArtifact -> BuildState -> BuildState
-publishModule path artifact (BuildState modules order reports emission prelude pending) =
-  BuildState
-    (Map.insert path artifact modules)
-    (maybe id (:) (artifact >>= artifactScope) order)
-    reports
-    emission
-    prelude
-    pending
+publishModule :: ModulePath -> Maybe ModuleInterface -> BuildState -> BuildState
+publishModule path result state@BuildState {builtModules = modules} =
+  state {builtModules = Map.insert path result modules}
 
 finishProgram ::
   ([Diagnostic] -> result) ->
-  (SourceUnitOwner -> BuildState -> ModuleArtifact -> [Diagnostic] -> result) ->
+  (BuildState -> [Diagnostic] -> result) ->
   SourceUnitOwner ->
   BuildState ->
   result
 finishProgram rejected completed owner state
   | any isErrorDiagnostic diagnostics = rejected diagnostics
   | otherwise = case Map.lookup entry (builtModules state) of
-      Just (Just entryArtifact)
-        | Left diagnostic <- validateModuleCoherence owner (artifactInterface entryArtifact) ->
+      Just (Just entryInterface)
+        | Left diagnostic <- validateModuleCoherence owner entryInterface ->
             rnf diagnostic `seq` rejected (diagnostics <> [diagnostic])
-        | otherwise -> rnf diagnostics `seq` completed owner state entryArtifact diagnostics
+        | otherwise -> rnf diagnostics `seq` completed state diagnostics
       _ -> invariantFailure "successful compilation has no checked entry"
   where
     entry = sourceUnitOwnerPath owner
     diagnostics = buildReports state
 
-completeExecutable :: SourceUnitOwner -> BuildState -> ModuleArtifact -> [Diagnostic] -> BuildResult
-completeExecutable owner state entryArtifact diagnostics =
-  let ordinary = reverse (builtOrderRev state)
-      prelude = maybeToList (builtPrelude state)
-      entry = requireInvariant "missing executable entry scope" (artifactScope entryArtifact)
-      activePrelude = case owner of
-        StandaloneSourceUnit _ -> builtPrelude state
-        _ -> Nothing
-      lowering = requireInvariant "missing program lowering state" (builtLowering state)
-      executable = assembleProgram (loweringAddresses lowering) activePrelude entry (prelude <> ordinary)
-   in executable `seq` BuildSucceeded (CompiledProgram diagnostics executable)
+completeExecutable :: BuildState -> [Diagnostic] -> BuildResult
+completeExecutable state diagnostics = case builtOrderRev state of
+  [] -> invariantFailure "missing executable entry scope"
+  entry : earlier ->
+    let lowering = requireInvariant "missing program lowering state" (builtLowering state)
+        executable = assembleProgram (loweringAddresses lowering) (reverse earlier) entry
+     in executable `seq` BuildSucceeded (CompiledProgram diagnostics executable)
 
 assembleProgram ::
   Map.Map ResolvedReference RuntimeAddress ->
-  Maybe LoweredScope ->
-  LoweredScope ->
   [LoweredScope] ->
+  LoweredScope ->
   ExecutableProgram
-assembleProgram addresses prelude entry scopes =
-  let code = map loweredScopeCode scopes
+assembleProgram addresses earlier entry =
+  let scopes = earlier <> [entry]
+      code = map loweredScopeCode scopes
       entryCode = loweredScopeCode entry
-      actions = maybe [] (scopeWork . loweredScopeCode) prelude <> scopeActions entryCode
+      actions = concatMap (scopeWork . loweredScopeCode) earlier <> scopeActions entryCode
       final = scopeFinal entryCode
       scope = ScopeCode (concatMap scopeBindings code) (concatMap scopeDeclarations code) actions final
       available = foldMap loweredScopeBoundReferences scopes
-      required =
-        foldMap loweredScopeDefinitionReferences scopes
-          <> foldMap loweredScopeActionReferences prelude
-          <> loweredScopeActionReferences entry
+      required = foldMap loweredScopeRequiredReferences scopes
       missing = required IntSet.\\ available
    in if IntSet.null missing
         then

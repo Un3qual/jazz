@@ -6,8 +6,7 @@ module Jazz.Compiler.Lowering
   ( LoweredScope,
     loweredScopeCode,
     loweredScopeBoundReferences,
-    loweredScopeDefinitionReferences,
-    loweredScopeActionReferences,
+    loweredScopeRequiredReferences,
     ProgramLoweringState,
     initialLoweringState,
     loweringAddresses,
@@ -54,19 +53,16 @@ import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..), EvidenceTerm)
 -- update, the materialized product returned by lowerScope.
 type LoweredScope = LoweredRecipe (Maybe Code)
 
-data LoweredRecipe terminal = LoweredScope (ScopeRecipe terminal) IntSet IntSet IntSet
+data LoweredRecipe terminal = LoweredScope (ScopeRecipe terminal) IntSet IntSet
 
 loweredScopeCode :: LoweredRecipe terminal -> ScopeRecipe terminal
-loweredScopeCode (LoweredScope code _ _ _) = code
+loweredScopeCode (LoweredScope code _ _) = code
 
 loweredScopeBoundReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeBoundReferences (LoweredScope _ references _ _) = references
+loweredScopeBoundReferences (LoweredScope _ references _) = references
 
-loweredScopeDefinitionReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeDefinitionReferences (LoweredScope _ _ references _) = references
-
-loweredScopeActionReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeActionReferences (LoweredScope _ _ _ references) = references
+loweredScopeRequiredReferences :: LoweredRecipe terminal -> IntSet
+loweredScopeRequiredReferences (LoweredScope _ _ references) = references
 
 data ProgramLoweringState = ProgramLoweringState
   { loweringAddresses :: Map ResolvedReference RuntimeAddress,
@@ -202,8 +198,7 @@ prepareExpression context unavailable origin stage expression =
     CheckedBlock statements -> do
       let terminal = prepareExpression context IntSet.empty origin stage (runIdentity (checkedResult statements))
       emitted <- liftAddress (prepareScope context [] statements (PrepareWork terminal))
-      let references = loweredScopeDefinitionReferences emitted <> loweredScopeActionReferences emitted
-      tell (references IntSet.\\ loweredScopeBoundReferences emitted)
+      tell (loweredScopeRequiredReferences emitted IntSet.\\ loweredScopeBoundReferences emitted)
       pure (Block (loweredScopeCode emitted))
   where
     prepare = prepareExpression context unavailable Nothing 1
@@ -335,7 +330,7 @@ prepareScope context nominal scope work = do
   let bindings = selected <> definitions
       bound = IntSet.fromList (map fst bindings <> map declarationAddress nominal)
       required = foldMap (bindingCaptures . snd) bindings <> foldMap declarationCaptures nominal
-  pure (LoweredScope (ScopeCode bindings nominal actions final) bound required workReferences)
+  pure (LoweredScope (ScopeCode bindings nominal actions final) bound (required <> workReferences))
   where
     prepareValue binding =
       (,) <$> prepareAddress (LexicalReference (checkedBinder binding)) <*> prepareBinding context binding
