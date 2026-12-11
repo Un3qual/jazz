@@ -85,16 +85,20 @@ summarizeScope ::
 summarizeScope additional results actions terminal = (free, scope, reachable, definiteCycle)
   where
     -- Only binders in this scope are vertices. Imported and enclosing references add no local edges.
-    components select =
+    components _ [] = []
+    components select [(refs, binding)]
+      | Set.member (bindingId binding) (select refs) = [NECyclicSCC (binding :| [])]
+      | otherwise = [AcyclicSCC binding]
+    components select entries =
       stronglyConnComp
         [ (binding, bindingId binding, Set.toList (select refs))
-        | (refs, binding) <- results
+        | (refs, binding) <- entries
         ]
     group (AcyclicSCC binding) = BindingGroup False (binding :| [])
     group (NECyclicSCC bindings) = BindingGroup True (NonEmpty.sortWith bindingKey bindings)
     scope =
       ResolvedScope
-        { scopeGroups = map group (components lexicalReferences),
+        { scopeGroups = map group (components lexicalReferences results),
           scopeSteps = actions,
           scopeResult = terminal,
           scopeBindingUses = remainingUses,
@@ -116,7 +120,12 @@ summarizeScope additional results actions terminal = (free, scope, reachable, de
     -- capture independent of demand for the late warning graph.
     localBinders = Set.fromList (map (bindingId . snd) results)
     free = withoutCaptureBinders localBinders ((additional <> foldMap fst results) {reachableReferences = reachable})
-    strictComponents = [NonEmpty.sortWith bindingKey members | NECyclicSCC members <- components strictReferences]
+    -- A vertex with no outgoing strict edge cannot belong to a strict cycle.
+    strictEntries = filter (not . Set.null . strictReferences . fst) results
+    strictComponents =
+      [ NonEmpty.sortWith bindingKey members
+      | NECyclicSCC members <- components strictReferences strictEntries
+      ]
     cycleKey = bindingKey . NonEmpty.head
     cycles = IntSet.fromList (map cycleKey strictComponents)
     -- Cycles of unsigned expressions with only internal references and
