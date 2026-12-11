@@ -99,12 +99,10 @@ inferExpression env source = case source of
     let trees = map snd children
     foldr seq () trees `seq`
       pure (SemanticTuple (map (resolveType final . fst) children), checked source (CheckedTuple trees))
-  EApply _ function argument -> do
-    (callable, tree) <- inferExpression env function
-    inferApplication env source callable tree argument
-  EFunction _ slots _ -> do
+  EApply node function argument -> checkApplication env node Nothing function argument
+  EFunction node slots rows -> do
     (arguments, result) <- freshFunctionShape (length slots)
-    tree <- checkFunction env source arguments (ExpectedType result PatternBranchTypeMismatch)
+    tree <- checkFunction env node slots rows arguments (ExpectedType result PatternBranchTypeMismatch)
     target <- gets (\state -> resolveType state (foldr SemanticFunction result arguments))
     pure (target, tree)
   ECase node scrutinee rows -> do
@@ -148,23 +146,14 @@ checkExpression env expected source = case source of
         trees <- zipWithM (checkExpression env . projectExpected expected) targets elements
         foldr seq () trees `seq` pure (checked source (CheckedTuple trees))
       _ -> inferred
-  EApply node function argument -> do
-    (callable, functionTree) <- inferExpression env function
-    state <- get
-    argumentTree <- case resolveTypeHead state callable of
-      SemanticFunction parameter result -> do
-        requireType expected node result
-        checkExpression env (ExpectedType parameter (const (ApplicationTypeMismatch callable))) argument
-      _ -> do
-        (result, tree) <- inferUnknownApplication env node callable argument
-        target <- gets (`resolveType` result)
-        requireType expected node target
-        pure tree
-    pure (checked source (CheckedApply functionTree argumentTree))
-  EFunction node slots _ -> do
+  EApply node function argument -> snd <$> checkApplication env node (Just expected) function argument
+  EFunction node slots rows -> do
     (arguments, result) <- functionShape node expected (length slots)
-    checkFunction env source arguments (projectExpected expected result)
-  ECase {} -> checkCase env expected source
+    checkFunction env node slots rows arguments (projectExpected expected result)
+  ECase node scrutinee rows -> do
+    (argument, value) <- inferExpression env scrutinee
+    rowsChecked <- checkRows env node [argument] expected rows
+    pure (checked source (CheckedCase value rowsChecked))
   EBlock node (ResolvedBlock scope) -> do
     (_, tree) <- checkNestedScope env node (CheckResultAs expected) scope
     pure (checked source (CheckedBlock tree))
@@ -192,29 +181,32 @@ requireType expected at actual =
       (expectedTarget expected)
       actual
 
-inferApplication :: TypeEnv -> Expr 'Resolved -> ExpressionType -> CheckedExpr -> Expr 'Resolved -> Check TypedExpr
-inferApplication env source callable functionTree argument = do
+-- Known results constrain the argument before checking it. An unknown callee
+-- needs the argument first, so only then can we check the result.
+checkApplication ::
+  TypeEnv -> SourceSpan -> Maybe ExpectedType -> Expr 'Resolved -> Expr 'Resolved -> Check TypedExpr
+checkApplication env node expected function argument = do
+  (callable, functionTree) <- inferExpression env function
   state <- get
-  (result, argumentTree) <- case resolveTypeHead state callable of
-    SemanticFunction parameter target -> do
+  let requireResult result = traverse_ (\wanted -> requireType wanted node result) expected
+  (target, argumentTree) <- case resolveTypeHead state callable of
+    SemanticFunction parameter result -> do
+      requireResult result
       tree <- checkExpression env (ExpectedType parameter (const (ApplicationTypeMismatch callable))) argument
-      pure (target, tree)
-    _ -> inferUnknownApplication env (expressionNode source) callable argument
-  target <- gets (`resolveType` result)
-  pure (target, checked source (CheckedApply functionTree argumentTree))
-
--- Synthesize the argument before constraining a callee without a known function shape.
-inferUnknownApplication ::
-  TypeEnv -> SourceSpan -> ExpressionType -> Expr 'Resolved -> Check (ExpressionType, CheckedExpr)
-inferUnknownApplication env node callable argument = do
-  (argumentType, argumentTree) <- inferExpression env argument
-  result <- step freshTypeVar
-  withDiagnosticSpan node $
-    checkRelation
-      (Just (ApplicationTypeMismatch callable argumentType))
-      callable
-      (SemanticFunction argumentType result)
-  pure (result, argumentTree)
+      resolved <- gets (`resolveType` result)
+      pure (resolved, tree)
+    _ -> do
+      (argumentType, tree) <- inferExpression env argument
+      result <- step freshTypeVar
+      withDiagnosticSpan node $
+        checkRelation
+          (Just (ApplicationTypeMismatch callable argumentType))
+          callable
+          (SemanticFunction argumentType result)
+      resolved <- gets (`resolveType` result)
+      requireResult resolved
+      pure (resolved, tree)
+  pure (target, CheckedExpr node (CheckedApply functionTree argumentTree))
 
 -- Functions, cases and their shared row checking.
 
@@ -243,8 +235,15 @@ functionShape node expected arity = shape (expectedTarget expected) arity
           requireType suffix node (foldr SemanticFunction result arguments)
           pure (arguments, result)
 
-checkFunction :: TypeEnv -> Expr 'Resolved -> [ExpressionType] -> ExpectedType -> Check CheckedExpr
-checkFunction environment source@(EFunction node slots rows) arguments expected = do
+checkFunction ::
+  TypeEnv ->
+  SourceSpan ->
+  NonEmpty BinderId ->
+  NonEmpty (MatchRow 'Resolved) ->
+  [ExpressionType] ->
+  ExpectedType ->
+  Check CheckedExpr
+checkFunction environment node slots rows arguments expected = do
   rowsChecked <- checkRows environment node arguments expected rows
   let parameter (binder, patternValue) =
         CheckedParameter binder (patternNode patternValue) $ case patternValue of
@@ -253,15 +252,7 @@ checkFunction environment source@(EFunction node slots rows) arguments expected 
       -- Close the row projection while leaving the parameter nodes lazy.
       patterns = rowPatterns (NonEmpty.head rows)
       parameters = fmap parameter (NonEmpty.zip slots patterns)
-  patterns `seq` pure (checked source (CheckedFunction parameters rowsChecked))
-checkFunction _ _ _ _ = invariantFailure "function checking requires resolved function syntax"
-
-checkCase :: TypeEnv -> ExpectedType -> Expr 'Resolved -> Check CheckedExpr
-checkCase environment expected source@(ECase node scrutinee rows) = do
-  (argument, value) <- inferExpression environment scrutinee
-  rowsChecked <- checkRows environment node [argument] expected rows
-  pure (checked source (CheckedCase value rowsChecked))
-checkCase _ _ _ = invariantFailure "case checking requires resolved case syntax"
+  patterns `seq` pure (CheckedExpr node (CheckedFunction parameters rowsChecked))
 
 checkRows ::
   TypeEnv ->
