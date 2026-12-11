@@ -139,7 +139,7 @@ associateChain root resolveOperand resolveOperator first pairs = do
     -- Only association sees this wrapper; the emitted operand keeps its own span.
     resolveOperandExtent source = case source of
       EGrouped at _ ->
-        EGrouped (maybe id qualifySourceSpan (spanSourcePath root) at) <$> resolveOperand source
+        EGrouped at <$> resolveOperand source
       _ -> resolveOperand source
     ungroup (EGrouped _ operand) = operand
     ungroup operand = operand
@@ -175,7 +175,7 @@ abstract context node kind body = do
       (withoutStrictReferences . withoutCaptureBinders (Set.singleton binder))
       (body (EVar node reference))
   let resolvedRow = MatchRow node (PVariable node parameter :| []) Nothing result
-  pure (EFunction node (binder :| []) mempty (resolvedRow :| []))
+  pure (EFunction node (binder :| []) (resolvedRow :| []))
 
 validateDeclarationName :: Identifier -> SourceSpan -> Either Diagnostic ()
 validateDeclarationName name at =

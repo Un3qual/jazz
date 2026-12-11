@@ -58,6 +58,7 @@ import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Runtime.Observation (RuntimeObservationRequest (..), runtimeObservationOutcome)
 import Jazz.Compiler.Runtime.Outcome (RuntimeOutcome (..))
 import Jazz.Compiler.SourceRead (SourceRead (..))
+import Jazz.Compiler.SourceSpan (mkSourcePath)
 import Jazz.Compiler.SourceUnit (prepareStandaloneUnit, sourceUnitBody)
 import Jazz.ProgramCorpus.Runner
   ( ProgramCaseResult (..),
@@ -172,7 +173,8 @@ runSourcePreparation :: Text -> IO ()
 runSourcePreparation source = do
   tokens <-
     withCompilerStage LexingStage $ do
-      tokenResult <- evaluate (tokenize source)
+      let path = mkSourcePath (SourceIdentity.sourceFilePath SourceIdentity.standaloneSourceFile)
+      tokenResult <- evaluate (tokenize (Just path) source)
       case tokenResult of
         Left diagnostic -> failBenchmarkDiagnostic diagnostic
         Right values -> evaluate (rnf values) >> pure values
@@ -184,7 +186,7 @@ runSourcePreparation source = do
         Right value -> evaluate (rnf value) >> pure value
   withCompilerStage SourcePreparationStage $ do
     let preparedResult = do
-          unit <- prepareStandaloneUnit SourceIdentity.standaloneSourceFile surfaceProgram
+          unit <- prepareStandaloneUnit surfaceProgram
           pure (sourceUnitBody unit)
     case preparedResult of
       Left diagnostic -> failBenchmarkDiagnostic diagnostic

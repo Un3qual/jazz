@@ -33,8 +33,7 @@ instance NFData ResolvedModule where
         storedModuleNames value,
         resolvedModuleOwner value,
         resolvedModuleImportScope value,
-        nameResolutionSpan (resolvedModuleNamesContext value),
-        nameResolutionPath (resolvedModuleNamesContext value)
+        nameResolutionSpan (resolvedModuleNamesContext value)
       )
 
 resolvedModuleOwner :: ResolvedModule -> SourceUnitOwner

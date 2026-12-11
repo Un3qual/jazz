@@ -258,7 +258,7 @@ testEditorFixtureParses =
             </> "fixtures"
             </> "representative.jz"
     source <- TextIO.readFile fixturePath
-    case parseSourceUnit source of
+    case parseSourceUnit Nothing source of
       Left diagnostic ->
         failTest
           ( Text.pack fixturePath

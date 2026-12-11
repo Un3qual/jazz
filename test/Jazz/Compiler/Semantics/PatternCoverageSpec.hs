@@ -6,7 +6,6 @@ module Main (main) where
 import Control.Exception (evaluate, try)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Void (Void)
@@ -906,7 +905,7 @@ guardedArm patternValue = CoverageArm patternValue True (pointSpan 1 1)
 
 -- This one inference-boundary case supplies a deliberately partial import view.
 resolvedPatternCase :: CoveragePattern -> Expr 'Resolved
-resolvedPatternCase _ = ECase node Set.empty subject (MatchRow node (patternValue :| []) Nothing (ELit node (LInt 0)) :| [])
+resolvedPatternCase _ = ECase node subject (MatchRow node (patternValue :| []) Nothing (ELit node (LInt 0)) :| [])
   where
     node = pointSpan 1 1
     subjectName = resolvedAmbientName ValueNamespace (mkIdentifier "subject")

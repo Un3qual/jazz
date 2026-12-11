@@ -16,7 +16,6 @@ import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
-import qualified Data.Set as Set
 import Data.Void (Void)
 import Jazz.Compiler.AST
 import Jazz.Compiler.CheckedSyntax
@@ -46,13 +45,10 @@ import Jazz.Compiler.SemanticDeclarations
     quantifiedScheme,
   )
 import Jazz.Compiler.TypeInference.BindingGroups
-  ( BindingCheck (..),
-    BindingExpectation (..),
+  ( BindingExpectation (..),
     BindingPlan (..),
-    completeComponent,
-    componentBindings,
+    checkComponent,
     plannedName,
-    prepareComponent,
   )
 import Jazz.Compiler.TypeInference.Capabilities
   ( solveRequirements,
@@ -106,15 +102,15 @@ inferExpression env source = case source of
   EApply _ function argument -> do
     (callable, tree) <- inferExpression env function
     inferApplication env source callable tree argument
-  EFunction _ slots _ _ -> do
+  EFunction _ slots _ -> do
     (arguments, result) <- freshFunctionShape (length slots)
     tree <- checkFunction env source arguments (ExpectedType result PatternBranchTypeMismatch)
     target <- gets (\state -> resolveType state (foldr SemanticFunction result arguments))
     pure (target, tree)
-  ECase node constructors scrutinee rows -> do
+  ECase node scrutinee rows -> do
     (argument, value) <- inferExpression env scrutinee
     result <- step freshTypeVar
-    rowsChecked <- checkRows env node constructors [argument] (ExpectedType result PatternBranchTypeMismatch) rows
+    rowsChecked <- checkRows env node [argument] (ExpectedType result PatternBranchTypeMismatch) rows
     target <- gets (`resolveType` result)
     pure (target, checked source (CheckedCase value rowsChecked))
   EBlock node (ResolvedBlock scope) -> do
@@ -165,7 +161,7 @@ checkExpression env expected source = case source of
         requireType expected node target
         pure tree
     pure (checked source (CheckedApply functionTree argumentTree))
-  EFunction node slots _ _ -> do
+  EFunction node slots _ -> do
     (arguments, result) <- functionShape node expected (length slots)
     checkFunction env source arguments (projectExpected expected result)
   ECase {} -> checkCase env expected source
@@ -248,8 +244,8 @@ functionShape node expected arity = shape (expectedTarget expected) arity
           pure (arguments, result)
 
 checkFunction :: TypeEnv -> Expr 'Resolved -> [ExpressionType] -> ExpectedType -> Check CheckedExpr
-checkFunction environment source@(EFunction node slots constructors rows) arguments expected = do
-  rowsChecked <- checkRows environment node constructors arguments expected rows
+checkFunction environment source@(EFunction node slots rows) arguments expected = do
+  rowsChecked <- checkRows environment node arguments expected rows
   let parameter (binder, patternValue) =
         CheckedParameter binder (patternNode patternValue) $ case patternValue of
           PVariable _ selected -> Just (declarationName (binderDeclaration selected))
@@ -261,30 +257,28 @@ checkFunction environment source@(EFunction node slots constructors rows) argume
 checkFunction _ _ _ _ = invariantFailure "function checking requires resolved function syntax"
 
 checkCase :: TypeEnv -> ExpectedType -> Expr 'Resolved -> Check CheckedExpr
-checkCase environment expected source@(ECase node constructors scrutinee rows) = do
+checkCase environment expected source@(ECase node scrutinee rows) = do
   (argument, value) <- inferExpression environment scrutinee
-  rowsChecked <- checkRows environment node constructors [argument] expected rows
+  rowsChecked <- checkRows environment node [argument] expected rows
   pure (checked source (CheckedCase value rowsChecked))
 checkCase _ _ _ = invariantFailure "case checking requires resolved case syntax"
 
 checkRows ::
   TypeEnv ->
   SourceSpan ->
-  Set.Set ResolvedReference ->
   [ExpressionType] ->
   ExpectedType ->
   NonEmpty (MatchRow 'Resolved) ->
   Check (NonEmpty CheckedRow)
-checkRows environment node nameable arguments expected rows = do
+checkRows environment node arguments expected rows = do
   unless (all ((== length arguments) . length . rowPatterns) rows) (invariantFailure "resolved row arity mismatch")
   rowProducts <- traverse checkRow rows
   let completed = NonEmpty.toList rowProducts
   case completed of
     [(_, CoverageArm _ False _, True)] -> pure ()
     _ -> do
-      constructors <- context contextConstructors
-      let inventory = withPatternConstructors nameable constructors
-          site = PatternCoverageSite inventory (combinedType arguments) node [arm | (_, arm, _) <- completed]
+      inventory <- context contextConstructors
+      let site = PatternCoverageSite inventory (combinedType arguments) node [arm | (_, arm, _) <- completed]
       modifyValidation (recordPatternCoverageSite site)
   let trees = fmap (\(row, _, _) -> row) rowProducts
   foldr seq () trees `seq` pure trees
@@ -357,7 +351,7 @@ checkScope initial resultContext scope result = do
         pure (fst <$> terminal, tree, environment)
   where
     checkGroup (environment, products) (BindingGroup recursive members) = do
-      (completed, bindings) <- checkComponent environment recursive members
+      (completed, bindings) <- checkComponent checkBindingValue environment recursive members
       traverse_ typeError (checkInitializationCycles (scopeInitializationCandidates scope) members bindings)
       -- Materialize this component's environment update and checked roots.
       completed `seq`
@@ -380,29 +374,6 @@ inferScopeAction env resultContext value = do
   remaining <- solveRequirements Nothing Map.empty [] captured owned
   emit remaining
   pure typed
-
--- Recursive binding groups and ordinary bodies.
-
--- One owner prepares promises/seeds, checks every body and publishes the completed group.
-checkComponent ::
-  TypeEnv ->
-  Bool ->
-  NonEmpty ResolvedBinding ->
-  Check (TypeEnv, [(NodeId, CheckedBinding)])
-checkComponent environment recursive members = do
-  (component, preparedEnv) <- prepareComponent recursive members environment
-  checkedMembers <-
-    NonEmpty.toList
-      <$> traverse (uncurry (checkMember preparedEnv)) (NonEmpty.zip (componentBindings component) members)
-  completeComponent preparedEnv component checkedMembers
-  where
-    checkMember env plan binding =
-      withDiagnosticContext
-        (CheckingBinding (resolvedNameMemberText (plannedName plan)))
-        (workLocation (plannedSite plan))
-        $ do
-          (value, owned) <- capture (checkBindingValue plan env (resolvedBindingExpression binding))
-          pure (BindingCheck plan value owned)
 
 checkBindingValue :: BindingPlan -> TypeEnv -> Expr 'Resolved -> Check TypedExpr
 checkBindingValue plan env expression =

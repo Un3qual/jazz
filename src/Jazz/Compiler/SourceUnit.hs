@@ -4,7 +4,6 @@ module Jazz.Compiler.SourceUnit
     SourceInput (..),
     prepareSource,
     SourceHeader (..),
-    prepareSourceUnit,
     prepareStandaloneUnit,
     rejectSourceImports,
   )
@@ -22,7 +21,6 @@ import Jazz.Compiler.Diagnostics
     contextualizeParseError,
     mkModuleError,
     qualifyDiagnosticSpans,
-    qualifySourceSpan,
     setDiagnosticPrimarySpan,
   )
 import Jazz.Compiler.Diagnostics.Cause (DuplicateKind (..))
@@ -36,17 +34,17 @@ import Jazz.Compiler.Modules.Exports
     moduleExportSelectorKey,
     moduleExportSelectorNamespace,
     moduleExportSelectorSpan,
-    qualifyLocatedModuleExportName,
-    qualifyModuleExportSelectorSpans,
   )
 import Jazz.Compiler.Modules.Identity
   ( ModuleIdentity (..),
     SourceFile,
+    mkSourceFile,
     moduleIdentity,
     modulePathTextSegments,
     renderModulePath,
     sourceFilePath,
     standaloneModulePath,
+    standaloneSourceFile,
   )
 import Jazz.Compiler.Name
   ( NameNamespace (..),
@@ -56,7 +54,7 @@ import Jazz.Compiler.Name
   )
 import Jazz.Compiler.Operator (isValidUserOperatorSymbol)
 import Jazz.Compiler.Parser (parseSourceUnit)
-import Jazz.Compiler.SourceSpan (mkSourcePath)
+import Jazz.Compiler.SourceSpan (mkSourcePath, sourcePathFilePath, spanSourcePath)
 
 data SourceInput
   = StandaloneInput SourceFile
@@ -67,7 +65,7 @@ data SourceInput
 -- errors; declaration and import diagnostics retain their own codes.
 prepareSource :: SourceInput -> Text -> Either Diagnostic SourceUnit
 prepareSource input source = do
-  surface <- first adapt (parseSourceUnit source)
+  surface <- first adapt (parseSourceUnit (Just path) source)
   case input of
     ModuleInput identity -> do
       unit <- prepareSourceUnit identity surface
@@ -76,7 +74,7 @@ prepareSource input source = do
           setDiagnosticPrimarySpan (sourceUnitSpan unit) $
             mkModuleError (MissingModuleHeader (renderModulePath (moduleIdentityPath identity)))
       pure unit
-    StandaloneInput sourceFile -> prepareStandaloneUnit sourceFile surface >>= withoutImports
+    StandaloneInput _ -> prepareStandaloneUnit surface >>= withoutImports
     PreludeInput identity -> prepareSourceUnit identity surface >>= withoutImports
   where
     withoutImports unit = rejectSourceImports unit >> pure unit
@@ -86,7 +84,8 @@ prepareSource input source = do
       ModuleInput identity ->
         let sourceFile = moduleIdentitySource identity
          in (sourceFile, ModuleParse (sourceFilePath sourceFile))
-    adapt = qualifyDiagnosticSpans (mkSourcePath (sourceFilePath file)) . contextualizeParseError context
+    path = mkSourcePath (sourceFilePath file)
+    adapt = qualifyDiagnosticSpans path . contextualizeParseError context
 
 -- Source identity and validated selections accompany the parsed file body.
 data SourceUnit = SourceUnit
@@ -99,12 +98,12 @@ data SourceUnit = SourceUnit
 
 prepareSourceUnit :: ModuleIdentity -> ParsedSource -> Either Diagnostic SourceUnit
 prepareSourceUnit identity parsed = do
-  first (qualifyDiagnosticSpans path) (validateModuleSelectors parsed)
+  validateModuleSelectors parsed
   case parsedSourceHeader parsed of
     Just header ->
       unless (sourceHeaderPath header == moduleIdentityPath identity) $
         Left $
-          setDiagnosticPrimarySpan (locate (sourceHeaderSpan header)) $
+          setDiagnosticPrimarySpan (sourceHeaderSpan header) $
             mkModuleError $
               ModuleHeaderMismatch
                 (sourceFilePath (moduleIdentitySource identity))
@@ -114,26 +113,12 @@ prepareSourceUnit identity parsed = do
   pure $
     SourceUnit
       identity
-      (fmap qualifyHeader (parsedSourceHeader parsed))
-      (locate (parsedSourceSpan parsed))
-      (map qualifyImport (parsedSourceImports parsed))
+      (parsedSourceHeader parsed)
+      (parsedSourceSpan parsed)
+      (parsedSourceImports parsed)
       (parsedSourceBody parsed)
   where
-    path = mkSourcePath (sourceFilePath (moduleIdentitySource identity))
-    locate = qualifySourceSpan path
     textSegments = NonEmpty.toList . modulePathTextSegments
-    qualifyHeader header =
-      header
-        { sourceHeaderSpan = locate (sourceHeaderSpan header),
-          sourceHeaderExports = map (qualifyModuleExportSelectorSpans path) <$> sourceHeaderExports header
-        }
-    qualifyImport declaration =
-      declaration
-        { moduleImportSpan = locate (moduleImportSpan declaration),
-          importExposure = case importExposure declaration of
-            DeclaredImportOnly names -> DeclaredImportOnly (fmap (qualifyLocatedModuleExportName path) names)
-            exposure -> exposure
-        }
 
 validateModuleSelectors :: ParsedSource -> Either Diagnostic ()
 validateModuleSelectors parsed = do
@@ -182,10 +167,12 @@ validateOperator context at name =
 reject :: SourceSpan -> ModuleErrorCause -> Either Diagnostic ()
 reject at = Left . setDiagnosticPrimarySpan at . mkModuleError
 
-prepareStandaloneUnit :: SourceFile -> ParsedSource -> Either Diagnostic SourceUnit
-prepareStandaloneUnit source surface = prepareSourceUnit (moduleIdentity path source) surface
+-- Parsed inputs already own their file path. Raw parser fixtures have no file.
+prepareStandaloneUnit :: ParsedSource -> Either Diagnostic SourceUnit
+prepareStandaloneUnit surface = prepareSourceUnit (moduleIdentity path file) surface
   where
     path = maybe standaloneModulePath sourceHeaderPath (parsedSourceHeader surface)
+    file = maybe standaloneSourceFile (mkSourceFile . sourcePathFilePath) (spanSourcePath (parsedSourceSpan surface))
 
 rejectSourceImports :: SourceUnit -> Either Diagnostic ()
 rejectSourceImports unit = case sourceUnitImports unit of

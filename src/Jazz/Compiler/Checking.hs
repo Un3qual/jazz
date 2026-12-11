@@ -59,7 +59,7 @@ import Jazz.Compiler.Modules.Resolved
     resolvedModuleRoot,
     resolvedModuleScope,
   )
-import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSourceOwner))
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSourceOwner), patternConstructors)
 import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts, SemanticBinding (MethodTypeBinding))
 import Jazz.Compiler.SemanticFacts
   ( SemanticFactInvariantFailure (MissingExportScheme),
@@ -87,7 +87,7 @@ import Jazz.Compiler.TypeInference.Types
 import Jazz.Compiler.TypeRepresentation (InferenceVariable)
 import Jazz.Compiler.Validation (firstValidationError)
 import Jazz.Compiler.Validation.BindingWarnings (bindingWarnings)
-import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings)
+import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings, withPatternConstructors)
 
 -- The constructor stays private; projections cannot forge or update a completed unit.
 data CheckedModule = CheckedModule !(CheckedScope Maybe) ![CheckedDeclaration] !CheckedEvidence !ModuleInterface
@@ -192,7 +192,7 @@ inferModuleWork inputs names nominal scope =
             (nameResolutionSourceOwner names)
             names
             declarations
-            (constructorInventoryFromBindings preparedEnvironment)
+            (withPatternConstructors (patternConstructors names) (constructorInventoryFromBindings preparedEnvironment))
             Nothing
         action = inferModuleScope preparedEnvironment nominal scope
     (value, wanted, final) <- runCheck context initialCheckState action

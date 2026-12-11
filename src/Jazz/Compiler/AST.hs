@@ -29,7 +29,6 @@ module Jazz.Compiler.AST
     ConstructorAt,
     BinderAt,
     NominalNameAt,
-    PatternConstructorsAt,
     FunctionSlotsAt,
     SourceType,
     SourceSignature,
@@ -82,7 +81,6 @@ import Jazz.Compiler.Identity
     Declaration (..),
     NodeId (..),
     ResolvedBinder (..),
-    ResolvedReference,
     ResolvedWarning,
     SelectedOccurrence,
   )
@@ -119,8 +117,6 @@ type BinderAt phase = At phase Identifier ResolvedBinder
 type NominalNameAt phase = At phase Identifier ResolvedName
 
 type DataParameterAt phase = At phase SurfaceName Identifier
-
-type PatternConstructorsAt phase = At phase () (Set ResolvedReference)
 
 type FunctionSlotsAt phase = At phase () (NonEmpty BinderId)
 
@@ -200,17 +196,13 @@ type role Pattern nominal
 data Expr phase
   = ELit SourceSpan Literal
   | EVar SourceSpan (VariableAt phase)
-  | EFunction
-      SourceSpan
-      (FunctionSlotsAt phase)
-      (PatternConstructorsAt phase)
-      (NonEmpty (MatchRow phase))
+  | EFunction SourceSpan (FunctionSlotsAt phase) (NonEmpty (MatchRow phase))
   | EList SourceSpan [Expr phase]
   | ETuple SourceSpan [Expr phase]
   | EApply SourceSpan (Expr phase) (Expr phase)
   | ETypeApplication SourceSpan (Expr phase) SourceSpan SourceType
   | EIf SourceSpan (Expr phase) (Expr phase) (Expr phase)
-  | ECase SourceSpan (PatternConstructorsAt phase) (Expr phase) (NonEmpty (MatchRow phase))
+  | ECase SourceSpan (Expr phase) (NonEmpty (MatchRow phase))
   | EBlock SourceSpan (Block phase)
   | EGrouped SourceSpan (Expr phase)
   | EOperatorValue SourceSpan SurfaceName
@@ -344,7 +336,6 @@ type FrontendConstraints (c :: Type -> Constraint) phase =
     c (ConstructorAt phase),
     c (BinderAt phase),
     c (NominalNameAt phase),
-    c (PatternConstructorsAt phase),
     c (FunctionSlotsAt phase)
   )
 

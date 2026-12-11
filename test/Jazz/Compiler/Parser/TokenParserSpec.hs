@@ -337,7 +337,7 @@ testQuotedChunkBoundaries = do
       -- λ occupies one source column; 漢 and 🎷 occupy two each.
       endColumn = 9 + 2 * 256 * 5 + Text.length "\"\\n\\u{1F3B7}\\t\""
       source = "\t" <> raw <> " '🎷' next"
-  case tokenizeDetailed source of
+  case tokenizeDetailed Nothing source of
     Left failure -> failTest (Text.pack (show failure))
     Right lexed -> do
       assertEqual

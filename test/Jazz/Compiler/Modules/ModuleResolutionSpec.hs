@@ -59,11 +59,10 @@ import Jazz.Compiler.Name
     identifierText,
     mkIdentifier,
   )
-import Jazz.Compiler.Parser (parseSourceUnit)
 import Jazz.Compiler.Prelude (PreludeSource (PreludeAbsent))
 import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceSpan (pointSpan, qualifySourceSpan, rangeSpan)
-import Jazz.Compiler.SourceUnit (SourceUnit, prepareSourceUnit, sourceUnitImports)
+import Jazz.Compiler.SourceUnit (SourceInput (ModuleInput), prepareSource, sourceUnitImports)
 import Jazz.TestCore (inventoryFixture, resolveModuleFixture)
 import Jazz.TestHarness
   ( NamedTest,
@@ -319,23 +318,6 @@ testModuleReadFailure = do
     load "src/Dependency.jz" = pure (SourceLoaded "module Dependency { value = 1. }")
     load "other/Dependency.jz" = pure (SourceReadFailed "permission denied")
     load _ = pure SourceMissing
-
-prepareImportFixture :: [Text] -> Text -> IO SourceUnit
-prepareImportFixture path source =
-  case parseSourceUnit source of
-    Left diagnostic -> failTest ("invariant fixture parse failed: " <> renderDiagnostic diagnostic)
-    Right surface ->
-      case NonEmpty.nonEmpty (map mkIdentifier path) of
-        Nothing -> failTest "invariant fixture module path must be nonempty"
-        Just pathSegments ->
-          case prepareSourceUnit
-            ( moduleIdentity
-                (mkModulePath pathSegments)
-                (mkSourceFile (Text.unpack (Text.intercalate "/" path) <> ".jz"))
-            )
-            surface of
-            Left diagnostic -> failTest ("invariant fixture lowering failed: " <> renderDiagnostic diagnostic)
-            Right resolvedModule -> pure resolvedModule
 
 testResolvedModuleCarriesExplicitPublicInventory :: IO ()
 testResolvedModuleCarriesExplicitPublicInventory = do
@@ -899,7 +881,8 @@ testResolveDependencyGraph =
 
 testPreservesDeclaredImportsAndDependencyOrder :: IO ()
 testPreservesDeclaredImportsAndDependencyOrder = do
-  lowered <- prepareImportFixture ["App", "Main"] mainSource
+  let identity = moduleIdentity (mkModulePath ("App" :| ["Main"])) (mkSourceFile "App/Main.jz")
+  lowered <- either (failTest . renderDiagnostic) pure (prepareSource (ModuleInput identity) mainSource)
   assertEqual
     "declared imports preserve source spans, aliases, duplicates and selector order"
     expectedImports

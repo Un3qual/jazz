@@ -605,7 +605,7 @@ testAmbiguousCaseArmPipesParsing = do
       Nothing -> failTest "ambiguous case-arm pipe scale case is missing its entry source"
       Just value -> pure value
   surfaceProgram <-
-    case parseSourceUnit source of
+    case parseSourceUnit Nothing source of
       Left diagnostic -> failTest ("ambiguous case-arm pipe source did not parse: " <> Text.pack (show diagnostic))
       Right value -> pure value
   case parsedSourceBody surfaceProgram of
@@ -613,7 +613,7 @@ testAmbiguousCaseArmPipesParsing = do
         bindingNode
         bindingName
         _
-        (ECase _ _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
+        (ECase _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
       ] -> do
         assertEqual "ambiguous case-arm pipe binding" "ambiguousPipe" (identifierText bindingName)
         assertEqual "ambiguous case-arm pipe binding span" (rangeSpan 1 1 1 14) bindingNode
@@ -657,7 +657,7 @@ assertExactTokenCount identifier = do
       Nothing -> failTest (identifier <> " is missing its entry source")
       Just value -> pure value
   tokens <-
-    case tokenize source of
+    case tokenize Nothing source of
       Left diagnostic -> failTest (identifier <> " did not tokenize: " <> Text.pack (show diagnostic))
       Right values -> pure (lexedTokens values)
   assertEqual

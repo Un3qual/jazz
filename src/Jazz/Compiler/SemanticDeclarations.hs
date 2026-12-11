@@ -291,7 +291,7 @@ abstractScheme binders constraints result =
 
 data SchemeConstraint typeValue
   = TypeSchemeConstraint CapabilityId typeValue
-  deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
+  deriving stock (Eq, Foldable, Functor, Generic, Show, Traversable)
   deriving anyclass (NFData)
 
 schemeConstraintIdentity :: SchemeConstraint typeValue -> (CapabilityId, typeValue)

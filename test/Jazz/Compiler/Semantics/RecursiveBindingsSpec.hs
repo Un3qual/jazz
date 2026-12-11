@@ -108,7 +108,7 @@ testRemainingScopeUses = do
       binder = BinderId (owner, NodeId 0)
       node = WorkSite (NodeId 0) (pointSpan 1 1)
       binderPayload = ResolvedBinder (Declaration (LexicalReference binder) (error "unused name")) Nothing
-      function = EFunction (error "unused function node") (error "unused slots") (error "unused constructor view") (error "unused rows")
+      function = EFunction (error "unused function node") (error "unused slots") (error "unused rows")
       fixtureBinding = ResolvedBinding node binderPayload Nothing function
       references = ReferenceSummary Set.empty (error "unused reachability graph") Set.empty mempty
       (_, unused, reachable, _) = summarizeScope (Set.singleton binder) mempty [(references, fixtureBinding)] [] Nothing
@@ -343,7 +343,7 @@ programWork = sourceEntries . resolvedModuleScope . resolveFixture . parsedProgr
 
 parsedProgram :: Text -> ParsedSource
 parsedProgram source =
-  case parseSourceUnit source of
+  case parseSourceUnit Nothing source of
     Left diagnostic -> error (Text.unpack (renderDiagnostic diagnostic))
     Right surface -> surface
 

@@ -834,13 +834,13 @@ testSignedBuiltinAliasStatementScheme = do
 identityDefinitionBinderIds :: Expr 'Resolved -> [BinderId]
 identityDefinitionBinderIds expression =
   case expression of
-    EFunction _ _ _ rows -> foldMap armIds rows
+    EFunction _ _ rows -> foldMap armIds rows
     EList _ values -> foldMap identityDefinitionBinderIds values
     ETuple _ values -> foldMap identityDefinitionBinderIds values
     EApply _ function argument -> identityDefinitionBinderIds function <> identityDefinitionBinderIds argument
     ETypeApplication _ function _ _ -> identityDefinitionBinderIds function
     EIf _ condition whenTrue whenFalse -> foldMap identityDefinitionBinderIds [condition, whenTrue, whenFalse]
-    ECase _ _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
+    ECase _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
     EBlock _ (ResolvedBlock scope) -> scopeIdentityBinderIds scope
     _ -> []
   where

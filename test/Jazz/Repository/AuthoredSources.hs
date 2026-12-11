@@ -57,7 +57,7 @@ readSourceRoot packageRoot role relativeRoot = do
       forM paths $ \path -> do
         source <- TextIO.readFile path
         let relativePath = makeRelative packageRoot path
-        case parseSourceUnit source of
+        case parseSourceUnit Nothing source of
           Left diagnostic ->
             fail
               ( Text.unpack

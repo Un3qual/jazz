@@ -47,7 +47,7 @@ import Jazz.Compiler.Name
 import Jazz.Compiler.OperatorSpelling
   ( isOperatorChar,
   )
-import Jazz.Compiler.SourceSpan (pointSpan, rangeSpan)
+import Jazz.Compiler.SourceSpan (SourcePath, SourceSpan (spanSourcePath), pointSpan, rangeSpan)
 import Jazz.Compiler.TypeRepresentation (NumericType (..))
 import Text.Megaparsec
   ( Parsec,
@@ -119,31 +119,33 @@ data LexedSource = LexedSource
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-tokenize :: Text -> Either Diagnostic LexedSource
-tokenize source =
-  first lexicalFailureDiagnostic (tokenizeDetailed source)
+tokenize :: Maybe SourcePath -> Text -> Either Diagnostic LexedSource
+tokenize path = first lexicalFailureDiagnostic . tokenizeDetailed path
 
-tokenizeDetailed :: Text -> Either LexicalFailure LexedSource
-tokenizeDetailed source =
+tokenizeDetailed :: Maybe SourcePath -> Text -> Either LexicalFailure LexedSource
+tokenizeDetailed path source =
   {-# SCC "jazz-stage:lexing" #-}
   first
-    (lexerFailureFromBundle source)
+    (locateFailure . lexerFailureFromBundle source)
     ( MP.runParser
-        (skipIgnored *> (LexedSource <$> lexerTokens <*> (sourcePosSpan <$> MP.getSourcePos)) <* MP.eof)
+        (skipIgnored *> (LexedSource <$> lexerTokens path <*> end) <* MP.eof)
         "jazz source"
         source
     )
+  where
+    end = located . sourcePosSpan <$> MP.getSourcePos
+    located at = at {spanSourcePath = path}
+    locateFailure failure = failure {lexicalFailureSpan = located (lexicalFailureSpan failure)}
 
-lexerTokens :: LexerParser [Token]
-lexerTokens =
-  MP.many (L.lexeme skipIgnored tokenParser)
+lexerTokens :: Maybe SourcePath -> LexerParser [Token]
+lexerTokens path = MP.many (L.lexeme skipIgnored (tokenParser path))
 
 skipIgnored :: LexerParser ()
 skipIgnored =
   L.space space1 (L.skipLineComment "#") MP.empty
 
-tokenParser :: LexerParser Token
-tokenParser = do
+tokenParser :: Maybe SourcePath -> LexerParser Token
+tokenParser path = do
   start <- MP.getSourcePos
   startOffset <- MP.getOffset
   let !startLine = unPos (MP.sourceLine start)
@@ -185,7 +187,7 @@ tokenParser = do
     Token
       { tokenKind = kind,
         tokenLexeme = raw,
-        tokenSpan = rangeSpan startLine startColumn startLine endColumn
+        tokenSpan = (rangeSpan startLine startColumn startLine endColumn) {spanSourcePath = path}
       }
 
 -- Force the slice while matching so the raw spelling keeps no lexer state.

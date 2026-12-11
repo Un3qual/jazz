@@ -656,7 +656,7 @@ testSourcePipelineAcceptsDefaultPreludeConversionAliases =
 testUnrepresentableFractionalLiteral :: IO ()
 testUnrepresentableFractionalLiteral = do
   let source = "1" <> Text.replicate 400 "0" <> ".125."
-  assertRight "exact numeric syntax" (parseSourceUnit source) (const (pure ()))
+  assertRight "exact numeric syntax" (parseSourceUnit Nothing source) (const (pure ()))
   assertCompileError (Text.unpack source) "unrepresentable Float64 literal" "E2006"
 
 testSourcePipelineRejectsOutOfRangeFloatTargetLiteralConversions :: IO ()

@@ -34,7 +34,7 @@ main =
     ]
 
 resolve :: Text -> IO ResolvedModule
-resolve source = case parseSourceUnit source of
+resolve source = case parseSourceUnit Nothing source of
   Left diagnostic -> fail (show diagnostic)
   Right surface -> pure (resolveFixture surface)
 
@@ -42,7 +42,7 @@ sourceRows :: IO ()
 sourceRows = do
   resolved <- resolve "f = \\(x, (y, z)) -> if x then y else z. case True of { | x -> f x (1, 2). }."
   case sourceEntries (resolvedModuleScope resolved) of
-    [ SourceBinding (ResolvedBinding _ _ _ (EFunction _ _ _ (MatchRow _ (_ :| [_]) Nothing EIf {} :| []))),
+    [ SourceBinding (ResolvedBinding _ _ _ (EFunction _ _ (MatchRow _ (_ :| [_]) Nothing EIf {} :| []))),
       SourceExpression ECase {}
       ] -> pure ()
     _ -> fail "source rows were lowered before inference"

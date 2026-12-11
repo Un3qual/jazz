@@ -112,7 +112,7 @@ inventoryExpression expression =
     EVar _ name
       | length (namePrefix name) == 2 -> Set.singleton QualifiedMethodFeature
       | otherwise -> Set.empty
-    EFunction _ _ _ rows ->
+    EFunction _ _ rows ->
       let parameters = foldMap (NonEmpty.toList . rowPatterns) rows
        in Set.fromList
             ( [CompactLambdaFeature]
@@ -141,7 +141,7 @@ inventoryExpression expression =
       Set.insert
         ConditionalFeature
         (Set.unions (map inventoryExpression [condition, thenBranch, elseBranch]))
-    ECase _ _ scrutinee arms ->
+    ECase _ scrutinee arms ->
       Set.fromList
         ( [MultiArmCaseFeature | length arms > 1]
             <> [GuardedCaseFeature | any armHasGuard arms]

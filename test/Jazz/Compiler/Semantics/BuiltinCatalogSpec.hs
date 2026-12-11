@@ -334,7 +334,7 @@ expectedPreludeTargets =
 -- including class target, implementation source, method name and kernel target.
 testConversionMatrix :: IO ()
 testConversionMatrix =
-  assertRight "parse Prelude conversion declarations" (parseSourceUnit bundledPreludeSource) $ \source ->
+  assertRight "parse Prelude conversion declarations" (parseSourceUnit Nothing bundledPreludeSource) $ \source ->
     assertEqual "conversion matrix" (sort expected) (sort (actual (parsedSourceBody source)))
   where
     numericTypes = [minBound .. maxBound]
