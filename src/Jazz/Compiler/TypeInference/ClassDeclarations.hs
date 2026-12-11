@@ -18,7 +18,7 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Void (Void, absurd)
 import Jazz.Compiler.AST
-import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
+import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan, typeErrorAt)
 import Jazz.Compiler.Diagnostics.Cause (SignatureTypeFailure (..), TypeErrorCause (..))
 import Jazz.Compiler.Identity (CapabilityId (..), CapabilityMethodKey, Declaration (..), ResolvedBinder (..))
 import Jazz.Compiler.Invariant (invariantFailure, requireInvariant)
@@ -49,7 +49,6 @@ import Jazz.Compiler.SemanticDeclarations
     quantifiedScheme,
     schemeConstraintIdentity,
   )
-import Jazz.Compiler.TypeInference.Computation (mkInvalidCapabilityDeclarationError)
 import Jazz.Compiler.TypeInference.TypeElaboration (LinkedSignature (..))
 import qualified Jazz.Compiler.TypeInference.TypeElaboration as Elaboration
 import Jazz.Compiler.TypeRepresentation
@@ -91,17 +90,16 @@ checkClassDeclarations names facts declarations = do
   where
     acyclic (AcyclicSCC header) = Right header
     acyclic (CyclicSCC (header : _)) =
-      Left (mkInvalidCapabilityDeclarationError (headerSpan header) CyclicSuperclassDeclarations)
+      Left (typeErrorAt (headerSpan header) CyclicSuperclassDeclarations)
     acyclic (CyclicSCC []) = invariantFailure "empty superclass cycle"
     owner = nameResolutionSourceOwner names
     locals = Set.fromList [CapabilityId name | (_, NominalClass name _ _ _ _) <- declarations]
     known = locals <> Map.keysSet (scopeClassFacts (declarationCapabilities facts))
-    invalid at = mkInvalidCapabilityDeclarationError at
     checkHeader (node, NominalClass name parameter signatures parents defaults) = do
       let at = workLocation node
           checkParent (Constraint parent _)
             | Set.member (CapabilityId parent) known = Right (CapabilityId parent)
-            | otherwise = Left (invalid at (UnknownSuperclass (renderResolvedNameIn owner parent)))
+            | otherwise = Left (typeErrorAt at (UnknownSuperclass (renderResolvedNameIn owner parent)))
       selectedParents <-
         traverse
           ( Elaboration.elaborateParameterConstraint
@@ -121,7 +119,7 @@ checkClassDeclarations names facts declarations = do
                 [resolvedNameIdentifier (declarationName (binderDeclaration method)) | Method _ method _ <- defaults]
             )
         )
-    checkHeader (node, _) = Left (invalid (workLocation node) ExpectedClassDeclaration)
+    checkHeader (node, _) = Left (typeErrorAt (workLocation node) ExpectedClassDeclaration)
 
 -- Borrowed classes already carry routes and invocation schemes. Local routes
 -- follow authored parent order, retaining the first route through a diamond.
@@ -204,7 +202,7 @@ checkClassGroup owner known group = do
       ]
   where
     kindError (at, failure) =
-      mkInvalidCapabilityDeclarationError at (InvalidClassSignature owner (SignatureKindMismatch failure))
+      typeErrorAt at (InvalidClassSignature owner (SignatureKindMismatch failure))
 
 finishMethod :: Map.Map ClassKindVariable (Kind Void) -> ClassHeader -> MethodHeader -> (Identifier, ClassMethodType)
 finishMethod kinds header method =

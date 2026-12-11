@@ -29,7 +29,7 @@ import Jazz.Compiler.AST
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     SourceSpan,
-    setDiagnosticPrimarySpan,
+    typeErrorAt,
   )
 import Jazz.Compiler.Diagnostics.Cause (SignatureTypeFailure (..), TypeErrorCause (..))
 import Jazz.Compiler.Identity
@@ -37,6 +37,7 @@ import Jazz.Compiler.Identity
     Declaration (..),
     ImplId (ImplId),
     ResolvedBinder (..),
+    renderCapabilityMethodKeyIn,
   )
 import Jazz.Compiler.Invariant
   ( invariantFailure,
@@ -82,13 +83,6 @@ import Jazz.Compiler.TypeInference.Capabilities
 import Jazz.Compiler.TypeInference.ClassDeclarations
   ( checkClassDeclarations,
   )
-import Jazz.Compiler.TypeInference.Computation
-  ( mkInvalidCapabilityDeclarationError,
-    mkInvalidConstructorPayloadTypeError,
-    mkInvalidImplTargetError,
-    mkMissingImplMethodBodyError,
-    mkUnknownConstructorPayloadTypeError,
-  )
 import Jazz.Compiler.TypeInference.State
   ( checkedClass,
   )
@@ -130,7 +124,7 @@ checkImplementationTemplate names dataTypes capabilities node source (arguments,
     Elaboration.elaborateType
       context
       variables
-      (Elaboration.knownType (mkInvalidImplTargetError owner spanValue) dataTypes)
+      (Elaboration.knownType invalidTarget dataTypes)
       arguments
   unless
     (supportedImplementationHead target)
@@ -143,7 +137,7 @@ checkImplementationTemplate names dataTypes capabilities node source (arguments,
       prerequisites
   kinds <-
     first
-      (mkInvalidImplTargetError owner spanValue)
+      invalidTarget
       ( Elaboration.signatureVariableKinds
           (implementationKindRequirements capabilities definition target constraints)
       )
@@ -175,23 +169,20 @@ checkImplementationTemplate names dataTypes capabilities node source (arguments,
          Map.notMember (resolvedNameIdentifier name) (classMethods definition)
        ] of
     (name, at) : _ ->
-      Left
-        ( mkInvalidCapabilityDeclarationError
-            at
-            (UnknownImplementationMethod (resolvedNameMemberText name))
-        )
+      Left (typeErrorAt at (UnknownImplementationMethod (resolvedNameMemberText name)))
     [] -> Right ()
   case [ method
        | (method, signature') <- Map.toAscList (Map.withoutKeys (classMethods definition) provided),
          not (classMethodHasDefault signature')
        ] of
     method : _ ->
-      Left (setDiagnosticPrimarySpan spanValue (mkMissingImplMethodBodyError owner (capability, method)))
+      Left (invalid (MissingImplMethodBody (renderCapabilityMethodKeyIn owner (capability, method))))
     [] -> Right ()
   pure template
   where
     spanValue = workLocation node
-    invalid = mkInvalidCapabilityDeclarationError spanValue
+    invalid = typeErrorAt spanValue
+    invalidTarget = invalid . InvalidImplTarget owner
     identity = ImplId (owner, workIdentity node)
     owner = nameResolutionSourceOwner names
     context = names {nameResolutionSpan = spanValue}
@@ -206,7 +197,7 @@ checkImplementationPrerequisite owner facts at (Constraint name parameter)
   | Map.member (CapabilityId name) (scopeClassFacts facts) =
       Right (TypeSchemeConstraint (CapabilityId name) (SemanticVariable parameter))
   | otherwise =
-      Left (mkInvalidCapabilityDeclarationError at (MissingClassDeclaration (renderResolvedNameIn owner name)))
+      Left (typeErrorAt at (MissingClassDeclaration (renderResolvedNameIn owner name)))
 
 supportedImplementationHead :: SemanticType NominalType SchemeBinderId -> Bool
 supportedImplementationHead target
@@ -313,9 +304,9 @@ prepareDataTypes names existing declarations = do
   where
     owner = nameResolutionSourceOwner names
     headers = Map.keysSet existing <> Set.fromList [name | (_, name, _, _) <- declarations]
-    report at failure = setDiagnosticPrimarySpan at $ case failure of
-      UnknownNamedType name -> mkUnknownConstructorPayloadTypeError owner name
-      _ -> mkInvalidConstructorPayloadTypeError owner failure
+    report at failure = typeErrorAt at $ case failure of
+      UnknownNamedType name -> UnknownConstructorPayloadType (renderResolvedNameIn owner name)
+      _ -> InvalidConstructorPayloadType owner failure
     normalize (at, name, parameters, constructors) = do
       let variables = Elaboration.bindTypeVariables parameters
           known target =

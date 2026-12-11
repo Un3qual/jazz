@@ -147,13 +147,7 @@ renderTypeErrorCauseUsing render original = case original of
      in if Text.null operation
           then detail
           else if Text.null detail then operation else operation <> "; " <> detail
-  SignatureTypeMismatch binding expected actual ->
-    "binding '"
-      <> binding
-      <> "' declared as "
-      <> render expected
-      <> " but inferred as "
-      <> render actual
+  SignatureTypeMismatch binding expected actual -> declared "binding" binding expected actual
   RecursiveBindingTypeMismatch binding expected actual ->
     "binding '"
       <> binding
@@ -161,13 +155,7 @@ renderTypeErrorCauseUsing render original = case original of
       <> render expected
       <> " but its definition inferred "
       <> render actual
-  MethodTypeMismatch method expected actual ->
-    "method '"
-      <> method
-      <> "' declared as "
-      <> render expected
-      <> " but inferred as "
-      <> render actual
+  MethodTypeMismatch method expected actual -> declared "method" method expected actual
   ProjectedTypeMismatch cause -> case cause of
     SignatureTypeMismatch binding expected actual -> projected "binding" binding expected actual
     RecursiveBindingTypeMismatch binding expected actual -> projected "binding" binding expected actual
@@ -180,32 +168,14 @@ renderTypeErrorCauseUsing render original = case original of
       <> render argument
   ApplicationArgumentComponentMismatch expected actual ->
     "within the function argument, expected " <> render expected <> " but found " <> render actual
-  ListElementTypeMismatch expected actual ->
-    "list literal elements must have matching types, found "
-      <> render expected
-      <> " and "
-      <> render actual
-  IfBranchTypeMismatch expected actual ->
-    "if branches must have matching types, found "
-      <> render expected
-      <> " and "
-      <> render actual
+  ListElementTypeMismatch expected actual -> matching "list literal elements" expected actual
+  IfBranchTypeMismatch expected actual -> matching "if branches" expected actual
   UndeclaredSignatureConstraint binding name argument ->
-    "signature for '"
-      <> binding
-      <> "' does not declare required "
-      <> "constraint '"
-      <> name
-      <> "("
-      <> render argument
-      <> ")'"
+    "signature for '" <> binding <> "' does not declare required constraint " <> constraint name argument
   AmbiguousClassConstraint name argument ->
-    let constraint = name <> "(" <> render argument <> ")"
-     in "ambiguous constraint '"
-          <> constraint
-          <> "': add a type annotation to resolve its target"
+    "ambiguous constraint " <> constraint name argument <> ": add a type annotation to resolve its target"
   OverlappingConstraintImplementations name argument ->
-    "overlapping impl declarations match constraint '" <> name <> "(" <> render argument <> ")'"
+    "overlapping impl declarations match constraint " <> constraint name argument
   PatternTypeMismatch patternType scrutinee ->
     "case pattern of type "
       <> render patternType
@@ -215,8 +185,7 @@ renderTypeErrorCauseUsing render original = case original of
     "case pattern of list type does not match scrutinee type " <> render scrutinee
   TuplePatternTypeMismatch scrutinee ->
     "tuple case pattern does not match scrutinee type " <> render scrutinee
-  PatternBranchTypeMismatch left right ->
-    "case arms must have matching types, found " <> render left <> " and " <> render right
+  PatternBranchTypeMismatch left right -> matching "case arms" left right
   IfConditionTypeMismatch found ->
     "if condition must have type Bool, found " <> render found
   CaseGuardTypeMismatch found ->
@@ -290,6 +259,11 @@ renderTypeErrorCauseUsing render original = case original of
   UnknownImplementationMethod name -> "unknown implementation method '" <> name <> "'"
   OverlappingImplementations name -> "overlapping impl declarations for '" <> name <> "'"
   where
+    declared role name expected actual =
+      role <> " '" <> name <> "' declared as " <> render expected <> " but inferred as " <> render actual
+    matching subject left right =
+      subject <> " must have matching types, found " <> render left <> " and " <> render right
+    constraint name argument = "'" <> name <> "(" <> render argument <> ")'"
     projected role name expected actual =
       role <> " '" <> name <> "': expected " <> render expected <> " but inferred " <> render actual
     range lower upper

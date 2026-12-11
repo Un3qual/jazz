@@ -29,8 +29,12 @@ import Data.Text (Text)
 import Data.Void (Void, absurd)
 import Jazz.Compiler.AST (SourceParameterConstraint, SourceSignature, SourceType, SurfaceName)
 import Jazz.Compiler.BuiltinCatalog (builtinType)
-import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan, mkTypeErrorDiagnostic, setDiagnosticPrimarySpan)
-import Jazz.Compiler.Diagnostics.Cause (SignaturePayloadFailure (..), SignatureTypeFailure (..), TypeErrorCause (UnboundSignatureTypeVariable))
+import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan, typeErrorAt)
+import Jazz.Compiler.Diagnostics.Cause
+  ( SignaturePayloadFailure (..),
+    SignatureTypeFailure (..),
+    TypeErrorCause (InvalidExplicitTypeArgument, InvalidSignature, UnboundSignatureTypeVariable),
+  )
 import Jazz.Compiler.Identity (CapabilityId (..))
 import Jazz.Compiler.Invariant (requireInvariant)
 import Jazz.Compiler.KindInference (inferSignatureKinds)
@@ -48,10 +52,6 @@ import Jazz.Compiler.SemanticDeclarations
     nominalKind,
     normalizeConstraints,
     quantifiedScheme,
-  )
-import Jazz.Compiler.TypeInference.Computation
-  ( mkInvalidExplicitTypeApplicationArgumentError,
-    mkInvalidSignatureTypeError,
   )
 import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..), instantiateScheme)
 import Jazz.Compiler.TypeInference.Solver (resolveType, variableIsOuter, variableKind)
@@ -82,12 +82,7 @@ resolveTypeName context namespace source =
 sourceVariable :: NameResolution -> Map.Map Text variable -> Identifier -> Either Diagnostic variable
 sourceVariable context variables source =
   maybe
-    ( Left
-        ( setDiagnosticPrimarySpan
-            (nameResolutionSpan context)
-            (mkTypeErrorDiagnostic (UnboundSignatureTypeVariable source))
-        )
-    )
+    (Left (typeErrorAt (nameResolutionSpan context) (UnboundSignatureTypeVariable source)))
     Right
     (Map.lookup (identifierText source) variables)
 
@@ -126,6 +121,10 @@ data LinkedSignature = LinkedSignature
     templateResult :: SemanticType NominalType SchemeBinderId
   }
 
+signatureError :: NameResolution -> Text -> SignaturePayloadFailure -> Diagnostic
+signatureError context label =
+  typeErrorAt (nameResolutionSpan context) . InvalidSignature label (nameResolutionSourceOwner context)
+
 elaborateSignature ::
   NameResolution ->
   Text ->
@@ -141,7 +140,7 @@ elaborateSignature context label knownClass types enclosing payload = do
       variables =
         bindTypeVariables
           (toList signature <> enclosing <> concat [toList target | Constraint _ target <- constraints])
-      report = mkInvalidSignatureTypeError (nameResolutionSourceOwner context) label (nameResolutionSpan context)
+      report = signatureError context label
       elaborate = elaborateType context variables (knownType (report . InvalidSignatureType) types)
       promise (Constraint source target) = do
         name <- resolveTypeName context CapabilityNamespace source
@@ -186,7 +185,7 @@ checkSignature context facts label payload state = case checked of
   where
     at = nameResolutionSpan context
     capabilities = declarationCapabilities facts
-    report = mkInvalidSignatureTypeError (nameResolutionSourceOwner context) label at . InvalidSignatureType
+    report = signatureError context label . InvalidSignatureType
     checked = do
       (_, shape) <-
         elaborateSignature
@@ -224,9 +223,7 @@ checkTypeArgument ::
   Either Diagnostic (SemanticType NominalType Void)
 checkTypeArgument context types expected source = do
   let report =
-        mkInvalidExplicitTypeApplicationArgumentError
-          (nameResolutionSourceOwner context)
-          (nameResolutionSpan context)
+        typeErrorAt (nameResolutionSpan context) . InvalidExplicitTypeArgument (nameResolutionSourceOwner context)
   normalized <- elaborateType context Map.empty (knownType report types) source
   _ <- first report (signatureVariableKinds [(normalized, fmap absurd expected)])
   pure normalized

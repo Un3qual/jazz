@@ -37,7 +37,9 @@ import Jazz.Compiler.Diagnostics
     SourceSpan,
     setDiagnosticPrimarySpan,
   )
-import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (OverlappingConstraintImplementations))
+import Jazz.Compiler.Diagnostics.Cause
+  ( TypeErrorCause (MissingExplicitConstraintImpl, OverlappingConstraintImplementations),
+  )
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
 import Jazz.Compiler.Identity
   ( BinderId,
@@ -78,7 +80,6 @@ import Jazz.Compiler.TypeInference.Computation
     get,
     mkAmbiguousConstraintError,
     mkInferenceTypeError,
-    mkMissingExplicitConstraintImplFactError,
     modifyEvidence,
     put,
     stepEvidence,
@@ -262,7 +263,7 @@ resolveEvidenceForTarget owner facts assumptions capability target variables sta
   | otherwise = case candidates of
       [] | not (IntSet.null unresolvedTargetVariables) -> Left ambiguous
       [] ->
-        Left (mkMissingExplicitConstraintImplFactError owner capability (diagnosticType state target))
+        Left (mkInferenceTypeError owner (MissingExplicitConstraintImpl name (diagnosticType state target)))
       [(template, instantiated, matched)] -> do
         let headTarget = instantiatedType instantiated
             prerequisites = instantiatedConstraints instantiated

@@ -35,15 +35,7 @@ module Jazz.Compiler.TypeInference.Computation
     mkInferenceTypeError,
     checkRelation,
     defaultIntegerLiterals,
-    mkInvalidExplicitTypeApplicationArgumentError,
-    mkInvalidImplTargetError,
-    mkInvalidCapabilityDeclarationError,
-    mkInvalidSignatureTypeError,
-    mkMissingExplicitConstraintImplFactError,
-    mkMissingImplMethodBodyError,
     mkUndeclaredSignatureConstraintError,
-    mkUnknownConstructorPayloadTypeError,
-    mkInvalidConstructorPayloadTypeError,
     floatLiteralDiagnostic,
   )
 where
@@ -76,7 +68,7 @@ import Jazz.Compiler.Diagnostics
     mkTypeErrorDiagnostic,
     setDiagnosticPrimarySpan,
   )
-import Jazz.Compiler.Diagnostics.Cause (DiagnosticType, SignaturePayloadFailure, SignatureTypeFailure, TypeErrorCause (..))
+import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..))
 import Jazz.Compiler.EffectMarker (EffectMarker (Marked))
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
@@ -246,13 +238,6 @@ floatLiteralDiagnostic literal = case literal of
     Just (mkTypeErrorDiagnostic (FractionalLiteralOverflow target limit))
   _ -> Nothing
 
-mkMissingImplMethodBodyError ::
-  SourceUnitOwner ->
-  CapabilityMethodKey ->
-  Diagnostic
-mkMissingImplMethodBodyError owner =
-  mkTypeErrorDiagnostic . MissingImplMethodBody . renderCapabilityMethodKeyIn owner
-
 mkUndeclaredSignatureConstraintError ::
   SourceUnitOwner ->
   Text ->
@@ -266,45 +251,11 @@ mkUndeclaredSignatureConstraintError owner bindingName constraintName argumentTy
       owner
       (UndeclaredSignatureConstraint bindingName constraintName argumentType)
 
-mkUnknownConstructorPayloadTypeError :: SourceUnitOwner -> ResolvedName -> Diagnostic
-mkUnknownConstructorPayloadTypeError owner =
-  mkTypeErrorDiagnostic . UnknownConstructorPayloadType . renderResolvedNameIn owner
-
-mkInvalidConstructorPayloadTypeError :: SourceUnitOwner -> SignatureTypeFailure -> Diagnostic
-mkInvalidConstructorPayloadTypeError owner = mkTypeErrorDiagnostic . InvalidConstructorPayloadType owner
-
-mkMissingExplicitConstraintImplFactError :: SourceUnitOwner -> CapabilityId -> ExpressionType -> Diagnostic
-mkMissingExplicitConstraintImplFactError owner capability target =
-  mkInferenceTypeError
-    owner
-    (MissingExplicitConstraintImpl (renderCapabilityIdIn owner capability) target)
-
 mkAmbiguousConstraintError :: SourceUnitOwner -> CapabilityId -> ExpressionType -> Diagnostic
 mkAmbiguousConstraintError owner name argumentType =
   mkInferenceTypeError
     owner
     (AmbiguousClassConstraint (renderCapabilityIdIn owner name) argumentType)
-
-mkInvalidSignatureTypeError ::
-  SourceUnitOwner ->
-  Text ->
-  SourceSpan ->
-  SignaturePayloadFailure ->
-  Diagnostic
-mkInvalidSignatureTypeError owner symbol at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidSignature symbol owner failure))
-
-mkInvalidExplicitTypeApplicationArgumentError ::
-  SourceUnitOwner -> SourceSpan -> SignatureTypeFailure -> Diagnostic
-mkInvalidExplicitTypeApplicationArgumentError owner at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidExplicitTypeArgument owner failure))
-
-mkInvalidImplTargetError :: SourceUnitOwner -> SourceSpan -> SignatureTypeFailure -> Diagnostic
-mkInvalidImplTargetError owner at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidImplTarget owner failure))
-
-mkInvalidCapabilityDeclarationError :: SourceSpan -> TypeErrorCause DiagnosticType -> Diagnostic
-mkInvalidCapabilityDeclarationError at = setDiagnosticPrimarySpan at . mkTypeErrorDiagnostic
 
 -- Collection uses the existing walk; validation policy does not own Check effects.
 modifyValidation :: (ValidationFacts -> ValidationFacts) -> Check ()

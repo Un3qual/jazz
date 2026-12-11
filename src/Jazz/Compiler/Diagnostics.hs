@@ -15,6 +15,7 @@ module Jazz.Compiler.Diagnostics
     diagnosticContexts,
     diagnosticTypeError,
     mkTypeErrorDiagnostic,
+    typeErrorAt,
     mkModuleError,
     mkSyntaxError,
     runtimeDiagnostic,
@@ -234,6 +235,9 @@ mkDiagnostic severity code origin message =
 
 mkErrorDiagnostic :: ErrorCode -> DiagnosticOrigin -> Text -> Diagnostic
 mkErrorDiagnostic code origin = mkDiagnostic SeverityError (errorCode code) origin . PlainMessage
+
+typeErrorAt :: SourceSpan -> TypeErrorCause DiagnosticType -> Diagnostic
+typeErrorAt at = setDiagnosticPrimarySpan at . mkTypeErrorDiagnostic
 
 -- | Keep the cause structured until a consumer asks for its summary.
 mkTypeErrorDiagnostic :: TypeErrorCause DiagnosticType -> Diagnostic
