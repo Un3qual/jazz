@@ -152,11 +152,7 @@ checkResolution :: Either Diagnostic value -> Resolution value
 checkResolution = lift . lift
 
 -- Reserved declaration sites share the parsed body rather than copying it.
-data ScopeEntry = ScopeEntry
-  { entryNode :: WorkSite,
-    entrySource :: Statement,
-    entryMembers :: [ValueDeclaration]
-  }
+data ScopeEntry = ScopeEntry WorkSite Statement [ValueDeclaration]
 
 -- Each visible value has one chosen namespace, identity and declaration site.
 -- The same entry supplies occurrence lookup and shadowing provenance.
@@ -448,26 +444,22 @@ newValueDeclaration context prior scope kind namespace node source =
 data PreparedDeclarations = PreparedDeclarations
   { preparedEntries :: [ScopeEntry],
     preparedBindings :: BoundNames,
+    preparedSignatures :: Map Identifier (SourceSpan, SourceSignature),
     preparedNames :: ExportTable ModuleEntry,
     preparedEndsInExpression :: !Bool
   }
 
--- One scope owner attaches signatures, reserves identities and publishes names.
--- Bodies remain parsed until the entire lexical environment is available.
+-- Reserve all names and validate signatures before resolving any body.
 prepareDeclarations ::
   Bool -> NameResolution -> BoundNames -> NodeId -> [Statement] -> NamePreparation PreparedDeclarations
 prepareDeclarations topLevel context outer scope statements = do
-  (prepared, signatures, _) <-
-    foldM collect (PreparedDeclarations [] outer mempty False, Map.empty, Set.empty) statements
-  lift $ mapM_ (\(name, (at, _)) -> requireBinding prepared (name, at)) (Map.toList signatures)
-  let attach entry = case entrySource entry of
-        SLet at name signature body ->
-          entry {entrySource = SLet at name (Map.lookup name signatures <|> signature) body}
-        _ -> entry
-  pure prepared {preparedEntries = map attach (reverse (preparedEntries prepared))}
+  (prepared, _) <- foldM collect (PreparedDeclarations [] outer Map.empty mempty False, Set.empty) statements
+  lift $ mapM_ (requireBinding prepared) (Map.toList (preparedSignatures prepared))
+  pure prepared {preparedEntries = reverse (preparedEntries prepared)}
   where
-    collect (prepared, signatures, operators) statement = case statement of
+    collect (prepared, operators) statement = case statement of
       SSignature at name payload -> do
+        let signatures = preparedSignatures prepared
         lift $ do
           when (isOperatorIdentifier name && Set.notMember name operators) $
             Left (setDiagnosticPrimarySpan at (mkSyntaxError (OperatorBindingBeforeDeclaration (identifierText name))))
@@ -478,11 +470,12 @@ prepareDeclarations topLevel context outer scope statements = do
                   setDiagnosticPrimarySpan at $
                     mkDeclarationDiagnostic (DuplicateDeclaration DuplicateSignature (identifierText name))
             Nothing -> pure ()
-        pure (prepared {preparedEndsInExpression = False}, Map.insert name (at, payload) signatures, operators)
+        let signed = Map.insert name (at, payload) signatures
+        pure (prepared {preparedEndsInExpression = False, preparedSignatures = signed}, operators)
       _ -> do
         node <- freshWorkSite (statementNode statement)
         (next, members) <- case statement of
-          SLet _ name _ _ -> do
+          SLet _ name _ -> do
             (inserted, entry) <- register ValueDeclaration Nothing node name prepared
             pure (inserted, [entry])
           SNominal _ (NominalData name _ constructors) -> do
@@ -506,11 +499,10 @@ prepareDeclarations topLevel context outer scope statements = do
               _ -> False
         pure
           ( next {preparedEntries = entry : preparedEntries next, preparedEndsInExpression = terminal},
-            signatures,
             declaredOperators
           )
 
-    requireBinding prepared (name, at) = case Map.lookup (Left (identifierText name)) (preparedBindings prepared) of
+    requireBinding prepared (name, (at, _)) = case Map.lookup (Left (identifierText name)) (preparedBindings prepared) of
       Just entry
         | declarationScope (valueSite entry) == scope,
           declarationKind (valueSite entry) == ValueDeclaration ->

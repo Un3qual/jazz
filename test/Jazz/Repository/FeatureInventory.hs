@@ -167,7 +167,7 @@ inventoryStatement :: Statement -> Set SurfaceFeature
 inventoryStatement statement =
   case statement of
     SOperator {} -> Set.empty
-    SLet _ name _ expression ->
+    SLet _ name expression ->
       Set.insert
         OrdinaryBindingFeature
         (inventoryIdentifier name <> inventoryExpression expression <> operatorBindingFeature name)

@@ -612,7 +612,6 @@ testAmbiguousCaseArmPipesParsing = do
     [ SLet
         bindingNode
         bindingName
-        _
         (ECase _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
       ] -> do
         assertEqual "ambiguous case-arm pipe binding" "ambiguousPipe" (identifierText bindingName)

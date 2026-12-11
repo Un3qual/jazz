@@ -237,7 +237,7 @@ type role Method nominal
 
 -- Parsed statements become module declarations and explicit lexical scope products.
 data Statement
-  = SLet SourceSpan Identifier (Maybe (SourceSpan, SourceSignature)) (Expr 'Parsed)
+  = SLet SourceSpan Identifier (Expr 'Parsed)
   | SNominal SourceSpan (NominalDeclaration 'Parsed)
   | SExpr SourceSpan (Expr 'Parsed)
   | SSignature SourceSpan Identifier SourceSignature

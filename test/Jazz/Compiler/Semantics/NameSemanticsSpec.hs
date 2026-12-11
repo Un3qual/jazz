@@ -283,7 +283,6 @@ testPatternConstructorViews =
       [ SLet
           bindingNode
           bindingName
-          signature
           (EFunction function slots (row@MatchRow {rowPatterns = PVariable parameter _ :| []} :| [])),
         block,
         SExpr
@@ -296,7 +295,7 @@ testPatternConstructorViews =
           -- patterns retain their own namespace.
           let shadow = mkIdentifier "A"
               shadowed = row {rowPatterns = PVariable parameter shadow :| []}
-              binding = SLet bindingNode bindingName signature (EFunction function slots (shadowed :| []))
+              binding = SLet bindingNode bindingName (EFunction function slots (shadowed :| []))
               armMatching = ECase node value (MatchRow arm (PAs alias shadow nested :| []) guard body :| [])
               scoped = lowered {parsedSourceBody = [binding, block, SExpr statement armMatching, declared, final]}
            in mapM_ (check scoped) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]

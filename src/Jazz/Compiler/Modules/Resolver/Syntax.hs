@@ -190,7 +190,7 @@ validatePlacement topLevel statement = case statement of
   (SNominal at (NominalClass {})) -> top at DiagnosticSyntax.ClassDeclaration
   (SNominal at (NominalImplementation {})) -> top at DiagnosticSyntax.ImplementationDeclaration
   SOperator at _ _ -> top at DiagnosticSyntax.OperatorDeclaration
-  SLet at name _ _ | isOperatorIdentifier name -> top at DiagnosticSyntax.OperatorBinding
+  SLet at name _ | isOperatorIdentifier name -> top at DiagnosticSyntax.OperatorBinding
   SSignature at name _ | isOperatorIdentifier name -> top at DiagnosticSyntax.OperatorSignature
   _ -> pure ()
   where

@@ -97,26 +97,20 @@ data SourceUnit = SourceUnit
   }
 
 prepareSourceUnit :: ModuleIdentity -> ParsedSource -> Either Diagnostic SourceUnit
-prepareSourceUnit identity parsed = do
+prepareSourceUnit identity parsed@(ParsedSource at header imports body) = do
   validateModuleSelectors parsed
-  case parsedSourceHeader parsed of
-    Just header ->
-      unless (sourceHeaderPath header == moduleIdentityPath identity) $
+  case header of
+    Just declared ->
+      unless (sourceHeaderPath declared == moduleIdentityPath identity) $
         Left $
-          setDiagnosticPrimarySpan (sourceHeaderSpan header) $
+          setDiagnosticPrimarySpan (sourceHeaderSpan declared) $
             mkModuleError $
               ModuleHeaderMismatch
                 (sourceFilePath (moduleIdentitySource identity))
                 (textSegments (moduleIdentityPath identity))
-                (textSegments (sourceHeaderPath header))
+                (textSegments (sourceHeaderPath declared))
     Nothing -> pure ()
-  pure $
-    SourceUnit
-      identity
-      (parsedSourceHeader parsed)
-      (parsedSourceSpan parsed)
-      (parsedSourceImports parsed)
-      (parsedSourceBody parsed)
+  pure (SourceUnit identity header at imports body)
   where
     textSegments = NonEmpty.toList . modulePathTextSegments
 
@@ -169,10 +163,10 @@ reject at = Left . setDiagnosticPrimarySpan at . mkModuleError
 
 -- Parsed inputs already own their file path. Raw parser fixtures have no file.
 prepareStandaloneUnit :: ParsedSource -> Either Diagnostic SourceUnit
-prepareStandaloneUnit surface = prepareSourceUnit (moduleIdentity path file) surface
+prepareStandaloneUnit surface@(ParsedSource at header _ _) = prepareSourceUnit (moduleIdentity path file) surface
   where
-    path = maybe standaloneModulePath sourceHeaderPath (parsedSourceHeader surface)
-    file = maybe standaloneSourceFile (mkSourceFile . sourcePathFilePath) (spanSourcePath (parsedSourceSpan surface))
+    path = maybe standaloneModulePath sourceHeaderPath header
+    file = maybe standaloneSourceFile (mkSourceFile . sourcePathFilePath) (spanSourcePath at)
 
 rejectSourceImports :: SourceUnit -> Either Diagnostic ()
 rejectSourceImports unit = case sourceUnitImports unit of

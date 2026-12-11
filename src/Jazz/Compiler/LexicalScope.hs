@@ -77,13 +77,12 @@ withoutStrictReferences summary = summary {strictReferences = Set.empty}
 
 -- Only value bindings enter dependency analysis; actions already retain source order.
 summarizeScope ::
-  Set BinderId ->
   ReferenceSummary ->
   [(ReferenceSummary, ResolvedBinding)] ->
   [ScopeAction (Expr 'Resolved)] ->
   Maybe (Expr 'Resolved) ->
   (ReferenceSummary, ResolvedScope, Set BinderId, Maybe Diagnostic)
-summarizeScope allLocalBinders additional results actions terminal = (free, scope, reachable, definiteCycle)
+summarizeScope additional results actions terminal = (free, scope, reachable, definiteCycle)
   where
     -- Only binders in this scope are vertices. Imported and enclosing references add no local edges.
     components select =
@@ -113,10 +112,10 @@ summarizeScope allLocalBinders additional results actions terminal = (free, scop
     reachable
       | Set.null closed = closed
       | otherwise = remainingUses `seq` closed
-    free =
-      (withoutCaptureBinders allLocalBinders (additional <> foldMap fst results))
-        { reachableReferences = reachable Set.\\ Map.keysSet bindingUses
-        }
+    -- Only value bindings can be declared in a nested scope. Keep lexical
+    -- capture independent of demand for the late warning graph.
+    localBinders = Set.fromList (map (bindingId . snd) results)
+    free = withoutCaptureBinders localBinders ((additional <> foldMap fst results) {reachableReferences = reachable})
     strictComponents = [NonEmpty.sortWith bindingKey members | NECyclicSCC members <- components strictReferences]
     cycleKey = bindingKey . NonEmpty.head
     cycles = IntSet.fromList (map cycleKey strictComponents)

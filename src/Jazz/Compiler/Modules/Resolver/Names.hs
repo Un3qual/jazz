@@ -75,75 +75,66 @@ resolveSourceUnitBody inputs imported unit = do
   pure (node, body {scopeWarnings = warnings}, declarations, local, names)
 
 resolveExpr :: NameResolution -> BoundNames -> Syntax.Fixities -> Expr 'Parsed -> Resolution (Expr 'Resolved)
-resolveExpr context environment fixities source = do
-  let node = expressionNode source
-  node `seq` resolveAt context environment fixities node source
-
-resolveAt ::
-  NameResolution ->
-  BoundNames ->
-  Syntax.Fixities ->
-  SourceSpan ->
-  Expr 'Parsed ->
-  Resolution (Expr 'Resolved)
-resolveAt outer bound fixities node source = case source of
-  ELit _ literal -> pure (ELit node literal)
-  EVar _ name -> resolveVariable context bound node name
-  EFunction _ () rows -> do
-    let arity = NonEmpty.length (rowPatterns (NonEmpty.head rows))
-    checkResolution $
-      mapM_
-        ( \row ->
-            unless
-              (NonEmpty.length (rowPatterns row) == arity)
-              (Syntax.invalid (rowNode row) (PatternLambdaArity arity))
-        )
-        rows
-    resolved <- censor withoutStrictReferences (traverse (resolveRow context bound fixities) rows)
-    slots <- case resolved of
-      MatchRow _ patterns _ _ :| [] -> traverse parameterSlot patterns
-      _ -> traverse (const privateSlot) (rowPatterns (NonEmpty.head resolved))
-    pure (EFunction node slots resolved)
-  EList _ values -> EList node <$> traverse recur values
-  ETuple _ values -> ETuple node <$> traverse recur values
-  EApply _ function argument -> EApply node <$> recur function <*> recur argument
-  ETypeApplication _ function at signature ->
-    ETypeApplication node
-      <$> recur function
-      <*> pure at
-      <*> pure signature
-  EIf _ condition yes no ->
-    EIf node
-      <$> recur condition
-      <*> censor withoutStrictReferences (recur yes)
-      <*> censor withoutStrictReferences (recur no)
-  ECase _ scrutinee rows ->
-    ECase node
-      <$> recur scrutinee
-      <*> censor withoutStrictReferences (traverse (resolveRow context bound fixities) rows)
-  EBlock _ (ParsedBlock statements) -> do
-    scopeIdentity <- lift freshIdentity
-    (scope, _, _, _) <- resolveScope context bound False fixities scopeIdentity statements
-    scope `seq` pure (EBlock node (ResolvedBlock scope))
-  EGrouped _ inner -> recur inner
-  EOperatorValue _ symbol -> declaredOperator symbol >>= resolveOperatorOccurrence symbol
-  EChain _ operand pairs -> Syntax.associateChain node recur resolveChainOperator operand pairs
-  ESectionLeft _ operand symbol -> do
-    selected <- declaredOperator symbol
-    supplied <- recur operand
-    -- The generated capture is applied immediately, so both references are strict here.
-    operator <- resolveOperatorOccurrence symbol selected
-    Syntax.capture context node OperatorSectionLeft supplied $ \left ->
-      pure (EApply node operator left)
-  ESectionRight _ symbol operand -> do
-    selected <- declaredOperator symbol
-    supplied <- recur operand
-    operator <- resolveOperatorOccurrence symbol selected
-    Syntax.capture context node OperatorSectionRight supplied $ \right ->
-      Syntax.capture context node OperatorSectionFunction operator $ \function -> do
-        Syntax.abstract context node OperatorSectionLeft $ \left ->
-          pure (EApply node (EApply node function left) right)
+resolveExpr outer bound fixities source =
+  node `seq` case source of
+    ELit _ literal -> pure (ELit node literal)
+    EVar _ name -> resolveVariable context bound node name
+    EFunction _ () rows -> do
+      let arity = NonEmpty.length (rowPatterns (NonEmpty.head rows))
+      checkResolution $
+        mapM_
+          ( \row ->
+              unless
+                (NonEmpty.length (rowPatterns row) == arity)
+                (Syntax.invalid (rowNode row) (PatternLambdaArity arity))
+          )
+          rows
+      resolved <- censor withoutStrictReferences (traverse (resolveRow context bound fixities) rows)
+      slots <- case resolved of
+        MatchRow _ patterns _ _ :| [] -> traverse parameterSlot patterns
+        _ -> traverse (const privateSlot) (rowPatterns (NonEmpty.head resolved))
+      pure (EFunction node slots resolved)
+    EList _ values -> EList node <$> traverse recur values
+    ETuple _ values -> ETuple node <$> traverse recur values
+    EApply _ function argument -> EApply node <$> recur function <*> recur argument
+    ETypeApplication _ function at signature ->
+      ETypeApplication node
+        <$> recur function
+        <*> pure at
+        <*> pure signature
+    EIf _ condition yes no ->
+      EIf node
+        <$> recur condition
+        <*> censor withoutStrictReferences (recur yes)
+        <*> censor withoutStrictReferences (recur no)
+    ECase _ scrutinee rows ->
+      ECase node
+        <$> recur scrutinee
+        <*> censor withoutStrictReferences (traverse (resolveRow context bound fixities) rows)
+    EBlock _ (ParsedBlock statements) -> do
+      scopeIdentity <- lift freshIdentity
+      (scope, _, _, _) <- resolveScope context bound False fixities scopeIdentity statements
+      scope `seq` pure (EBlock node (ResolvedBlock scope))
+    EGrouped _ inner -> recur inner
+    EOperatorValue _ symbol -> declaredOperator symbol >>= resolveOperatorOccurrence symbol
+    EChain _ operand pairs -> Syntax.associateChain node recur resolveChainOperator operand pairs
+    ESectionLeft _ operand symbol -> do
+      selected <- declaredOperator symbol
+      supplied <- recur operand
+      -- The generated capture is applied immediately, so both references are strict here.
+      operator <- resolveOperatorOccurrence symbol selected
+      Syntax.capture context node OperatorSectionLeft supplied $ \left ->
+        pure (EApply node operator left)
+    ESectionRight _ symbol operand -> do
+      selected <- declaredOperator symbol
+      supplied <- recur operand
+      operator <- resolveOperatorOccurrence symbol selected
+      Syntax.capture context node OperatorSectionRight supplied $ \right ->
+        Syntax.capture context node OperatorSectionFunction operator $ \function -> do
+          Syntax.abstract context node OperatorSectionLeft $ \left ->
+            pure (EApply node (EApply node function left) right)
   where
+    node = expressionNode source
     context = outer {nameResolutionSpan = node}
     recur = resolveExpr context bound fixities
     privateSlot = do
@@ -282,15 +273,13 @@ resolveScope ::
   [Statement] ->
   Resolution (ResolvedScope, [ResolvedNominal], ExportTable ModuleEntry, NameResolution)
 resolveScope outer bound topLevel initial node statements = do
-  prepared <- lift (prepareDeclarations topLevel outer bound node statements)
-  let visible = preparedBindings prepared
-      local = foldMap (foldMap (referenceBinderSet . valueReference) . entryMembers) (preparedEntries prepared)
-      context = if topLevel then withLocalDeclarations (preparedNames prepared) outer else outer
-  (_, reversed, public) <-
-    foldM (visit context visible) (initial, [], preparedNames prepared) (preparedEntries prepared)
+  PreparedDeclarations entries visible signatures names endsInExpression <-
+    lift (prepareDeclarations topLevel outer bound node statements)
+  let context = if topLevel then withLocalDeclarations names outer else outer
+  (_, reversed, public) <- foldM (visit context visible signatures) (initial, [], names) entries
   let results = reverse reversed
       (steps, terminal)
-        | preparedEndsInExpression prepared,
+        | endsInExpression,
           Just (earlier, (ExpressionStatement expression, _)) <- unsnoc results =
             (earlier, Just expression)
         | otherwise = (results, Nothing)
@@ -302,15 +291,15 @@ resolveScope outer bound topLevel initial node statements = do
       action (ValueStatement binding, _) = [InitializeBinding (binderIdentity (resolvedBindingBinder binding))]
       action (ExpressionStatement expression, _) = [Evaluate expression]
       action _ = []
-      (summary, scope, reachable, definiteCycle) = summarizeScope local additional bindings actions terminal
+      (summary, scope, reachable, definiteCycle) = summarizeScope additional bindings actions terminal
   checkResolution (maybe (Right ()) Left definiteCycle)
   let warnings = foldMap (\(_, binding) -> Endo (unusedBindingWarnings node reachable binding ++)) bindings
   tell (summary {referenceWarnings = referenceWarnings summary <> warnings})
   pure (scope, [declaration | (NominalStatement declaration, _) <- results], public, context)
   where
-    visit context environment (fixities, results, public) entry = do
-      checkResolution (Syntax.validatePlacement topLevel (entrySource entry))
-      case entrySource entry of
+    visit context environment annotations (fixities, results, public) entry@(ScopeEntry _ statement _) = do
+      checkResolution (Syntax.validatePlacement topLevel statement)
+      case statement of
         SOperator at symbol raw -> do
           info <- checkResolution (Syntax.checkFixity at symbol raw)
           next <-
@@ -321,22 +310,24 @@ resolveScope outer bound topLevel initial node statements = do
               key = ModuleExport ValueNamespace (identifierText symbol)
           pure (next, results, adjustExportTarget key attach public)
         _ -> do
-          result <- lift (runWriterT (resolveStatement context environment fixities entry))
+          result <- lift (runWriterT (resolveStatement context environment annotations fixities entry))
           pure (fixities, result : results, public)
 
 resolveStatement ::
   NameResolution ->
   BoundNames ->
+  Map.Map Identifier (SourceSpan, SourceSignature) ->
   Syntax.Fixities ->
   ScopeEntry ->
   Resolution ResolvedStatement
-resolveStatement outer environment fixities (ScopeEntry node statement members) = case (statement, members) of
-  (SLet _ name signature body, [entry]) -> do
+resolveStatement outer environment annotations fixities (ScopeEntry node statement members) = case (statement, members) of
+  (SLet _ name body, [entry]) -> do
     checkResolution (Syntax.validateBinder fixities name (workLocation node))
     let target = valueName entry
+        signature = Map.lookup name annotations
     value <- resolveExpr context environment fixities body
     tellWarnings (shadowingWarnings (workLocation node) (valueSite entry) (valuePrevious entry) target)
-    pure (ValueStatement (ResolvedBinding node (valueBinder entry) signature value))
+    signature `seq` pure (ValueStatement (ResolvedBinding node (valueBinder entry) signature value))
   (SNominal _ (NominalData name parameters constructors), _) -> do
     checkResolution $ do
       Syntax.validateDeclarationName name (workLocation node)
