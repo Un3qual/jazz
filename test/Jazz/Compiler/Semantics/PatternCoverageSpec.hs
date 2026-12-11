@@ -8,7 +8,6 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Void (Void)
 import Jazz.Compiler.AST
   ( Expr (..),
     FrontendPhase (..),
@@ -59,6 +58,7 @@ import Jazz.Compiler.NominalFixtures (nominalFixtures)
 import Jazz.Compiler.SemanticDeclarations
   ( ConstructorDefinition (..),
     DeclarationEnvironment (..),
+    ModuleEnvironment,
     NominalType,
     SchemeBinder (..),
     SchemeBinderId,
@@ -841,7 +841,7 @@ testHiddenImportedConstructorCoverage = do
     [("E2018", "non-exhaustive pattern match; missing pattern: _")]
     (diagnosticIdentities (filter isErrorDiagnostic (checkDiagnostics result)))
 
-hiddenConstructorEnvironment :: DeclarationEnvironment Void
+hiddenConstructorEnvironment :: ModuleEnvironment
 hiddenConstructorEnvironment =
   DeclarationEnvironment
     { declarationValues =

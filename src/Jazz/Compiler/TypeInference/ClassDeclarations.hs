@@ -37,6 +37,7 @@ import Jazz.Compiler.SemanticDeclarations
   ( ClassDefinition (..),
     ClassMethodType (..),
     DeclarationEnvironment (..),
+    DeclarationFacts,
     NominalType,
     SchemeBinder (..),
     SchemeBinderId,
@@ -78,9 +79,9 @@ type ClassKindVariable = Either CapabilityId (CapabilityMethodKey, SchemeBinderI
 
 checkClassDeclarations ::
   NameResolution ->
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   [(WorkSite, NominalDeclaration 'Resolved)] ->
-  Either Diagnostic (DeclarationEnvironment free)
+  Either Diagnostic DeclarationFacts
 checkClassDeclarations names facts declarations = do
   headers <- traverse checkHeader declarations
   -- Only inheritance must be acyclic. Method signatures may refer to each other.
@@ -155,7 +156,7 @@ sealClassHeaders facts ordered localClasses
 
 checkClassGroups ::
   SourceUnitOwner ->
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   [ClassHeader] ->
   Either Diagnostic (Map.Map CapabilityId ClassDefinition)
 checkClassGroups owner facts headers = foldM checkNextGroup Map.empty groups
@@ -259,7 +260,7 @@ classRequirements expected header =
 checkClassMethod ::
   NameResolution ->
   Set CapabilityId ->
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   ResolvedName ->
   Identifier ->
   ClassMethodSignature 'Resolved ->

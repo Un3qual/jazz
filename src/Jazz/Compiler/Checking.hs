@@ -15,7 +15,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import qualified Data.Text as Text
-import Data.Void (Void, absurd)
+import Data.Void (Void)
 import Jazz.Compiler.AST
   ( BindingGroup (..),
     ResolvedNominal,
@@ -61,7 +61,13 @@ import Jazz.Compiler.Modules.Resolved
     resolvedModuleScope,
   )
 import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSourceOwner), patternConstructors)
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts, SemanticBinding (MethodTypeBinding))
+import Jazz.Compiler.SemanticDeclarations
+  ( DeclarationEnvironment (..),
+    DeclarationFacts,
+    ModuleEnvironment,
+    ScopeCapabilityFacts,
+    SemanticBinding (MethodTypeBinding),
+  )
 import Jazz.Compiler.SemanticFacts
   ( SemanticFactInvariantFailure (MissingExportScheme),
   )
@@ -85,7 +91,6 @@ import Jazz.Compiler.TypeInference.Terms (inferModuleScope)
 import Jazz.Compiler.TypeInference.Types
   ( TypeEnv,
   )
-import Jazz.Compiler.TypeRepresentation (InferenceVariable)
 import Jazz.Compiler.Validation (firstValidationError)
 import Jazz.Compiler.Validation.BindingWarnings (bindingWarnings)
 import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings, withPatternConstructors)
@@ -106,7 +111,7 @@ checkedModuleInterface :: CheckedModule -> ModuleInterface
 checkedModuleInterface (CheckedModule _ _ _ interface) = interface
 
 checkResolvedModule ::
-  CompileInputs -> Bool -> DeclarationEnvironment Void -> ResolvedModule -> CheckResult CheckedModule
+  CompileInputs -> Bool -> ModuleEnvironment -> ResolvedModule -> CheckResult CheckedModule
 checkResolvedModule inputs hidden imported resolved =
   case forceScopeStructure scope `seq` inferModuleWork imported names (resolvedModuleDeclarations resolved) scope of
     -- Header checks run before runCheck; close their diagnostics here as well.
@@ -173,24 +178,18 @@ checkedSemanticFacts owner result = case result of
   Right value -> value
 
 inferModuleWork ::
-  DeclarationEnvironment Void ->
+  ModuleEnvironment ->
   NameResolution ->
   [ResolvedNominal] ->
   ResolvedScope ->
   Either
     Diagnostic
-    ((CheckedScope Maybe, [CheckedDeclaration], TypeEnv), DeclarationEnvironment InferenceVariable, CheckState)
+    ((CheckedScope Maybe, [CheckedDeclaration], TypeEnv), DeclarationFacts, CheckState)
 inferModuleWork inputs names nominal scope =
   {-# SCC "jazz-stage:type-inference" #-}
   do
-    prepared <-
-      prepareModuleDeclarations
-        names
-        nominal
-        (fmap absurd inputs)
-    let preparedEnvironment = declarationValues prepared
-        declarations = prepared {declarationValues = Map.empty}
-        context =
+    (preparedEnvironment, declarations) <- prepareModuleDeclarations names nominal inputs
+    let context =
           CheckContext
             (nameResolutionSourceOwner names)
             names

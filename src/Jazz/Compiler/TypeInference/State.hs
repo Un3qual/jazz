@@ -28,7 +28,7 @@ import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution)
 import Jazz.Compiler.SemanticDeclarations
   ( ClassDefinition (classMethods),
     ClassMethodType,
-    DeclarationEnvironment (..),
+    DeclarationFacts,
     IntegerLiteralRange,
     ScopeCapabilityFacts (scopeClassFacts),
   )
@@ -51,7 +51,7 @@ data SolverState = SolverState
 data CheckContext = CheckContext
   { contextOwner :: SourceUnitOwner,
     contextNames :: NameResolution,
-    contextDeclarations :: DeclarationEnvironment InferenceVariable,
+    contextDeclarations :: DeclarationFacts,
     contextConstructors :: ConstructorInventory,
     contextUnmarkedDeclaration :: Maybe UnmarkedDeclaration
   }

@@ -28,6 +28,7 @@ import Jazz.Compiler.Identity
     SelectedOccurrence (..),
   )
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), standaloneModulePath)
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution)
 import Jazz.Compiler.Name
   ( NameNamespace (CapabilityNamespace, ValueNamespace),
     QualifiedName (..),
@@ -36,8 +37,7 @@ import Jazz.Compiler.Name
     resolvedLocalName,
   )
 import Jazz.Compiler.SemanticDeclarations
-  ( DeclarationEnvironment (..),
-    IntegerLiteralRange (..),
+  ( IntegerLiteralRange (..),
     SchemeBinder (..),
     SchemeConstraint (..),
     SchemeVariable (..),
@@ -506,9 +506,12 @@ testSolverPreservesBindingConstraints = do
     numericState =
       recordIntegerLiteral (pointSpan 1 1) 0 1 initialSolverState
 
+signatureNames :: NameResolution
+signatureNames = fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty
+
 testSignatureInstantiationAllocatesOrderedVariables :: IO ()
 testSignatureInstantiationAllocatesOrderedVariables =
-  case checkSignature (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty) (DeclarationEnvironment mempty mempty mempty) "signature" payload initialSolverState of
+  case checkSignature signatureNames mempty "signature" payload initialSolverState of
     (Left _, _) -> failTest "expected signature payload normalization"
     (Right normalized, _) -> do
       case signatureType normalized of
@@ -523,13 +526,13 @@ testSignatureInstantiationAllocatesOrderedVariables =
 
 testRejectedSignaturePreservesSolverState :: IO ()
 testRejectedSignaturePreservesSolverState =
-  case checkSignature (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty) (DeclarationEnvironment mempty mempty mempty) "signature" payload initialSolverState of
+  case checkSignature signatureNames mempty "signature" payload initialSolverState of
     (Left _, nextState) -> do
       assertEqual "rollback allocation" 0 (solverNextTypeVar nextState)
       assertEqual "rollback substitutions" IntMap.empty (solverSubstitution nextState)
       case checkSignature
-        (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty)
-        (DeclarationEnvironment mempty mempty mempty)
+        signatureNames
+        mempty
         "signature"
         (TypeRep.SignatureType (SemanticList (TypeRep.SemanticNumeric TypeRep.NumericInt64)))
         nextState of

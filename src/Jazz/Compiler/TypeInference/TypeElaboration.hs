@@ -43,6 +43,7 @@ import Jazz.Compiler.Name (Identifier, NameNamespace (..), ResolvedName, identif
 import Jazz.Compiler.SemanticDeclarations
   ( ClassDefinition (..),
     DeclarationEnvironment (..),
+    DeclarationFacts,
     NominalType,
     SchemeBinder (..),
     SchemeBinderId,
@@ -163,7 +164,7 @@ data CheckedSignature = CheckedSignature
 -- Reject all source/kind failures before allocating body-checking variables.
 checkSignature ::
   NameResolution ->
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   Text ->
   SourceSignature ->
   SolverState ->

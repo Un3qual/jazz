@@ -9,7 +9,7 @@ module Jazz.Compiler.TypeInference.DeclarationHeaders
   )
 where
 
-import Control.Monad (foldM, unless, (>=>))
+import Control.Monad (foldM, unless, void, (>=>))
 import Data.Bifunctor (first)
 import Data.Foldable (toList)
 import Data.Map.Strict (Map)
@@ -58,7 +58,9 @@ import Jazz.Compiler.SemanticDeclarations
   ( ClassDefinition (classMethods, classParameterKind, classSuperclasses),
     ClassMethodType (classMethodHasDefault),
     DeclarationEnvironment (..),
+    DeclarationFacts,
     ImplementationTemplate (ImplementationTemplate),
+    ModuleEnvironment,
     NominalType,
     SchemeBinder (SchemeBinder),
     SchemeBinderId,
@@ -87,6 +89,7 @@ import Jazz.Compiler.TypeInference.State
   ( checkedClass,
   )
 import qualified Jazz.Compiler.TypeInference.TypeElaboration as Elaboration
+import Jazz.Compiler.TypeInference.Types (TypeEnv)
 import Jazz.Compiler.TypeRepresentation
   ( Constraint (Constraint),
     Kind,
@@ -237,12 +240,12 @@ implementationKindRequirements facts definition target constraints =
 prepareModuleDeclarations ::
   NameResolution ->
   [(WorkSite, NominalDeclaration 'Resolved)] ->
-  DeclarationEnvironment free ->
-  Either Diagnostic (DeclarationEnvironment free)
+  ModuleEnvironment ->
+  Either Diagnostic (TypeEnv, DeclarationFacts)
 prepareModuleDeclarations names statements initial = do
   let owner = nameResolutionSourceOwner names
   withData <- prepareDataDeclarations names statements initial
-  withClasses <- checkClassDeclarations names withData [s | s@(_, NominalClass {}) <- statements]
+  withClasses <- checkClassDeclarations names (void withData) [s | s@(_, NominalClass {}) <- statements]
   let dataTypes = declarationDataTypes withClasses
       capabilities = declarationCapabilities withClasses
   templates <-
@@ -252,32 +255,29 @@ prepareModuleDeclarations names statements initial = do
       ]
   let registered = foldl' (flip registerImplementation) capabilities templates
   checked <- foldM (checkImplementationSuperclasses owner) registered templates
-  pure withClasses {declarationCapabilities = checked}
+  pure (declarationValues withData, withClasses {declarationCapabilities = checked})
 
 prepareDataDeclarations ::
   NameResolution ->
   [(WorkSite, NominalDeclaration 'Resolved)] ->
-  DeclarationEnvironment free ->
-  Either Diagnostic (DeclarationEnvironment free)
+  ModuleEnvironment ->
+  Either Diagnostic (DeclarationEnvironment TypeEnv)
 prepareDataDeclarations names statements facts = do
   payloads <-
     prepareDataTypes
       names
       (declarationDataTypes facts)
-      [ (at, name, parameters, [definition | DataConstructor _ definition <- constructors])
-      | (at, name, parameters, constructors) <- definitions
+      [ (workLocation node, name, parameters, [definition | DataConstructor _ definition <- constructors])
+      | (node, NominalData name parameters constructors) <- statements
       ]
   let register current binding =
         current
           { declarationValues = foldl' publish (declarationValues current) (nominalConstructors binding),
             declarationDataTypes = Map.insert (nominalName binding) binding (declarationDataTypes current)
           }
-  pure (foldl' register facts payloads)
+      imported = fmap (fmap absurd) (declarationValues facts)
+  pure (foldl' register (facts {declarationValues = imported}) payloads)
   where
-    definitions =
-      [ (workLocation node, name, parameters, constructors)
-      | (node, NominalData name parameters constructors) <- statements
-      ]
     publish current definition =
       Map.insert (declarationReference (constructorDeclaration definition)) (ConstructorTypeBinding definition) current
 

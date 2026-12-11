@@ -19,13 +19,13 @@ module Jazz.TestCore
   )
 where
 
+import Data.Functor (void)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Void (Void)
 import Jazz.Compiler.AST
 import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
@@ -38,7 +38,7 @@ import Jazz.Compiler.Modules.Resolved
 import Jazz.Compiler.Modules.Resolver (resolveModule, resolveStandaloneModule, resolveUnit)
 import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
 import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution, ResolutionContext (..), prepareNameResolution)
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts)
+import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ModuleEnvironment, ScopeCapabilityFacts)
 import Jazz.Compiler.SemanticFacts (SemanticFactInvariantFailure (MissingExportScheme))
 import Jazz.Compiler.SourceUnit
 
@@ -50,11 +50,11 @@ fixtureNames owner ambient =
 -- every selected name and owns all materialization and private-support rules.
 publishClosedFixture ::
   ModuleNames ->
-  DeclarationEnvironment Void ->
+  ModuleEnvironment ->
   ScopeCapabilityFacts ->
   Either SemanticFactInvariantFailure ModuleInterface
 publishClosedFixture names environment inherited =
-  publishModuleInterface names environment inherited $ \declaration ->
+  publishModuleInterface names (void environment) inherited $ \declaration ->
     let reference = declarationReference declaration
      in maybe
           (Left (MissingExportScheme reference))

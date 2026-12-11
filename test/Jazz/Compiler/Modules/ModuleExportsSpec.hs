@@ -5,6 +5,7 @@ module Main (main) where
 
 import Control.Exception (bracket, evaluate)
 import Data.Foldable (fold)
+import Data.Functor (void)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Lazy as LazyMap
 import qualified Data.Map.Strict as Map
@@ -427,7 +428,7 @@ retainResolvedLiteral = do
 testInterfaceInventory :: IO ()
 testInterfaceInventory = do
   interface <- either (fail . show) pure $
-    publishModuleInterface names environment mempty $ \declaration ->
+    publishModuleInterface names (void environment) mempty $ \declaration ->
       maybe
         (Left (MissingExportScheme (declarationReference declaration)))
         Right

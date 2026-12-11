@@ -28,7 +28,6 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (maybeToList)
 import qualified Data.Set as Set
 import Data.Text (Text)
-import Data.Void (Void)
 import GHC.Generics (Generic)
 import Jazz.Compiler.CheckedSyntax (CheckedDeclaration, CheckedEvidence, CheckedScope)
 import Jazz.Compiler.Checking
@@ -62,7 +61,7 @@ import qualified Jazz.Compiler.Modules.Resolver as Resolver
 import Jazz.Compiler.Prelude (PreludeSource, preparePrelude)
 import Jazz.Compiler.Profiling (CompilerStage (..), withCompilerStage, withCompilerStageResult)
 import Jazz.Compiler.Runtime.Executable
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..))
+import Jazz.Compiler.SemanticDeclarations (ModuleEnvironment)
 import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceUnit
 import Jazz.Compiler.Validation.BindingWarnings (PendingUnused, applyExternalUses, pendingUnused, remainingWarnings)
@@ -107,7 +106,7 @@ data BuildState = BuildState
     builtPendingUnused :: !(Maybe PendingUnused)
   }
 
-data Ambient = Ambient !ModuleNames !(DeclarationEnvironment Void)
+data Ambient = Ambient !ModuleNames !ModuleEnvironment
 
 type Build = ExceptT [Diagnostic] IO
 
@@ -230,7 +229,7 @@ compileModule ::
   ModuleLowering ->
   CompileInputs ->
   Bool ->
-  DeclarationEnvironment Void ->
+  ModuleEnvironment ->
   ResolvedModule ->
   BuildState ->
   Build (Maybe ModuleInterface, BuildState)
