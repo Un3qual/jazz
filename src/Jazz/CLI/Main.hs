@@ -36,6 +36,7 @@ import Control.Exception
 import Control.Monad (void)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
+import Data.Bifunctor (first)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LazyByteString
 import Data.Either (isRight)
@@ -249,12 +250,12 @@ parseCliOptions args = do
     go options ("--run" : rest) =
       go options {rawCliRunMode = True} rest
     go options ("--list-implementation" : value : rest) = do
-      implementation <- either (Left . cliArgumentDiagnostic) Right (parseImplementation "list" (Text.pack value))
+      implementation <- first cliArgumentDiagnostic (parseImplementation "list" (Text.pack value))
       go
         options {rawCliImplementations = (rawCliImplementations options) {listImplementation = implementation}}
         rest
     go options ("--stdlib-implementation" : value : rest) = do
-      implementation <- either (Left . cliArgumentDiagnostic) Right (parseImplementation "stdlib" (Text.pack value))
+      implementation <- first cliArgumentDiagnostic (parseImplementation "stdlib" (Text.pack value))
       go
         options {rawCliImplementations = (rawCliImplementations options) {stdlibImplementation = implementation}}
         rest
@@ -286,11 +287,7 @@ parseCliOptions args = do
             >>= (`go` rest)
       | "-W" `isPrefixOf` arg =
           go options {rawCliWarningFlags = Text.pack arg : rawCliWarningFlags options} rest
-      | arg == "-" && isJust (rawCliSourcePath options) =
-          Left (cliArgumentDiagnostic "multiple source files are not supported")
-      | arg == "-" =
-          go options {rawCliSourcePath = Just arg} rest
-      | "-" `isPrefixOf` arg =
+      | arg /= "-" && "-" `isPrefixOf` arg =
           Left (cliArgumentDiagnostic ("unknown argument: " <> Text.pack arg))
       | isJust (rawCliSourcePath options) =
           Left (cliArgumentDiagnostic "multiple source files are not supported")
@@ -415,33 +412,22 @@ validatedExecutionMode options
       CliRun (rawCliRuntimeStatisticsFormat options) (rawCliRuntimeProfilePath options)
   | otherwise = CliCompile
 
+type CliRunner =
+  [String] ->
+  (String -> IO (Maybe String)) ->
+  (FilePath -> IO SourceRead) ->
+  IO SourceRead ->
+  IO CliOutput
+
 -- | End-to-end CLI entrypoint with injectable env/config/source lookups so the
 -- behavior stays testable without shelling out.
-runCliWith ::
-  [String] ->
-  (String -> IO (Maybe String)) ->
-  (FilePath -> IO SourceRead) ->
-  IO SourceRead ->
-  IO CliOutput
+runCliWith :: CliRunner
 runCliWith = runCliWithHost disabledRuntimeHost
 
-runCliWithHost ::
-  RuntimeHost ->
-  [String] ->
-  (String -> IO (Maybe String)) ->
-  (FilePath -> IO SourceRead) ->
-  IO SourceRead ->
-  IO CliOutput
+runCliWithHost :: RuntimeHost -> CliRunner
 runCliWithHost = runCliWithHostAndProfileWriter writeRuntimeProfileAtomically
 
-runCliWithHostAndProfileWriter ::
-  RuntimeProfileWriter ->
-  RuntimeHost ->
-  [String] ->
-  (String -> IO (Maybe String)) ->
-  (FilePath -> IO SourceRead) ->
-  IO SourceRead ->
-  IO CliOutput
+runCliWithHostAndProfileWriter :: RuntimeProfileWriter -> RuntimeHost -> CliRunner
 runCliWithHostAndProfileWriter profileWriter host args envLookup fileLookup loadSource = do
   stderrLineState <- newIORef Nothing
   output <-
@@ -459,14 +445,7 @@ runCliWithHostAndProfileWriter profileWriter host args envLookup fileLookup load
         else output
     )
 
-runCliWithHostAndProfileWriterCore ::
-  RuntimeProfileWriter ->
-  RuntimeHost ->
-  [String] ->
-  (String -> IO (Maybe String)) ->
-  (FilePath -> IO SourceRead) ->
-  IO SourceRead ->
-  IO CliOutput
+runCliWithHostAndProfileWriterCore :: RuntimeProfileWriter -> RuntimeHost -> CliRunner
 runCliWithHostAndProfileWriterCore profileWriter host args envLookup fileLookup loadSource
   | any isHelpArg args =
       pure
@@ -489,13 +468,13 @@ runCliWithHostAndProfileWriterCore profileWriter host args envLookup fileLookup 
       options <- except (parseCliOptions args)
       settings <- ExceptT (resolveSettings options envLookup fileLookup)
       preludeSource <- ExceptT (resolvePreludeSource options envLookup fileLookup)
-      let compilerOptions = CompilerOptions settings preludeSource (cliRuntimeObservationRequest options)
+      let mode = cliExecutionMode options
+          compilerOptions = CompilerOptions settings preludeSource (cliRuntimeObservationRequest mode)
           libraryLookup path = selectBundledLibrarySource (cliImplementations options) <$> fileLookup path
           compileOrRun compile run =
-            lift $
-              if cliExecutionRuns (cliExecutionMode options)
-                then run >>= renderRunResult profileWriter options
-                else renderCompileResult <$> compile
+            lift $ case mode of
+              CliCompile -> renderCompileResult <$> compile
+              CliRun format path -> run >>= renderRunResult profileWriter format path
       case cliInput options of
         CliModuleGraph entryModulePath configuredRoots ->
           let config = cliModuleConfig configuredRoots
@@ -669,9 +648,9 @@ renderCompileResult result =
       cliStderr = renderLines (map renderDiagnostic (compileDiagnostics result))
     }
 
-renderRunResult :: RuntimeProfileWriter -> CliOptions -> RunResult -> IO CliOutput
-renderRunResult profileWriter options result = do
-  profileWriteResult <- writeRequestedRuntimeProfile profileWriter options result
+renderRunResult :: RuntimeProfileWriter -> Maybe RuntimeStatisticsFormat -> Maybe FilePath -> RunResult -> IO CliOutput
+renderRunResult profileWriter format path result = do
+  profileWriteResult <- writeRequestedRuntimeProfile profileWriter path result
   let resultDiagnosticLines = map renderDiagnostic (runDiagnostics result)
       profileErrorLines =
         case profileWriteResult of
@@ -681,7 +660,7 @@ renderRunResult profileWriter options result = do
         renderLines
           (resultDiagnosticLines ++ profileErrorLines)
       statisticsOutput =
-        case (cliRuntimeStatisticsFormat options, runRuntimeObservation result) of
+        case (format, runRuntimeObservation result) of
           (Just statisticsFormat, Just report) ->
             renderRuntimeStatistics statisticsFormat report
           _ -> ""
@@ -698,9 +677,9 @@ renderRunResult profileWriter options result = do
         cliStderr = diagnosticOutput <> statisticsOutput
       }
 
-writeRequestedRuntimeProfile :: RuntimeProfileWriter -> CliOptions -> RunResult -> IO (Either Diagnostic ())
-writeRequestedRuntimeProfile profileWriter options result =
-  case (cliRuntimeProfilePath options, runRuntimeObservation result) of
+writeRequestedRuntimeProfile :: RuntimeProfileWriter -> Maybe FilePath -> RunResult -> IO (Either Diagnostic ())
+writeRequestedRuntimeProfile profileWriter path result =
+  case (path, runRuntimeObservation result) of
     (Just profilePath, Just report) ->
       case runtimeObservationProfile report of
         Just profile ->
@@ -725,28 +704,14 @@ renderRuntimeStatistics statisticsFormat report =
         (LazyByteString.toStrict (encodeRuntimeObservationJson report))
         <> "\n"
 
-cliRuntimeObservationRequest :: CliOptions -> RuntimeObservationRequest
-cliRuntimeObservationRequest options =
-  case (isJust (cliRuntimeStatisticsFormat options), isJust (cliRuntimeProfilePath options)) of
-    (False, False) -> RuntimeObservationDisabled
-    (True, False) -> RuntimeObservationStatistics
-    (False, True) -> RuntimeObservationProfile
-    (True, True) -> RuntimeObservationStatisticsAndProfile
-
-cliExecutionRuns :: CliExecutionMode -> Bool
-cliExecutionRuns executionMode = case executionMode of
-  CliCompile -> False
-  CliRun {} -> True
-
-cliRuntimeStatisticsFormat :: CliOptions -> Maybe RuntimeStatisticsFormat
-cliRuntimeStatisticsFormat options = case cliExecutionMode options of
-  CliCompile -> Nothing
-  CliRun statistics _ -> statistics
-
-cliRuntimeProfilePath :: CliOptions -> Maybe FilePath
-cliRuntimeProfilePath options = case cliExecutionMode options of
-  CliCompile -> Nothing
-  CliRun _ path -> path
+cliRuntimeObservationRequest :: CliExecutionMode -> RuntimeObservationRequest
+cliRuntimeObservationRequest CliCompile = RuntimeObservationDisabled
+cliRuntimeObservationRequest (CliRun format path) =
+  case (format, path) of
+    (Nothing, Nothing) -> RuntimeObservationDisabled
+    (Just _, Nothing) -> RuntimeObservationStatistics
+    (Nothing, Just _) -> RuntimeObservationProfile
+    (Just _, Just _) -> RuntimeObservationStatisticsAndProfile
 
 writeRuntimeProfileAtomically :: RuntimeProfileWriter
 writeRuntimeProfileAtomically destinationPath profileBytes = do

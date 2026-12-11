@@ -27,7 +27,6 @@ import Control.Monad.Trans.State.Strict (StateT, modify', runStateT)
 import Data.Bifunctor (first)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Sequence as Seq
-import Data.Text (Text)
 import Data.Word (Word64)
 import Jazz.Compiler.BuiltinCatalog
   ( BuiltinSymbol (..),
@@ -712,24 +711,11 @@ executeBuiltin context builtinFunction arguments =
       observeWhen (observationStatisticsEnabled context) (recordRuntimeConstruction TupleConstruction 1)
       pure (rawHostOutcome render outcome)
     observeHostOperation operation action = do
-      beginHostOperation context operation
+      observeWhen (observationStatisticsEnabled context) recordRuntimeHostOperation
+      observeWhen (observationProfileEnabled context) (recordRuntimeProfileOpen (HostCallable operation))
       outcome <- liftIO action
-      endHostOperation context
+      observeWhen (observationProfileEnabled context) recordRuntimeProfileClose
       pure outcome
-
-beginHostOperation ::
-  EvaluationContext ->
-  Text ->
-  Evaluation ()
-beginHostOperation context operationName = do
-  observeWhen
-    (observationStatisticsEnabled context)
-    recordRuntimeHostOperation
-  observeWhen (observationProfileEnabled context) (recordRuntimeProfileOpen (HostCallable operationName))
-
-endHostOperation :: EvaluationContext -> Evaluation ()
-endHostOperation context =
-  observeWhen (observationProfileEnabled context) recordRuntimeProfileClose
 
 rawHostOutcome :: (success -> RuntimeValue) -> Either HostIOCategory success -> RuntimeValue
 rawHostOutcome renderSuccess outcome =

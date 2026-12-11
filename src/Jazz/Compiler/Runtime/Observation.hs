@@ -211,20 +211,16 @@ runtimeObservationProfileEnabled :: RuntimeObservationState -> Bool
 runtimeObservationProfileEnabled = isJust . observationProfile
 
 recordRuntimeTransition :: Word64 -> RuntimeObservationState -> RuntimeObservationState
-recordRuntimeTransition continuationDepth observationState
-  | not (runtimeObservationEnabled observationState) = observationState
-  | otherwise =
-      observationState
-        { observationStatistics =
-            statistics
-              { runtimeEvaluatorTransitions = runtimeEvaluatorTransitions statistics + 1,
-                runtimeCurrentContinuationDepth = depth,
-                runtimeMaximumContinuationDepth = max depth (runtimeMaximumContinuationDepth statistics)
-              }
-        }
+recordRuntimeTransition depth state
+  | runtimeObservationEnabled state = updateRuntimeStatistics advance state
+  | otherwise = state
   where
-    statistics = observationStatistics observationState
-    depth = continuationDepth
+    advance statistics =
+      statistics
+        { runtimeEvaluatorTransitions = runtimeEvaluatorTransitions statistics + 1,
+          runtimeCurrentContinuationDepth = depth,
+          runtimeMaximumContinuationDepth = max depth (runtimeMaximumContinuationDepth statistics)
+        }
 
 recordRuntimeForcedValue :: RuntimeObservationState -> RuntimeObservationState
 recordRuntimeForcedValue =
@@ -258,7 +254,14 @@ recordRuntimeConstruction ::
   RuntimeObservationState ->
   RuntimeObservationState
 recordRuntimeConstruction constructionKind amount =
-  updateRuntimeStatistics (incrementConstruction constructionKind amount)
+  updateRuntimeStatistics $ \statistics ->
+    case constructionKind of
+      ListCellConstruction ->
+        statistics {runtimeListCellsConstructed = runtimeListCellsConstructed statistics + amount}
+      TupleConstruction ->
+        statistics {runtimeTuplesConstructed = runtimeTuplesConstructed statistics + amount}
+      SaturatedAdtConstruction ->
+        statistics {runtimeSaturatedAdtValuesConstructed = runtimeSaturatedAdtValuesConstructed statistics + amount}
 
 recordRuntimePatternAttempt :: RuntimeObservationState -> RuntimeObservationState
 recordRuntimePatternAttempt =
@@ -288,7 +291,17 @@ recordRuntimeDeferredCacheOutcome ::
   RuntimeObservationState ->
   RuntimeObservationState
 recordRuntimeDeferredCacheOutcome cacheKind =
-  updateRuntimeStatistics (incrementDeferredCacheKind cacheKind)
+  updateRuntimeStatistics $ \statistics ->
+    case cacheKind of
+      DeferredCacheHit ->
+        statistics {runtimeDeferredCacheHits = runtimeDeferredCacheHits statistics + 1}
+      DeferredCacheMiss ->
+        statistics {runtimeDeferredCacheMisses = runtimeDeferredCacheMisses statistics + 1}
+      DeferredCacheRecursiveEvaluation ->
+        statistics
+          { runtimeDeferredCacheRecursiveEvaluations =
+              runtimeDeferredCacheRecursiveEvaluations statistics + 1
+          }
 
 updateRuntimeStatistics ::
   (RuntimeStatistics -> RuntimeStatistics) ->
@@ -440,26 +453,3 @@ incrementApplicationKind applicationKind statistics =
       statistics {runtimeConstructorApplications = runtimeConstructorApplications statistics + 1}
     MethodApplication ->
       statistics {runtimeMethodApplications = runtimeMethodApplications statistics + 1}
-
-incrementConstruction :: RuntimeConstructionKind -> Word64 -> RuntimeStatistics -> RuntimeStatistics
-incrementConstruction constructionKind amount statistics =
-  case constructionKind of
-    ListCellConstruction ->
-      statistics {runtimeListCellsConstructed = runtimeListCellsConstructed statistics + amount}
-    TupleConstruction ->
-      statistics {runtimeTuplesConstructed = runtimeTuplesConstructed statistics + amount}
-    SaturatedAdtConstruction ->
-      statistics {runtimeSaturatedAdtValuesConstructed = runtimeSaturatedAdtValuesConstructed statistics + amount}
-
-incrementDeferredCacheKind :: RuntimeDeferredCacheKind -> RuntimeStatistics -> RuntimeStatistics
-incrementDeferredCacheKind cacheKind statistics =
-  case cacheKind of
-    DeferredCacheHit ->
-      statistics {runtimeDeferredCacheHits = runtimeDeferredCacheHits statistics + 1}
-    DeferredCacheMiss ->
-      statistics {runtimeDeferredCacheMisses = runtimeDeferredCacheMisses statistics + 1}
-    DeferredCacheRecursiveEvaluation ->
-      statistics
-        { runtimeDeferredCacheRecursiveEvaluations =
-            runtimeDeferredCacheRecursiveEvaluations statistics + 1
-        }
