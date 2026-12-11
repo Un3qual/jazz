@@ -87,6 +87,9 @@ import System.IO
     withBinaryFile,
   )
 
+runWithStdin :: [String] -> IO SourceRead -> IO CliOutput
+runWithStdin args = runCliWith args (const (pure Nothing)) (const (pure SourceMissing))
+
 main :: IO ()
 main = runTestSuite "CLISpec" tests
 
@@ -688,20 +691,17 @@ testParsePreludeConflict =
 
 testCliWarningOnlyBehavior :: IO ()
 testCliWarningOnlyBehavior = do
-  output <- runCliWith ["-Wunused-binding"] envLookup configLookup (pure (SourceLoaded sampleSource))
+  output <- runWithStdin ["-Wunused-binding"] (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual
     "warning line"
     "warning: W0003 [unused-binding] <standalone>:1:1: unused binding: 'unused' is not reachable from a use in this lexical block (binding declared here)\n"
     (cliStderr output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliPromotedWarningBehavior :: IO ()
 testCliPromotedWarningBehavior = do
-  output <- runCliWith ["-Werror=unused-binding"] envLookup configLookup (pure (SourceLoaded sampleSource))
+  output <- runWithStdin ["-Werror=unused-binding"] (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertEqual
     "promoted warning line"
@@ -709,19 +709,13 @@ testCliPromotedWarningBehavior = do
     (cliStderr output)
   assertEqual "promoted warning is rendered once" 1 (Text.count "W0003" (cliStderr output))
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRunModeSuccess :: IO ()
 testCliRunModeSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeSuccessSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeSuccessSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "1\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliInjectsHostOnlyInRunMode :: IO ()
 testCliInjectsHostOnlyInRunMode =
@@ -969,33 +963,24 @@ testCliReadFailures =
 
 testCliRunModeSectionSuccess :: IO ()
 testCliRunModeSectionSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeSectionSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeSectionSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "3\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRunModeListPrimitiveSuccess :: IO ()
 testCliRunModeListPrimitiveSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeListPrimitiveSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeListPrimitiveSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "[1, 3, 4]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRunModeFilterPrimitiveSuccess :: IO ()
 testCliRunModeFilterPrimitiveSuccess = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeFilterPrimitiveSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeFilterPrimitiveSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "[2, 3]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRunModeModuleGraphSuccess :: IO ()
 testCliRunModeModuleGraphSuccess = do
@@ -1235,24 +1220,18 @@ testCliModuleGraphParseFailure = do
 
 testCliLoadsBundledDefaultPrelude :: IO ()
 testCliLoadsBundledDefaultPrelude = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded bundledPreludeConsumerSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded bundledPreludeConsumerSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "runtime stdout" "[]\n" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliBundledPreludePreservesUserDiagnosticSpans :: IO ()
 testCliBundledPreludePreservesUserDiagnosticSpans = do
-  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded signatureNameMismatchSource))
+  output <- runWithStdin [] (pure (SourceLoaded signatureNameMismatchSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "stderr includes signature mismatch code" "E1002" (cliStderr output)
   assertContains "stderr keeps user line numbers" "error: E1002 <standalone>:1:1:" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliLoadsBundledPreludeWithoutPathLookup :: IO ()
 testCliLoadsBundledPreludeWithoutPathLookup = do
@@ -1361,25 +1340,19 @@ testCliNoPreludeOverridesEnvPath = do
 
 testCliRunModeFatalRuntimeError :: IO ()
 testCliRunModeFatalRuntimeError = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeDivisionByZeroSource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeDivisionByZeroSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "runtime fatal code" "E3001" (cliStderr output)
   assertContains "stderr includes error marker" "error:" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRunModeHdEmptyListRuntimeError :: IO ()
 testCliRunModeHdEmptyListRuntimeError = do
-  output <- runCliWith ["--run"] envLookup configLookup (pure (SourceLoaded runtimeHdEmptySource))
+  output <- runWithStdin ["--run"] (pure (SourceLoaded runtimeHdEmptySource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "runtime fatal code" "E3009" (cliStderr output)
   assertContains "runtime fatal message" "empty list" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliRuntimeStatisticsOutput :: IO ()
 testCliRuntimeStatisticsOutput = do
@@ -1645,14 +1618,11 @@ testCliConfigPathOverride = do
 
 testCliExplicitConfigPathFailure :: IO ()
 testCliExplicitConfigPathFailure = do
-  output <- runCliWith ["--warnings-config", "missing/warnings.txt"] envLookup configLookup (pure (SourceLoaded sampleSource))
+  output <- runWithStdin ["--warnings-config", "missing/warnings.txt"] (pure (SourceLoaded sampleSource))
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "config read failure code" "E5003" (cliStderr output)
   assertContains "stderr reports config read failure" "warning config file could not be read at 'missing/warnings.txt'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliExplicitEnvConfigPathFailure :: IO ()
 testCliExplicitEnvConfigPathFailure = do
@@ -1668,83 +1638,53 @@ testCliExplicitEnvConfigPathFailure = do
 testCliDefersSourceReadOnArgError :: IO ()
 testCliDefersSourceReadOnArgError = do
   sourceRead <- newIORef False
-  output <- runCliWith ["--bad-arg"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
+  output <- runWithStdin ["--bad-arg"] (SourceLoaded <$> (recordSourceRead sourceRead))
   didRead <- readIORef sourceRead
   assertEqual "exit code" 2 (cliExitCode output)
   assertContains "stderr parse error prefix" "error: E5002: unknown argument" (cliStderr output)
   assertEqual "source should not be read when arg parse fails" False didRead
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
+
+assertInputRejected :: [String] -> Text -> IO ()
+assertInputRejected args message = do
+  sourceRead <- newIORef False
+  output <- runWithStdin args (SourceLoaded <$> recordSourceRead sourceRead)
+  assertEqual "exit code" 2 (cliExitCode output)
+  assertContains "input selection diagnostic" message (cliStderr output)
+  assertEqual "stdout is suppressed" "" (cliStdout output)
+  assertEqual "source should not be read" False =<< readIORef sourceRead
 
 testCliRejectsSourcePathWithEntryModuleBeforeRead :: IO ()
-testCliRejectsSourcePathWithEntryModuleBeforeRead = do
-  sourceRead <- newIORef False
-  output <- runCliWith ["--entry-module", "App::Main", "first.jz"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
-  didRead <- readIORef sourceRead
-  assertEqual "exit code" 2 (cliExitCode output)
-  assertContains "source plus entry diagnostic" "cannot combine source file with --entry-module" (cliStderr output)
-  assertEqual "stdout is suppressed" "" (cliStdout output)
-  assertEqual "source should not be read when source selection is invalid" False didRead
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
+testCliRejectsSourcePathWithEntryModuleBeforeRead =
+  assertInputRejected ["--entry-module", "App::Main", "first.jz"] "cannot combine source file with --entry-module"
 
 testCliRejectsExplicitStdinWithEntryModuleBeforeRead :: IO ()
-testCliRejectsExplicitStdinWithEntryModuleBeforeRead = do
-  sourceRead <- newIORef False
-  output <- runCliWith ["--entry-module", "App::Main", "-"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
-  didRead <- readIORef sourceRead
-  assertEqual "exit code" 2 (cliExitCode output)
-  assertContains "stdin plus entry diagnostic" "cannot combine source file with --entry-module" (cliStderr output)
-  assertEqual "stdout is suppressed" "" (cliStdout output)
-  assertEqual "source should not be read when source selection is invalid" False didRead
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
+testCliRejectsExplicitStdinWithEntryModuleBeforeRead =
+  assertInputRejected ["--entry-module", "App::Main", "-"] "cannot combine source file with --entry-module"
 
 testCliRejectsModuleRootWithoutEntryBeforeRead :: IO ()
-testCliRejectsModuleRootWithoutEntryBeforeRead = do
-  sourceRead <- newIORef False
-  output <- runCliWith ["--module-root", "src"] envLookup configLookup (SourceLoaded <$> (recordSourceRead sourceRead))
-  didRead <- readIORef sourceRead
-  assertEqual "exit code" 2 (cliExitCode output)
-  assertContains "module root without entry diagnostic" "cannot use --module-root without --entry-module" (cliStderr output)
-  assertEqual "stdout is suppressed" "" (cliStdout output)
-  assertEqual "source should not be read when module roots are invalid" False didRead
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
+testCliRejectsModuleRootWithoutEntryBeforeRead =
+  assertInputRejected ["--module-root", "src"] "cannot use --module-root without --entry-module"
 
 testCliRejectsNestedModuleDeclarationInSourceInput :: IO ()
 testCliRejectsNestedModuleDeclarationInSourceInput = do
-  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded nestedModuleInModuleBodySource))
+  output <- runWithStdin [] (pure (SourceLoaded nestedModuleInModuleBodySource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "stderr includes parser error" "found 'module'" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliAcceptsConcreteListSignature :: IO ()
 testCliAcceptsConcreteListSignature = do
-  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded concreteListSignatureSource))
+  output <- runWithStdin [] (pure (SourceLoaded concreteListSignatureSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 testCliAcceptsSimpleFunctionSignature :: IO ()
 testCliAcceptsSimpleFunctionSignature = do
-  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded simpleFunctionSignatureSource))
+  output <- runWithStdin [] (pure (SourceLoaded simpleFunctionSignatureSource))
   assertEqual "exit code" 0 (cliExitCode output)
   assertEqual "stdout stays empty for compile-only success" "" (cliStdout output)
   assertEqual "stderr is empty" "" (cliStderr output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 requireParsedOptions :: [String] -> IO CliOptions
 requireParsedOptions arguments =
@@ -1866,15 +1806,12 @@ expectedHelpOutput =
 
 testCliReportsSignatureTypeMismatch :: IO ()
 testCliReportsSignatureTypeMismatch = do
-  output <- runCliWith [] envLookup configLookup (pure (SourceLoaded signatureMismatchSource))
+  output <- runWithStdin [] (pure (SourceLoaded signatureMismatchSource))
   assertEqual "exit code" 1 (cliExitCode output)
   assertContains "stderr includes signature mismatch code" "E2005" (cliStderr output)
   assertContains "stderr includes signature mismatch primary span" "error: E2005 <standalone>:2:5:" (cliStderr output)
   assertContains "stderr includes signature mismatch related span" "declared signature <standalone>:1:1" (cliStderr output)
   assertEqual "stdout is suppressed" "" (cliStdout output)
-  where
-    envLookup _ = pure Nothing
-    configLookup _ = pure SourceMissing
 
 sampleSource :: Text
 sampleSource = "unused = 1."
