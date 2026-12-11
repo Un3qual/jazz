@@ -7,6 +7,7 @@
 module Jazz.Compiler.TypeInference.Capabilities
   ( requireConstraints,
     requireRecursiveEvidence,
+    validateClosedConstraint,
     solveRequirements,
     constraintEntailed,
     assumptionEvidence,
@@ -134,6 +135,25 @@ allocateEvidenceHoles !count = stepEvidence $ \output ->
   let !first = evidenceNextHole output
    in (map EvidenceHoleId (take count [first ..]), output {evidenceNextHole = first + count})
 
+-- A closed signature must be satisfiable even if nobody calls the binding.
+-- Only occurrences need a proof in the evidence table.
+validateClosedConstraint :: SourceSpan -> TypeSchemeConstraint -> Check ()
+validateClosedConstraint at (TypeSchemeConstraint capability argument) = do
+  inputs <- context id
+  current <- get
+  let owner = contextOwner inputs
+      facts = declarationCapabilities (contextDeclarations inputs)
+  _ <- commitEvidence owner at capability (resolveCapabilityEvidence owner facts [] capability argument current)
+  pure ()
+
+commitEvidence ::
+  SourceUnitOwner -> SourceSpan -> CapabilityId -> Either Diagnostic (proof, SolverState) -> Check proof
+commitEvidence owner at capability result = case result of
+  Left diagnostic ->
+    withDiagnosticContext (SatisfyingConstraint (renderCapabilityIdIn owner capability)) at $
+      typeError (setDiagnosticPrimarySpan at diagnostic)
+  Right (selected, next) -> put next >> pure selected
+
 -- Seeds stay requests until their component knows the callee's final constraints.
 -- A nested owner cannot quantify the captured monotype, so it forwards that use.
 solveRequirements ::
@@ -158,18 +178,13 @@ solveRequirements binding recursive assumptions outer requirements = do
           let target = resolveType initial argument
            in mustDefer capability target (freeTypeVariables target)
         RecursiveRequirement _ _ binder -> Map.notMember binder recursive
-      report at capability diagnostic =
-        withDiagnosticContext (SatisfyingConstraint (renderCapabilityIdIn owner capability)) at $
-          typeError (setDiagnosticPrimarySpan at diagnostic)
       select capability target variables current =
         case Map.lookup (capability, target) supplied of
           Just proof | not (null target) -> Right (proof, current)
           -- Earlier requests may have changed the representatives in the givens.
           _ -> resolveEvidenceForTarget owner facts given capability target variables current
       satisfy at capability target variables current =
-        case select capability target variables current of
-          Left diagnostic -> report at capability diagnostic
-          Right (selected, next) -> put next >> pure selected
+        commitEvidence owner at capability (select capability target variables current)
       satisfyRecursive at (TypeSchemeConstraint capability argument) = do
         current <- get
         let target = resolveType current argument

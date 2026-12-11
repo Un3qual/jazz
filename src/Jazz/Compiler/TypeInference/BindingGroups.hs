@@ -67,16 +67,15 @@ import Jazz.Compiler.SemanticDeclarations
 import Jazz.Compiler.TypeInference.Capabilities
   ( assumptionEvidence,
     constraintEntailed,
-    requireConstraints,
     resolveTypeSchemeConstraint,
     solveRequirements,
+    validateClosedConstraint,
   )
 import Jazz.Compiler.TypeInference.Computation
   ( Check,
     Requirement (..),
     Requirements,
     TypedExpr,
-    capture,
     checkedBinding,
     context,
     defaultIntegerLiterals,
@@ -223,12 +222,7 @@ inferBindingSignature name (at, payload) = do
           payload
       )
   signature <- either typeError pure checked
-  (_, owned) <-
-    capture $
-      requireConstraints
-        at
-        [constraint | constraint <- signatureConstraints signature, all Foldable.null constraint]
-  _ <- solveRequirements Nothing Map.empty [] (const False) owned
+  Foldable.traverse_ (validateClosedConstraint at) (filter (all Foldable.null) (signatureConstraints signature))
   pure signature
 
 checkedComponentBindings :: [(BindingCheck, GeneralizedBinding)] -> [(NodeId, CheckedBinding)]

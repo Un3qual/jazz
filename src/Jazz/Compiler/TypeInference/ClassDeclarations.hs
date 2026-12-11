@@ -84,9 +84,15 @@ checkClassDeclarations ::
   Either Diagnostic (DeclarationEnvironment free)
 checkClassDeclarations names facts declarations = do
   headers <- traverse checkHeader declarations
+  -- Only inheritance must be acyclic. Method signatures may refer to each other.
+  ordered <- traverse acyclic (stronglyConnComp [(h, headerCapability h, headerParents h) | h <- headers])
   classes <- checkClassGroups owner facts headers
-  pure facts {declarationCapabilities = sealClassHeaders (declarationCapabilities facts) classes}
+  pure facts {declarationCapabilities = sealClassHeaders (declarationCapabilities facts) ordered classes}
   where
+    acyclic (AcyclicSCC header) = Right header
+    acyclic (CyclicSCC (header : _)) =
+      Left (mkInvalidCapabilityDeclarationError (headerSpan header) CyclicSuperclassDeclarations)
+    acyclic (CyclicSCC []) = invariantFailure "empty superclass cycle"
     owner = nameResolutionSourceOwner names
     locals = Set.fromList [CapabilityId name | (_, NominalClass name _ _ _ _) <- declarations]
     known = locals <> Map.keysSet (scopeClassFacts (declarationCapabilities facts))
@@ -119,8 +125,9 @@ checkClassDeclarations names facts declarations = do
 
 -- Borrowed classes already carry routes and invocation schemes. Local routes
 -- follow authored parent order, retaining the first route through a diamond.
-sealClassHeaders :: ScopeCapabilityFacts -> Map.Map CapabilityId ClassDefinition -> ScopeCapabilityFacts
-sealClassHeaders facts localClasses
+sealClassHeaders ::
+  ScopeCapabilityFacts -> [ClassHeader] -> Map.Map CapabilityId ClassDefinition -> ScopeCapabilityFacts
+sealClassHeaders facts ordered localClasses
   | Map.null localClasses = facts
   | otherwise =
       facts
@@ -128,17 +135,16 @@ sealClassHeaders facts localClasses
           scopeClassFacts = Map.mapWithKey seal localClasses <> scopeClassFacts facts
         }
   where
-    existing = scopeSuperclassRoutes facts
-    routes = existing <> Map.mapWithKey (\capability _ -> visit [] Map.empty capability) localClasses
-    visit path paths current
-      | Map.member current paths = paths
-      | Just inherited <- Map.lookup current existing = paths <> Map.map (path <>) inherited
-      | otherwise =
-          let definition = requireInvariant "missing checked superclass" (Map.lookup current localClasses)
-           in foldl'
-                (\known (slot, parent) -> visit (path <> [slot]) known parent)
-                (Map.insert current path paths)
-                (zip [0 ..] (classSuperclasses definition))
+    -- Prefix each parent route with one slot, sharing its entire tail.
+    routes = foldl' addClass (scopeSuperclassRoutes facts) ordered
+    addClass known header =
+      let capability = headerCapability header
+          inherited =
+            Map.unions
+              [ Map.map (slot :) (requireInvariant "missing checked superclass" (Map.lookup parent known))
+              | (slot, parent) <- zip [0 ..] (headerParents header)
+              ]
+       in Map.insert capability (Map.insert capability [] inherited) known
     seal capability definition = definition {classMethods = Map.map (sealMethod capability) (classMethods definition)}
     sealMethod capability method = method {classMethodScheme = scheme {schemeClassConstraints = receiver : remaining}}
       where
@@ -154,11 +160,7 @@ checkClassGroups ::
   DeclarationEnvironment free ->
   [ClassHeader] ->
   Either Diagnostic (Map.Map CapabilityId ClassDefinition)
-checkClassGroups owner facts headers = do
-  case [h | CyclicSCC (h : _) <- stronglyConnComp [(h, headerCapability h, headerParents h) | h <- headers]] of
-    h : _ -> Left (mkInvalidCapabilityDeclarationError (headerSpan h) CyclicSuperclassDeclarations)
-    [] -> pure ()
-  foldM checkNextGroup Map.empty groups
+checkClassGroups owner facts headers = foldM checkNextGroup Map.empty groups
   where
     groups = map flattenSCC (stronglyConnComp [(h, headerCapability h, dependencies h) | h <- headers])
     dependencies h =
