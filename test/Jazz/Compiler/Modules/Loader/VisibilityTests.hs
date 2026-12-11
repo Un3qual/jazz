@@ -39,11 +39,31 @@ import Jazz.TestHarness
 
 visibilityTests :: [NamedTest]
 visibilityTests =
+  concat
+    [ facadeVisibility,
+      libraryImports,
+      hiddenBindings,
+      constructorVisibility,
+      qualifiedTypes,
+      aliasVisibility,
+      qualifiedLookup,
+      publicConstructors,
+      localShadowing
+    ]
+
+facadeVisibility :: [NamedTest]
+facadeVisibility =
   [ ("nested binders take precedence over hidden imports", testNestedBindersBesideHiddenImports),
     ("empty facades carry instances and method facades retain lexical defaults", testFacadeEvidence),
     ("facade groups use the original type and class view", testFacadeGroupShadowing),
     ("facade diamonds retain nominal classes and constructors", testFacadeNominal),
-    ("explicit facade re-exports preserve values", testFacadeValue),
+    runsWithoutPrelude
+      "explicit facade re-exports preserve values"
+      "42"
+      [ ("src/Lib/Original.jz", "module Lib::Original { answer = 42. }"),
+        ("src/Lib/API.jz", "module Lib::API (value A::answer) { import Lib::Original as A. }"),
+        ("src/App/Main.jz", "module App::Main { import Lib::API. answer. }")
+      ],
     ("facade constructor groups cannot regain private members", testRestrictedFacadeGroup),
     ("accepted partial views combine original constructor groups", testCombinedFacadeGroups),
     ("case arms retain independent attachment facts", testCaseArmInstantiation),
@@ -53,77 +73,448 @@ visibilityTests =
     ("future constructors reject duplicate value declarations", testFutureConstructorBinding),
     ("ordinary Prelude implementations retain separate evidence ownership", testOrdinaryPreludeImplementationIdentity),
     ("ordinary Prelude modules retain nominal constructor identity", testOrdinaryPreludeIdentity),
-    ("nested value shadowing preserves outer constructors", testNestedConstructorShadowing),
-    ("run module graph default helper executes bundled prelude aliases across files", testRunModuleGraphDefaultLoadsBundledPrelude),
+    ("nested value shadowing preserves outer constructors", testNestedConstructorShadowing)
+  ]
+
+libraryImports :: [NamedTest]
+libraryImports =
+  [ ("run module graph default helper executes bundled prelude aliases across files", testRunModuleGraphDefaultLoadsBundledPrelude),
     ("run module graph transports Char/Text values", testRunModuleGraphTransportsCharTextValues),
     ("compile module graph without prelude rejects public aliases across files", testCompileModuleGraphWithoutPreludeRejectsPublicAliasesAcrossFiles),
     ("run module graph without prelude rejects public aliases across files", testRunModuleGraphWithoutPreludeRejectsPublicAliasesAcrossFiles),
     ("compile module graph without prelude keeps kernel bridge aliases across files", testCompileModuleGraphWithoutPreludeKeepsKernelBridgeAliasesAcrossFiles),
-    ("run module graph without prelude executes kernel bridge aliases across files", testRunModuleGraphWithoutPreludeKeepsKernelBridgeAliasesAcrossFiles),
-    ("compile module graph validates hidden dependency exports", testCompileModuleGraphValidatesHiddenDependencyExports),
+    ("run module graph without prelude executes kernel bridge aliases across files", testRunModuleGraphWithoutPreludeKeepsKernelBridgeAliasesAcrossFiles)
+  ]
+
+hiddenBindings :: [NamedTest]
+hiddenBindings =
+  [ ("compile module graph validates hidden dependency exports", testCompileModuleGraphValidatesHiddenDependencyExports),
     ("compile module graph rewrites hidden constructor dependency expressions", testCompileModuleGraphRewritesHiddenConstructorDependencyExpressions),
     ("compile module graph hides dependency bindings excluded by explicit import list", testCompileModuleGraphExplicitImportListHidesUnlistedBindings),
     ("compile module graph keeps hidden constructor dependencies for validation", testCompileModuleGraphKeepsHiddenConstructorValidationDependencies),
     ("compile module graph allows explicit-import hidden name supplied by prelude", testCompileModuleGraphExplicitImportAllowsPreludeBinding),
     ("compile module graph hides dependency bindings imported only by alias", testCompileModuleGraphAliasImportHidesUnqualifiedBindings),
     ("compile module graph allows alias-hidden name supplied by prelude", testCompileModuleGraphAliasImportAllowsPreludeBinding),
-    ("run module graph rewrites visible export hidden constructor dependencies", testRunModuleGraphVisibleExportRewritesHiddenConstructorDependency),
+    runsWithoutPrelude
+      "run module graph rewrites visible export hidden constructor dependencies"
+      "Just(1)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Maybe (x).
+          x.
+          }
+          """
+        ),
+        ( "src/Lib/Maybe.jz",
+          """
+          module Lib::Maybe {
+          data Maybe = Just Int.
+          x = Just 1.
+          }
+          """
+        )
+      ],
     ("run module graph keeps explicit-import hidden dependency export from shadowing prelude", testRunModuleGraphExplicitImportHiddenExportUsesPrelude),
     ("run module graph keeps alias-hidden dependency export from shadowing prelude", testRunModuleGraphAliasImportHiddenExportUsesPrelude),
-    ("run module graph keeps alias-hidden data constructor from shadowing prelude", testRunModuleGraphAliasHiddenDataConstructorUsesPrelude),
-    ("run module graph resolves qualified alias data constructor lookup", testRunModuleGraphQualifiedAliasDataConstructorLookup),
+    ("run module graph keeps alias-hidden data constructor from shadowing prelude", testRunModuleGraphAliasHiddenDataConstructorUsesPrelude)
+  ]
+
+constructorVisibility :: [NamedTest]
+constructorVisibility =
+  [ runsWithoutPrelude
+      "run module graph resolves qualified alias data constructor lookup"
+      "Just(1)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Maybe as Maybe.
+          Maybe::Just 1.
+          }
+          """
+        ),
+        ("src/Lib/Maybe.jz", "module Lib::Maybe {\ndata Maybe = Just Int | Nothing.\n}")
+      ],
     ("compile module graph qualifies alias-only pattern coverage witnesses", testCompileModuleGraphUsesWildcardForAliasOnlyPatternCoverage),
     ("mixed imports retain qualified coverage witnesses regardless of order", testMixedImportCoverageWitness),
     ("compile module graph hides shadowed imported constructor witnesses", testCompileModuleGraphHidesShadowedImportedConstructorWitness),
     ("compile module graph retains visible constructor payload coverage", testCompileModuleGraphRetainsVisibleConstructorPayloadCoverage),
-    ("compile module graph preserves alias-qualified generic constructor schemes", testCompileModuleGraphPreservesAliasQualifiedGenericConstructorSchemes),
-    ("run module graph resolves alias-qualified types in signatures", testRunModuleGraphResolvesAliasQualifiedTypesInSignatures),
+    ("compile module graph preserves alias-qualified generic constructor schemes", testCompileModuleGraphPreservesAliasQualifiedGenericConstructorSchemes)
+  ]
+
+qualifiedTypes :: [NamedTest]
+qualifiedTypes =
+  [ runsWithoutPrelude
+      "run module graph resolves alias-qualified types in signatures"
+      "Box(1)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Box as B.
+          boxed : B::Box(Int).
+          boxed = B::Box 1.
+          boxed.
+          }
+          """
+        ),
+        ( "src/Lib/Box.jz",
+          """
+          module Lib::Box {
+          data Box a = Box a.
+          }
+          """
+        )
+      ],
     ("compile module graph rejects private alias-qualified types", testCompileModuleGraphRejectsPrivateAliasQualifiedType),
-    ("run module graph resolves zero-arity types through lowercase aliases", testRunModuleGraphResolvesLowercaseAliasZeroArityType),
-    ("run module graph accepts impl targets through lowercase aliases", testRunModuleGraphAcceptsLowercaseAliasImplTarget),
-    ("run module graph resolves generic types from lowercase module paths", testRunModuleGraphResolvesGenericTypeFromLowercaseModulePath),
-    ("run module graph transports signed generic named schemes", testRunModuleGraphTransportsSignedGenericNamedSchemes),
-    ("run module graph keeps local data constructor from hidden import rewrite", testRunModuleGraphLocalDataConstructorShadowsHiddenImportRewrite),
-    ("run module graph preserves alias-qualified float literal targets", testRunModuleGraphPreservesAliasQualifiedFloatLiteralTargets),
-    ("run module graph keeps hidden qualified export pattern constructors available", testRunModuleGraphHiddenQualifiedPatternExportKeepsConstructorBridge),
-    ("run module graph resolves imported constructors in or-pattern alternatives", testRunModuleGraphResolvesImportedConstructorsInOrPatternAlternatives),
-    ("run module graph resolves imported constructors in lambda or-pattern alternatives", testRunModuleGraphResolvesImportedConstructorsInLambdaOrPatternAlternatives),
+    runsWithoutPrelude
+      "run module graph resolves zero-arity types through lowercase aliases"
+      "Token"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Token as t.
+          token : t::Token.
+          token = t::Token.
+          token.
+          }
+          """
+        ),
+        ( "src/Lib/Token.jz",
+          """
+          module Lib::Token {
+          data Token = Token.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph accepts impl targets through lowercase aliases"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Token as t.
+          class Marker(a) {
+          mark : a -> Bool.
+          }.
+          impl Marker(t::Token) {
+          mark = \\(ignored) -> True.
+          }.
+          Marker::mark t::Token.
+          }
+          """
+        ),
+        ( "src/Lib/Token.jz",
+          """
+          module Lib::Token {
+          data Token = Token.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph resolves generic types from lowercase module paths"
+      "Box(1)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import lib::Types.
+          boxed : Box(Int).
+          boxed = Box 1.
+          boxed.
+          }
+          """
+        ),
+        ( "src/lib/Types.jz",
+          """
+          module lib::Types {
+          data Box a = Box a.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph transports signed generic named schemes"
+      "Box(True)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Box.
+          intBox = keep (Box 1).
+          boolBox = keep (Box True).
+          boolBox.
+          }
+          """
+        ),
+        ( "src/Lib/Box.jz",
+          """
+          module Lib::Box {
+          data Box a = Box a.
+          keep : Box(a) -> Box(a).
+          keep = \\(box) -> box.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps local data constructor from hidden import rewrite"
+      "Just(1, 2)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import App::UsesMaybe.
+          import Lib::Maybe (Just).
+          data Pair = Just Int Int.
+          Just 1 2.
+          }
+          """
+        ),
+        ( "src/App/UsesMaybe.jz",
+          """
+          module App::UsesMaybe {
+          import Lib::Maybe as Maybe.
+          use = 0.
+          }
+          """
+        ),
+        ("src/Lib/Maybe.jz", "module Lib::Maybe {\ndata Maybe = Just Int.\n}")
+      ],
+    runsWithoutPrelude
+      "run module graph preserves alias-qualified float literal targets"
+      "(2048.0, 1.0)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Floats as Floats.
+          (Floats::x16, Floats::x32).
+          }
+          """
+        ),
+        ( "src/Lib/Floats.jz",
+          """
+          module Lib::Floats {
+          x16 : Float16.
+          x16 = 2049.0f16.
+          x32 : Float32.
+          x32 = 1.00000001f32.
+          }
+          """
+        )
+      ]
+  ]
+
+aliasVisibility :: [NamedTest]
+aliasVisibility =
+  [ runsWithoutPrelude
+      "run module graph keeps hidden qualified export pattern constructors available"
+      "7"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Maybe as Maybe.
+          Maybe::fromDefault.
+          }
+          """
+        ),
+        ( "src/Lib/Maybe.jz",
+          """
+          module Lib::Maybe {
+          data Maybe = Just Int | Nothing.
+          default = Just 7.
+          fromDefault = case default of { | Just item -> item. | Nothing -> 0. }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph resolves imported constructors in or-pattern alternatives"
+      "42"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Maybe.
+          selected = Also 41.
+          case selected of { | Just item | Also item -> __kernel_addInt64 item 1. | Nothing -> 0. }.
+          }
+          """
+        ),
+        ( "src/Lib/Maybe.jz",
+          """
+          module Lib::Maybe {
+          data Maybe = Nothing | Just Int | Also Int.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph resolves imported constructors in lambda or-pattern alternatives"
+      "42"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Maybe.
+          choose = \\{ | (Just item | Also item) -> __kernel_addInt64 item 1.
+                    | (Nothing) -> 0. }.
+          choose (Also 41).
+          }
+          """
+        ),
+        ( "src/Lib/Maybe.jz",
+          """
+          module Lib::Maybe {
+          data Maybe = Nothing | Just Int | Also Int.
+          }
+          """
+        )
+      ],
     ("run module graph keeps alias-qualified dependency export visible with prelude", testRunModuleGraphAliasQualifiedExportUsesDependencyWithPrelude),
     ("run module graph keeps transitive alias-hidden dependency export from shadowing prelude", testRunModuleGraphTransitiveAliasHiddenExportUsesPrelude),
     ("compile module graph hides transitive alias-only exports from unqualified visibility", testCompileModuleGraphTransitiveAliasImportHidesUnqualifiedExport),
     ("run module graph keeps alias-hidden prelude binding isolated from visible importer", testRunModuleGraphAliasHiddenExportUsesPreludeDespiteVisibleImporter),
     ("run module graph keeps visible sibling import isolated from alias-hidden modules", testRunModuleGraphVisibleSiblingImportSurvivesAliasHiddenModule),
-    ("run module graph keeps hidden qualified export dependencies available", testRunModuleGraphHiddenQualifiedExportKeepsDependencyBridge),
-    ("run module graph resolves qualified alias lookup", testRunModuleGraphQualifiedAliasLookup),
-    ("run module graph resolves qualified alias lookup through dependency export", testRunModuleGraphQualifiedAliasLookupUsesDependencyExport),
+    runsWithoutPrelude
+      "run module graph keeps hidden qualified export dependencies available"
+      "2"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Math as Math.
+          Math::use.
+          }
+          """
+        ),
+        ( "src/Lib/Math.jz",
+          """
+          module Lib::Math {
+          subtract = 2.
+          use = subtract.
+          }
+          """
+        )
+      ]
+  ]
+
+qualifiedLookup :: [NamedTest]
+qualifiedLookup =
+  [ runsWithoutPrelude
+      "run module graph resolves qualified alias lookup"
+      "2"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Math as Math.
+          Math::subtract.
+          }
+          """
+        ),
+        ( "src/Lib/Math.jz",
+          """
+          module Lib::Math {
+          add = 1.
+          subtract = 2.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph resolves qualified alias lookup through dependency export"
+      "2"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Math as Math.
+          subtract = 99.
+          Math::subtract.
+          }
+          """
+        ),
+        ("src/Lib/Math.jz", "module Lib::Math {\nsubtract = 2.\n}")
+      ],
     ("compile module graph rejects qualified alias use before import", testCompileModuleGraphQualifiedAliasLookupBeforeImport),
     ("module graph rejects value and constructor collisions", testRunModuleGraphOrdinaryBindingShadowsLocalConstructor),
     ("module graph rejects value and constructor collisions in dependencies", testRunModuleGraphImportsOrdinaryBindingThatShadowsConstructor),
-    ("run module graph executes public closure with private helper", testRunModuleGraphExecutesPublicClosureWithPrivateHelper),
-    ("compile module graph rejects private alias member", testCompileModuleGraphRejectsPrivateAliasMember),
-    ("compile module graph supports opaque exported type", testCompileModuleGraphSupportsOpaqueExportedType),
-    ("run module graph imports selected grouped constructors in expressions and patterns", testRunModuleGraphImportsSelectedGroupedConstructor),
-    ("compile module graph hides unselected grouped constructors", testCompileModuleGraphHidesUnselectedGroupedConstructor),
-    ("run module graph imports exported constructor without type name", testRunModuleGraphImportsExportedConstructorWithoutTypeName),
-    ("run module graph keeps private entry bindings usable", testRunModuleGraphKeepsPrivateEntryBindingsUsable),
-    ("run module graph local values shadow imports throughout the block", testRunModuleGraphLocalValuesShadowImportsThroughoutScope),
-    ("run module graph rejects local alias cycles despite an earlier import", testRunModuleGraphRejectsLocalAliasCycleDespiteImport),
-    ("run module graph local values shadow imported constructors throughout the block", testRunModuleGraphLocalValuesShadowImportedConstructorsThroughoutScope),
-    ("run module graph preserves nested mutual recursion", testRunModuleGraphPreservesNestedMutualRecursion)
+    runsWithoutPrelude
+      "run module graph executes public closure with private helper"
+      "42"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Value (answer).
+          answer 41.
+          }
+          """
+        ),
+        ( "src/Lib/Value.jz",
+          """
+          module Lib::Value (answer) {
+          helper = \\(x) -> __kernel_addInt64 x 1.
+          answer = \\(x) -> helper x.
+          }
+          """
+        )
+      ],
+    ("compile module graph rejects private alias member", testCompileModuleGraphRejectsPrivateAliasMember)
   ]
 
-testRunModuleGraphLocalValuesShadowImportsThroughoutScope :: IO ()
-testRunModuleGraphLocalValuesShadowImportsThroughoutScope = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "2") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ("src/Lib/Values.jz", "module Lib::Values { importedValue = 41. }"),
-          ( "src/App/Main.jz",
-            "module App::Main { import Lib::Values. { result = importedValue. importedValue = 2. result. }. }"
-          )
-        ]
+publicConstructors :: [NamedTest]
+publicConstructors =
+  [ ("compile module graph supports opaque exported type", testCompileModuleGraphSupportsOpaqueExportedType),
+    runsWithoutPrelude
+      "run module graph imports selected grouped constructors in expressions and patterns"
+      "41"
+      [ ("src/App/Main.jz", "module App::Main { import Lib::Choice. selected = First 41. case selected of { | First item -> item. | _ -> 0. }. }"),
+        ("src/Lib/Choice.jz", "module Lib::Choice (type Choice(First)) { data Choice = First Int | Second Int. }")
+      ],
+    ("compile module graph hides unselected grouped constructors", testCompileModuleGraphHidesUnselectedGroupedConstructor),
+    runsWithoutPrelude
+      "run module graph imports exported constructor without type name"
+      "Pack(1)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Box (Pack).
+          Pack 1.
+          }
+          """
+        ),
+        ( "src/Lib/Box.jz",
+          """
+          module Lib::Box (Pack) {
+          data Box = Pack Int.
+          }
+          """
+        )
+      ],
+    ("run module graph keeps private entry bindings usable", testRunModuleGraphKeepsPrivateEntryBindingsUsable)
+  ]
+
+localShadowing :: [NamedTest]
+localShadowing =
+  [ runsWithoutPrelude
+      "run module graph local values shadow imports throughout the block"
+      "2"
+      [ ("src/Lib/Values.jz", "module Lib::Values { importedValue = 41. }"),
+        ( "src/App/Main.jz",
+          "module App::Main { import Lib::Values. { result = importedValue. importedValue = 2. result. }. }"
+        )
+      ],
+    ("run module graph rejects local alias cycles despite an earlier import", testRunModuleGraphRejectsLocalAliasCycleDespiteImport),
+    runsWithoutPrelude
+      "run module graph local values shadow imported constructors throughout the block"
+      "1"
+      [ ("src/Lib/MaybeValue.jz", "module Lib::MaybeValue { data MaybeValue = Nothing. }"),
+        ( "src/App/Main.jz",
+          "module App::Main { import Lib::MaybeValue. { result = Nothing. Nothing = 1. result. }. }"
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph preserves nested mutual recursion"
+      "True"
+      [ ( "src/App/Main.jz",
+          "module App::Main { {  even = \\(n) -> if __kernel_equalsInt64 n 0 then True else odd (__kernel_subtractInt64 n 1). odd = \\(n) -> if __kernel_equalsInt64 n 0 then False else even (__kernel_subtractInt64 n 1).  even 4. }. }"
+        )
+      ]
+  ]
 
 testRunModuleGraphRejectsLocalAliasCycleDespiteImport :: IO ()
 testRunModuleGraphRejectsLocalAliasCycleDespiteImport = do
@@ -137,31 +528,6 @@ testRunModuleGraphRejectsLocalAliasCycleDespiteImport = do
         [ ("src/Lib/Values.jz", "module Lib::Values { importedValue = 41. }"),
           ( "src/App/Main.jz",
             "module App::Main { import Lib::Values. { result = importedValue. importedValue = result. result. }. }"
-          )
-        ]
-
-testRunModuleGraphLocalValuesShadowImportedConstructorsThroughoutScope :: IO ()
-testRunModuleGraphLocalValuesShadowImportedConstructorsThroughoutScope = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "1") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ("src/Lib/MaybeValue.jz", "module Lib::MaybeValue { data MaybeValue = Nothing. }"),
-          ( "src/App/Main.jz",
-            "module App::Main { import Lib::MaybeValue. { result = Nothing. Nothing = 1. result. }. }"
-          )
-        ]
-
-testRunModuleGraphPreservesNestedMutualRecursion :: IO ()
-testRunModuleGraphPreservesNestedMutualRecursion = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            "module App::Main { {  even = \\(n) -> if __kernel_equalsInt64 n 0 then True else odd (__kernel_subtractInt64 n 1). odd = \\(n) -> if __kernel_equalsInt64 n 0 then False else even (__kernel_subtractInt64 n 1).  even 4. }. }"
           )
         ]
 
@@ -447,31 +813,6 @@ testCompileModuleGraphAliasImportAllowsPreludeBinding = do
           )
         ]
 
-testRunModuleGraphVisibleExportRewritesHiddenConstructorDependency :: IO ()
-testRunModuleGraphVisibleExportRewritesHiddenConstructorDependency = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Just(1)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Maybe (x).
-            x.
-            }
-            """
-          ),
-          ( "src/Lib/Maybe.jz",
-            """
-            module Lib::Maybe {
-            data Maybe = Just Int.
-            x = Just 1.
-            }
-            """
-          )
-        ]
-
 testRunModuleGraphExplicitImportHiddenExportUsesPrelude :: IO ()
 testRunModuleGraphExplicitImportHiddenExportUsesPrelude = do
   result <-
@@ -547,24 +888,6 @@ testRunModuleGraphAliasHiddenDataConstructorUsesPrelude = do
             """
           ),
           ("src/Lib/Maybe.jz", "module Lib::Maybe {\ndata Maybe = Nothing.\n}")
-        ]
-
-testRunModuleGraphQualifiedAliasDataConstructorLookup :: IO ()
-testRunModuleGraphQualifiedAliasDataConstructorLookup = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Just(1)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Maybe as Maybe.
-            Maybe::Just 1.
-            }
-            """
-          ),
-          ("src/Lib/Maybe.jz", "module Lib::Maybe {\ndata Maybe = Just Int | Nothing.\n}")
         ]
 
 testCompileModuleGraphUsesWildcardForAliasOnlyPatternCoverage :: IO ()
@@ -708,32 +1031,6 @@ testCompileModuleGraphPreservesAliasQualifiedGenericConstructorSchemes = do
           ("src/Lib/Box.jz", "module Lib::Box {\ndata Box a = Box a.\n}")
         ]
 
-testRunModuleGraphResolvesAliasQualifiedTypesInSignatures :: IO ()
-testRunModuleGraphResolvesAliasQualifiedTypesInSignatures = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Box(1)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Box as B.
-            boxed : B::Box(Int).
-            boxed = B::Box 1.
-            boxed.
-            }
-            """
-          ),
-          ( "src/Lib/Box.jz",
-            """
-            module Lib::Box {
-            data Box a = Box a.
-            }
-            """
-          )
-        ]
-
 testCompileModuleGraphRejectsPrivateAliasQualifiedType :: IO ()
 testCompileModuleGraphRejectsPrivateAliasQualifiedType = do
   result <- compileModuleSources noPreludeOptions sourceMap
@@ -759,248 +1056,6 @@ testCompileModuleGraphRejectsPrivateAliasQualifiedType = do
             """
             module Lib::Types () {
             data Secret a = Secret a.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphResolvesLowercaseAliasZeroArityType :: IO ()
-testRunModuleGraphResolvesLowercaseAliasZeroArityType = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Token") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Token as t.
-            token : t::Token.
-            token = t::Token.
-            token.
-            }
-            """
-          ),
-          ( "src/Lib/Token.jz",
-            """
-            module Lib::Token {
-            data Token = Token.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphAcceptsLowercaseAliasImplTarget :: IO ()
-testRunModuleGraphAcceptsLowercaseAliasImplTarget = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Token as t.
-            class Marker(a) {
-            mark : a -> Bool.
-            }.
-            impl Marker(t::Token) {
-            mark = \\(ignored) -> True.
-            }.
-            Marker::mark t::Token.
-            }
-            """
-          ),
-          ( "src/Lib/Token.jz",
-            """
-            module Lib::Token {
-            data Token = Token.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphResolvesGenericTypeFromLowercaseModulePath :: IO ()
-testRunModuleGraphResolvesGenericTypeFromLowercaseModulePath = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Box(1)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import lib::Types.
-            boxed : Box(Int).
-            boxed = Box 1.
-            boxed.
-            }
-            """
-          ),
-          ( "src/lib/Types.jz",
-            """
-            module lib::Types {
-            data Box a = Box a.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphTransportsSignedGenericNamedSchemes :: IO ()
-testRunModuleGraphTransportsSignedGenericNamedSchemes = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Box(True)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Box.
-            intBox = keep (Box 1).
-            boolBox = keep (Box True).
-            boolBox.
-            }
-            """
-          ),
-          ( "src/Lib/Box.jz",
-            """
-            module Lib::Box {
-            data Box a = Box a.
-            keep : Box(a) -> Box(a).
-            keep = \\(box) -> box.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphLocalDataConstructorShadowsHiddenImportRewrite :: IO ()
-testRunModuleGraphLocalDataConstructorShadowsHiddenImportRewrite = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Just(1, 2)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import App::UsesMaybe.
-            import Lib::Maybe (Just).
-            data Pair = Just Int Int.
-            Just 1 2.
-            }
-            """
-          ),
-          ( "src/App/UsesMaybe.jz",
-            """
-            module App::UsesMaybe {
-            import Lib::Maybe as Maybe.
-            use = 0.
-            }
-            """
-          ),
-          ("src/Lib/Maybe.jz", "module Lib::Maybe {\ndata Maybe = Just Int.\n}")
-        ]
-
-testRunModuleGraphPreservesAliasQualifiedFloatLiteralTargets :: IO ()
-testRunModuleGraphPreservesAliasQualifiedFloatLiteralTargets = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(2048.0, 1.0)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Floats as Floats.
-            (Floats::x16, Floats::x32).
-            }
-            """
-          ),
-          ( "src/Lib/Floats.jz",
-            """
-            module Lib::Floats {
-            x16 : Float16.
-            x16 = 2049.0f16.
-            x32 : Float32.
-            x32 = 1.00000001f32.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphHiddenQualifiedPatternExportKeepsConstructorBridge :: IO ()
-testRunModuleGraphHiddenQualifiedPatternExportKeepsConstructorBridge = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "7") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Maybe as Maybe.
-            Maybe::fromDefault.
-            }
-            """
-          ),
-          ( "src/Lib/Maybe.jz",
-            """
-            module Lib::Maybe {
-            data Maybe = Just Int | Nothing.
-            default = Just 7.
-            fromDefault = case default of { | Just item -> item. | Nothing -> 0. }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphResolvesImportedConstructorsInOrPatternAlternatives :: IO ()
-testRunModuleGraphResolvesImportedConstructorsInOrPatternAlternatives = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "42") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Maybe.
-            selected = Also 41.
-            case selected of { | Just item | Also item -> __kernel_addInt64 item 1. | Nothing -> 0. }.
-            }
-            """
-          ),
-          ( "src/Lib/Maybe.jz",
-            """
-            module Lib::Maybe {
-            data Maybe = Nothing | Just Int | Also Int.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphResolvesImportedConstructorsInLambdaOrPatternAlternatives :: IO ()
-testRunModuleGraphResolvesImportedConstructorsInLambdaOrPatternAlternatives = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "42") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Maybe.
-            choose = \\{ | (Just item | Also item) -> __kernel_addInt64 item 1.
-                      | (Nothing) -> 0. }.
-            choose (Also 41).
-            }
-            """
-          ),
-          ( "src/Lib/Maybe.jz",
-            """
-            module Lib::Maybe {
-            data Maybe = Nothing | Just Int | Also Int.
             }
             """
           )
@@ -1171,75 +1226,6 @@ testRunModuleGraphVisibleSiblingImportSurvivesAliasHiddenModule = do
           ("src/Lib/Math.jz", "module Lib::Math {\nsubtract = 2.\n}")
         ]
 
-testRunModuleGraphHiddenQualifiedExportKeepsDependencyBridge :: IO ()
-testRunModuleGraphHiddenQualifiedExportKeepsDependencyBridge = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "2") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Math as Math.
-            Math::use.
-            }
-            """
-          ),
-          ( "src/Lib/Math.jz",
-            """
-            module Lib::Math {
-            subtract = 2.
-            use = subtract.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphQualifiedAliasLookup :: IO ()
-testRunModuleGraphQualifiedAliasLookup = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "2") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Math as Math.
-            Math::subtract.
-            }
-            """
-          ),
-          ( "src/Lib/Math.jz",
-            """
-            module Lib::Math {
-            add = 1.
-            subtract = 2.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphQualifiedAliasLookupUsesDependencyExport :: IO ()
-testRunModuleGraphQualifiedAliasLookupUsesDependencyExport = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "2") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Math as Math.
-            subtract = 99.
-            Math::subtract.
-            }
-            """
-          ),
-          ("src/Lib/Math.jz", "module Lib::Math {\nsubtract = 2.\n}")
-        ]
-
 testCompileModuleGraphQualifiedAliasLookupBeforeImport :: IO ()
 testCompileModuleGraphQualifiedAliasLookupBeforeImport = do
   result <- compileModuleSources noPreludeOptions sourceMap
@@ -1305,31 +1291,6 @@ testRunModuleGraphImportsOrdinaryBindingThatShadowsConstructor = do
           )
         ]
 
-testRunModuleGraphExecutesPublicClosureWithPrivateHelper :: IO ()
-testRunModuleGraphExecutesPublicClosureWithPrivateHelper = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "42") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Value (answer).
-            answer 41.
-            }
-            """
-          ),
-          ( "src/Lib/Value.jz",
-            """
-            module Lib::Value (answer) {
-            helper = \\(x) -> __kernel_addInt64 x 1.
-            answer = \\(x) -> helper x.
-            }
-            """
-          )
-        ]
-
 testCompileModuleGraphRejectsPrivateAliasMember :: IO ()
 testCompileModuleGraphRejectsPrivateAliasMember = do
   result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sourceMap)
@@ -1390,17 +1351,6 @@ testCompileModuleGraphSupportsOpaqueExportedType = do
           )
         ]
 
-testRunModuleGraphImportsSelectedGroupedConstructor :: IO ()
-testRunModuleGraphImportsSelectedGroupedConstructor = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "41") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ("src/App/Main.jz", "module App::Main { import Lib::Choice. selected = First 41. case selected of { | First item -> item. | _ -> 0. }. }"),
-          ("src/Lib/Choice.jz", "module Lib::Choice (type Choice(First)) { data Choice = First Int | Second Int. }")
-        ]
-
 testCompileModuleGraphHidesUnselectedGroupedConstructor :: IO ()
 testCompileModuleGraphHidesUnselectedGroupedConstructor = do
   result <- compileModuleGraph noPreludeOptions resolverConfig (testModulePath "App::Main") (lookupSourceIn sourceMap)
@@ -1412,30 +1362,6 @@ testCompileModuleGraphHidesUnselectedGroupedConstructor = do
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main { import Lib::Choice. Second 41. }"),
           ("src/Lib/Choice.jz", "module Lib::Choice (type Choice(First)) { data Choice = First Int | Second Int. }")
-        ]
-
-testRunModuleGraphImportsExportedConstructorWithoutTypeName :: IO ()
-testRunModuleGraphImportsExportedConstructorWithoutTypeName = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Pack(1)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Box (Pack).
-            Pack 1.
-            }
-            """
-          ),
-          ( "src/Lib/Box.jz",
-            """
-            module Lib::Box (Pack) {
-            data Box = Pack Int.
-            }
-            """
-          )
         ]
 
 testRunModuleGraphKeepsPrivateEntryBindingsUsable :: IO ()
@@ -1546,18 +1472,6 @@ testFutureConstructorBinding = do
   assertEqual "invalid declaration has no output" Nothing (runOutput result)
 
 -- A facade must publish the original value even without a body reference.
-testFacadeValue :: IO ()
-testFacadeValue = do
-  result <- runModuleSources noPreludeOptions sources
-  assertModuleOutput (Just "42") result
-  where
-    sources =
-      Map.fromList
-        [ ("src/Lib/Original.jz", "module Lib::Original { answer = 42. }"),
-          ("src/Lib/API.jz", "module Lib::API (value A::answer) { import Lib::Original as A. }"),
-          ("src/App/Main.jz", "module App::Main { import Lib::API. answer. }")
-        ]
-
 testFacadeNominal :: IO ()
 testFacadeNominal =
   mapM_

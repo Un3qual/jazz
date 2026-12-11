@@ -39,7 +39,30 @@ operatorTests =
     ("operator imports retain fixity, visibility and generic aliases", testOperatorImportCases),
     ("operator imports reject conflicting declarations and visibility", testOperatorImportFailures),
     ("facades transport all operator forms and defining fixity", testFacadeOperators),
-    ("operator notation retains imported function dependencies", testImportedOperatorFunction),
+    runsWithoutPrelude
+      "operator notation retains imported function dependencies"
+      "(5, 5, 5, 5)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+            import Lib::Wrapper (direct, aliased, left, right).
+            (direct 9 4, aliased 9 4, left 4, right 9).
+          }
+          """
+        ),
+        ( "src/Lib/Wrapper.jz",
+          """
+          module Lib::Wrapper (direct, aliased, left, right) {
+            import Lib::Operations (add).
+            direct = \\(a, b) -> a + b.
+            aliased = (+).
+            left = (9 +).
+            right = (+ 4).
+          }
+          """
+        ),
+        ("src/Lib/Operations.jz", "module Lib::Operations (add) { add = __kernel_subtractInt64. }")
+      ],
     ("run module graph retains local operator binding needed by exported binding", testRunModuleGraphRetainsLocalOperatorBindingNeededByExportedBinding),
     ("run module graph retains local operator signature needed by exported binding", testRunModuleGraphRetainsLocalOperatorSignatureNeededByExportedBinding),
     ("run module graph retains local operator binding needed by explicit imported export", testRunModuleGraphRetainsLocalOperatorBindingNeededByExplicitImportedExport),
@@ -251,35 +274,6 @@ testRunModuleGraphIgnoresHiddenOperatorBindingCollisions = do
 
 -- The wrapper exports only its callers, so retaining add depends on the
 -- operator reference inventory, including first-class values and sections.
-testImportedOperatorFunction :: IO ()
-testImportedOperatorFunction = do
-  result <- runModuleSources noPreludeOptions sources
-  assertModuleOutput (Just "(5, 5, 5, 5)") result
-  where
-    sources =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-              import Lib::Wrapper (direct, aliased, left, right).
-              (direct 9 4, aliased 9 4, left 4, right 9).
-            }
-            """
-          ),
-          ( "src/Lib/Wrapper.jz",
-            """
-            module Lib::Wrapper (direct, aliased, left, right) {
-              import Lib::Operations (add).
-              direct = \\(a, b) -> a + b.
-              aliased = (+).
-              left = (9 +).
-              right = (+ 4).
-            }
-            """
-          ),
-          ("src/Lib/Operations.jz", "module Lib::Operations (add) { add = __kernel_subtractInt64. }")
-        ]
-
 testFacadeOperators :: IO ()
 testFacadeOperators = do
   result <- runModuleSources (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource}) sources
