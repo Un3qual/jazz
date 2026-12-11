@@ -122,6 +122,7 @@ library jazz-internal
       Jazz.Compiler.KindInference
       Jazz.Compiler.LexicalScope
       Jazz.Compiler.Literal
+      Jazz.Compiler.MatchPattern
       Jazz.Compiler.Modules.Compiler
       Jazz.Compiler.Modules.Exports
       Jazz.Compiler.Modules.Resolved

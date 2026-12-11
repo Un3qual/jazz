@@ -14,7 +14,7 @@ import GHC.Generics (Generic)
 import Jazz.Compiler.BuiltinCatalog (BuiltinSymbol)
 import Jazz.Compiler.Diagnostics (SourceSpan)
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe)
-import Jazz.Compiler.Literal (PatternLiteral)
+import Jazz.Compiler.MatchPattern (MatchPattern)
 import Jazz.Compiler.Name (ResolvedName)
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity)
 
@@ -103,18 +103,7 @@ data ArmCode = ArmCode PatternCode (Maybe Code) Code
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-data PatternCode
-  = Ignore
-  | Bind RuntimeAddress
-  | MatchLiteral PatternLiteral
-  | MatchConstructor ResolvedName [PatternCode]
-  | MatchList [PatternCode]
-  | MatchCons PatternCode PatternCode
-  | MatchTuple [PatternCode]
-  | BindAs RuntimeAddress PatternCode
-  | Alternatives [PatternCode]
-  deriving stock (Generic)
-  deriving anyclass (NFData)
+type PatternCode = MatchPattern RuntimeAddress
 
 -- Prepared nominal identity and application arity.
 data RuntimeConstructorShape = RuntimeConstructorShape

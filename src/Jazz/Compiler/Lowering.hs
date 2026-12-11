@@ -40,6 +40,7 @@ import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionary
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Invariant (requireInvariant)
 import Jazz.Compiler.Literal (Literal (..))
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), renderModulePath, sourceUnitOwnerPath)
 import Jazz.Compiler.Name
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (ClosureCallable, MethodCallable))
@@ -224,8 +225,8 @@ lowerFunction context unavailable origin stage at parameters rows = case rows of
                 [] -> prepareExpression context unavailableHere origin (index + 1) body
                 next : remaining -> Code at <$> single unavailableHere (index + 1) (next NonEmpty.:| remaining)
           case patternValue of
-            CheckedWildcard -> continuation inside
-            CheckedVariable same | same == checkedParameterBinder parameter -> continuation inside
+            Ignore -> continuation inside
+            Bind same | same == checkedParameterBinder parameter -> continuation inside
             _ -> do
               scrutinee <- parameterReference at parameter
               arm <- lowerArm context inside patternValue Nothing continuation
@@ -274,7 +275,7 @@ lowerRow context unavailable origin stage (CheckedRow patterns guard body) =
   where
     combined = case NonEmpty.toList patterns of
       [one] -> one
-      values -> CheckedPatternTuple values
+      values -> MatchTuple values
 
 lowerArm ::
   CheckedEvidence ->
@@ -298,19 +299,7 @@ prepareLiteral literal = case literal of
   LText value -> TextConstant value
 
 preparePattern :: CheckedPattern -> AddressPreparation (PatternCode, IntSet)
-preparePattern = runWriterT . prepare
-  where
-    prepare patternValue = case patternValue of
-      CheckedWildcard -> pure Ignore
-      CheckedVariable binder -> Bind <$> binding binder
-      CheckedPatternLiteral literal -> pure (MatchLiteral literal)
-      CheckedConstructor name fields -> MatchConstructor name <$> traverse prepare fields
-      CheckedPatternList fields -> MatchList <$> traverse prepare fields
-      CheckedCons item rest -> MatchCons <$> prepare item <*> prepare rest
-      CheckedPatternTuple fields -> MatchTuple <$> traverse prepare fields
-      CheckedAs binder nested -> BindAs <$> binding binder <*> prepare nested
-      CheckedOr alternatives -> Alternatives <$> traverse prepare alternatives
-    binding binder = useReference (prepareAddress (LexicalReference binder))
+preparePattern = runWriterT . traverse (useReference . prepareAddress . LexicalReference)
 
 data ScopeWork terminal = PrepareWork (Preparation terminal) | DefinitionsOnly terminal
 

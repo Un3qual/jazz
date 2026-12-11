@@ -49,6 +49,7 @@ import Jazz.Compiler.Identity
 import Jazz.Compiler.Invariant (invariantFailure)
 import Jazz.Compiler.Literal (Literal (..))
 import Jazz.Compiler.Lowering (prepareLiteral)
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
 import Jazz.Compiler.Modules.Identity
 import Jazz.Compiler.Name
 import Jazz.Compiler.Operator (builtinOperatorFunction)
