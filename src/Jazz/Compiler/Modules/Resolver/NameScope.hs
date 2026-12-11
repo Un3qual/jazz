@@ -34,13 +34,13 @@ import Control.Monad (foldM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, state)
 import Control.Monad.Trans.Writer.Strict (WriterT)
+import Data.Foldable (asum)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Lazy as LazyMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import Jazz.Compiler.AST
@@ -314,17 +314,16 @@ selectMethod context bound imported capability member =
       Just binding
         | moduleEntryReference binding == Just expected ->
             Just (entrySelection binding)
-      _ -> unknown
+      _ -> Nothing
     Nothing -> case Map.lookup (Right key) bound of
       Just entry -> Just (TermSelection (localOccurrence entry))
       Nothing
         | Just declaration <- Map.lookup key (visibleMethods context) ->
             Just (TermSelection (SelectedOccurrence declaration Nothing Nothing))
-      _ -> unknown
+      _ -> Nothing
   where
     key = (CapabilityId capability, member)
     expected = CapabilityMethodReference (CapabilityId capability) member
-    unknown = Nothing
 
 visibleClass :: NameResolution -> Text -> Bool
 visibleClass context name =
@@ -378,21 +377,14 @@ resolveUnqualified context bound choices identifier
   | Just entry <- Map.lookup (Left nameText) bound,
     valueNamespace entry `elem` namespaces =
       pure (Just (TermSelection (localOccurrence entry)))
-  | Just namespace <- firstNamespace (\space -> localName context space nameText) =
+  | Just namespace <- find (\space -> localName context space nameText) namespaces =
       pure $
         if namespace `elem` [ValueNamespace, ConstructorNamespace]
           then Nothing
           else Just (NominalSelection (resolvedLocalName namespace identifier))
-  | Just binding <-
-      listToMaybe
-        [binding | namespace <- namespaces, Just binding <- [Map.lookup nameText (visibleBindings namespace context)]] =
+  | Just binding <- asum [Map.lookup nameText (visibleBindings space context) | space <- namespaces] =
       pure (Just (entrySelection (importedBindingEntry binding)))
-  | Just entry <-
-      listToMaybe
-        [ entry
-        | namespace <- namespaces,
-          Just entry <- [Map.lookup (ModuleExport namespace nameText) (exportTargets (ambientEntries context))]
-        ] =
+  | Just entry <- asum [Map.lookup (ModuleExport space nameText) ambient | space <- namespaces] =
       pure (Just (entrySelection entry))
   | ValueNamespace `elem` namespaces,
     Just symbol <- lookupKernelBuiltinSymbol nameText =
@@ -411,14 +403,13 @@ resolveUnqualified context bound choices identifier
       Nothing -> pure Nothing
   where
     namespaces = NonEmpty.toList choices
-    firstNamespace predicate = find predicate namespaces
+    ambient = exportTargets (ambientEntries context)
     nameText = identifierText identifier
     at = nameResolutionSpan context
     hidden =
-      listToMaybe
-        [ origin
-        | space <- if ValueNamespace `elem` namespaces then [ValueNamespace, ConstructorNamespace] else namespaces,
-          Just origin <- [Map.lookup (space, nameText) (importScopeHiddenNames (nameResolutionImportScope context))]
+      asum
+        [ Map.lookup (space, nameText) (importScopeHiddenNames (nameResolutionImportScope context))
+        | space <- if ValueNamespace `elem` namespaces then [ValueNamespace, ConstructorNamespace] else namespaces
         ]
 
 localName :: NameResolution -> NameNamespace -> Text -> Bool

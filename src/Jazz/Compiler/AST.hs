@@ -106,33 +106,23 @@ data WorkSite = WorkSite
 
 type SurfaceName = QualifiedName SourceSpan
 
-type family VariableAt phase where
-  VariableAt 'Parsed = SurfaceName
-  VariableAt 'Resolved = SelectedOccurrence
+type family At (phase :: FrontendPhase) parsed resolved where
+  At 'Parsed parsed resolved = parsed
+  At 'Resolved parsed resolved = resolved
 
-type family ConstructorAt phase where
-  ConstructorAt 'Parsed = SurfaceName
-  ConstructorAt 'Resolved = Declaration
+type VariableAt phase = At phase SurfaceName SelectedOccurrence
 
-type family BinderAt phase where
-  BinderAt 'Parsed = Identifier
-  BinderAt 'Resolved = ResolvedBinder
+type ConstructorAt phase = At phase SurfaceName Declaration
 
-type family NominalNameAt phase where
-  NominalNameAt 'Parsed = Identifier
-  NominalNameAt 'Resolved = ResolvedName
+type BinderAt phase = At phase Identifier ResolvedBinder
 
-type family DataParameterAt phase where
-  DataParameterAt 'Parsed = SurfaceName
-  DataParameterAt 'Resolved = Identifier
+type NominalNameAt phase = At phase Identifier ResolvedName
 
-type family PatternConstructorsAt phase where
-  PatternConstructorsAt 'Parsed = ()
-  PatternConstructorsAt 'Resolved = Set ResolvedReference
+type DataParameterAt phase = At phase SurfaceName Identifier
 
-type family FunctionSlotsAt phase where
-  FunctionSlotsAt 'Parsed = ()
-  FunctionSlotsAt 'Resolved = NonEmpty BinderId
+type PatternConstructorsAt phase = At phase () (Set ResolvedReference)
+
+type FunctionSlotsAt phase = At phase () (NonEmpty BinderId)
 
 type SourceType = TypeRepresentation.SignatureType SurfaceName Identifier
 
@@ -283,15 +273,9 @@ data Block phase where
   ParsedBlock :: [Statement] -> Block 'Parsed
   ResolvedBlock :: ResolvedScope -> Block 'Resolved
 
-instance Eq (Block phase) where
-  ParsedBlock left == ParsedBlock right = left == right
-  ResolvedBlock left == ResolvedBlock right = left == right
+deriving stock instance Eq (Block phase)
 
-instance Show (Block phase) where
-  showsPrec d (ParsedBlock statements) =
-    showParen (d > 10) (showString "ParsedBlock " . showsPrec 11 statements)
-  showsPrec d (ResolvedBlock scope) =
-    showParen (d > 10) (showString "ResolvedBlock " . showsPrec 11 scope)
+deriving stock instance Show (Block phase)
 
 instance NFData (Block phase) where
   rnf (ParsedBlock statements) = rnf statements
