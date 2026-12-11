@@ -6,7 +6,6 @@
 module Jazz.Compiler.Parser.Expression (parseExpressionParser) where
 
 import Control.Applicative (optional, (<|>))
-import Control.Lens.Setter (set)
 import qualified Control.Monad.Combinators.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
@@ -162,4 +161,6 @@ chain first rest = case NonEmpty.nonEmpty rest of
       pairs
 
 ranged :: Parser (SourceSpan -> Expr 'Parsed) -> Parser (Expr 'Parsed)
-ranged = withConsumedSpan (set exprNodeL) . fmap ($ pointSpan 1 1)
+ranged parser = do
+  (at, build) <- withParsedSpan (pointSpan 1 1) parser
+  pure (build at)

@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Pure exhaustiveness and arm-usefulness analysis for typed Jazz patterns.
@@ -64,25 +65,18 @@ analyzePatternCoverage ::
   SourceSpan ->
   [CoverageArm] ->
   [(SourceSpan, PatternCoverageFailure)]
-analyzePatternCoverage inventory expressionType caseSpan arms =
-  foldl (flip (:)) exhaustivenessFailure unreachableFailuresReversed
+analyzePatternCoverage inventory expressionType caseSpan = analyze 1 []
   where
     domain = constructorDomain inventory expressionType
-    (coveredRowsReversed, unreachableFailuresReversed) =
-      foldl' analyzeArm ([], []) (zip [1 ..] arms)
-
-    analyzeArm (previousRows, failures) (armIndex, CoverageArm patternValue guarded at) =
-      let normalizedPattern = simplifyCoveragePattern domain patternValue
-          useful = isJust (usefulPatternVector [domain] previousRows [normalizedPattern])
-          nextFailures =
-            if useful
-              then failures
-              else (at, UnreachablePatternArm armIndex) : failures
-          nextRows =
-            if guarded || not useful then previousRows else [normalizedPattern] : previousRows
-       in (nextRows, nextFailures)
-
-    exhaustivenessFailure =
+    analyze !index previousRows (CoverageArm patternValue guarded at : rest)
+      | not useful = (at, UnreachablePatternArm index) : continue previousRows
+      | guarded = continue previousRows
+      | otherwise = continue ([normalizedPattern] : previousRows)
+      where
+        normalizedPattern = simplifyCoveragePattern domain patternValue
+        useful = isJust (usefulPatternVector [domain] previousRows [normalizedPattern])
+        continue rows = analyze (index + 1) rows rest
+    analyze _ coveredRowsReversed [] =
       case usefulPatternVector [domain] coveredRowsReversed [CoverageWildcard] of
         Nothing -> []
         Just [missing] -> [(caseSpan, NonExhaustivePattern missing)]

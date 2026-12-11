@@ -17,6 +17,8 @@ import qualified Data.Map.Strict as Map
 import Data.Monoid (Endo (..))
 import Data.Sequence (Seq)
 import qualified Data.Set as Set
+import Data.Traversable (mapAccumM)
+import Data.Tuple (swap)
 import Jazz.Compiler.AST
 import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Cause (DuplicateKind (..), TypeErrorCause (..))
@@ -106,7 +108,7 @@ resolveAt outer environment@(bound, constructors) fixities node source = case so
     resolved <- censor withoutStrictReferences (traverse (resolveRow context environment fixities) rows)
     slots <- case resolved of
       MatchRow _ patterns _ _ :| [] -> traverse parameterSlot patterns
-      _ -> sequenceA (NonEmpty.fromList (replicate arity privateSlot))
+      _ -> traverse (const privateSlot) (rowPatterns (NonEmpty.head resolved))
     pure (EFunction node slots constructors resolved)
   EList _ values -> EList node <$> traverse recur values
   ETuple _ values -> ETuple node <$> traverse recur values
@@ -193,29 +195,26 @@ resolveRow :: NameResolution -> LexicalEnvironment -> Syntax.Fixities -> MatchRo
 resolveRow context (bound, constructors) fixities (MatchRow at patterns guard body) = do
   scopeIdentity <- lift freshIdentity
   let node = locate context at
-  (values, declarations) <- resolvePatterns context bound scopeIdentity Map.empty Map.empty (NonEmpty.toList patterns)
+  (declarations, values) <- resolvePatterns context bound scopeIdentity Map.empty Map.empty patterns
   let environment = (Map.union declarations bound, constructors)
       binders = foldMap (referenceBinderSet . valueReference) declarations
   censor (withoutCaptureBinders binders) $
-    MatchRow node (NonEmpty.fromList values)
+    MatchRow node values
       <$> traverse (resolveExpr context environment fixities) guard
       <*> resolveExpr context environment fixities body
 
 resolvePatterns ::
+  (Traversable t) =>
   NameResolution ->
   BoundNames ->
   NodeId ->
   BoundNames ->
   BoundNames ->
-  [Pattern 'Parsed] ->
-  Resolution ([Pattern 'Resolved], BoundNames)
-resolvePatterns context bound scope reserved initial patterns = do
-  (reversed, names) <- foldM step ([], initial) patterns
-  pure (reverse reversed, names)
+  t (Pattern 'Parsed) ->
+  Resolution (BoundNames, t (Pattern 'Resolved))
+resolvePatterns context bound scope reserved = mapAccumM step
   where
-    step (values, names) patternValue = do
-      (value, next) <- resolvePattern context bound scope reserved names patternValue
-      pure (value : values, next)
+    step seen patternValue = swap <$> resolvePattern context bound scope reserved seen patternValue
 
 resolvePattern ::
   NameResolution ->
@@ -228,7 +227,7 @@ resolvePattern ::
 resolvePattern context bound scope reserved seen source = do
   let node = locate context (patternNode source)
   let children build patterns = do
-        (values, names) <- resolvePatterns context bound scope reserved seen patterns
+        (names, values) <- resolvePatterns context bound scope reserved seen patterns
         pure (build values, names)
       bind name = do
         checkResolution (Syntax.validateDeclarationName name node)

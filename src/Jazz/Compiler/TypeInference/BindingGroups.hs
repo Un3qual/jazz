@@ -462,9 +462,10 @@ propagateRecursiveConstraints outside state normalize members =
         ]
     assigned = Map.foldlWithKey' collect Map.empty originsByEligibleBinders
     collect earlier eligible direct = Map.unionWith IntSet.union earlier (propagate eligible direct)
+    constraintAt index = requireInvariant "unknown recursive constraint index" (IntMap.lookup index byIndex)
     normalized =
       Map.fromSet
-        (normalize . map (byIndex IntMap.!) . IntSet.toAscList)
+        (normalize . map constraintAt . IntSet.toAscList)
         (Set.fromList (Map.elems assigned))
 
     -- Requests with the same eligible bindings share an induced call graph. Every
