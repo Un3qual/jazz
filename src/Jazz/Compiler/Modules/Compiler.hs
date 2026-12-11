@@ -43,7 +43,8 @@ import Jazz.Compiler.Checking
   )
 import Jazz.Compiler.Checking.Result (CheckResult (..), checkDiagnostics)
 import Jazz.Compiler.Diagnostics
-import Jazz.Compiler.Diagnostics.Warnings (WarningSettings)
+import Jazz.Compiler.Diagnostics.Catalog (WarningCategory (UnusedBinding))
+import Jazz.Compiler.Diagnostics.Warnings (WarningSettings, applyWarningPolicy, isWarningEnabled)
 import Jazz.Compiler.Identity (ResolvedReference)
 import Jazz.Compiler.Invariant (invariantFailure, requireInvariant)
 import Jazz.Compiler.LexicalScope (reachableScopeBindingIds)
@@ -66,6 +67,7 @@ import Jazz.Compiler.Runtime.Executable
 import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..))
 import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceUnit
+import Jazz.Compiler.Validation.BindingWarnings (PendingUnused, applyExternalUses, pendingUnused, remainingWarnings)
 
 data CompiledModule = CompiledModule
   { compiledModuleInterface :: !ModuleInterface,
@@ -126,7 +128,8 @@ data BuildState = BuildState
     builtOrderRev :: [LoweredScope],
     builtDiagnosticsRev :: [[Diagnostic]],
     builtLowering :: Maybe ProgramLoweringState,
-    builtPrelude :: Maybe LoweredScope
+    builtPrelude :: Maybe LoweredScope,
+    builtPendingUnused :: !(Maybe PendingUnused)
   }
 
 data Ambient = Ambient !ModuleNames !(DeclarationEnvironment Void)
@@ -164,10 +167,27 @@ moduleProgram ::
   ProgramBuild
 moduleProgram settings source config entry load initial = do
   prepared <- exceptOne (preparePrelude source)
-  (ambient, initialized) <-
-    compilePrelude lowerScopeDefinitions (emptyCompileInputs settings) prepared initial
-  finished <- visitModule settings config ambient load Nothing Set.empty [] entry initialized
-  pure (NamedSourceUnit entry, finished)
+  let inputs = (emptyCompileInputs settings) {compileInputExternalUses = Nothing}
+  (ambient, initialized) <- compilePrelude lowerScopeDefinitions inputs prepared initial
+  let pending = case prepared of
+        ResolvedPrelude False resolved
+          | isWarningEnabled settings UnusedBinding ->
+              pendingUnused (resolvedModuleRoot resolved) (resolvedModuleScope resolved)
+        _ -> Nothing
+  finished <- visitModule settings config ambient load Nothing Set.empty [] entry (initialized {builtPendingUnused = pending})
+  pure (NamedSourceUnit entry, finishPreludeWarnings settings entry finished)
+
+-- Unresolved consumers cannot establish that a Prelude binding is unused.
+-- On a complete graph, merge late reports back into the Prelude's source order.
+finishPreludeWarnings :: WarningSettings -> ModulePath -> BuildState -> BuildState
+finishPreludeWarnings settings entry state
+  | Just pending <- builtPendingUnused state,
+    Just (Just _) <- Map.lookup entry (builtModules state),
+    prelude : modules <- reverse (builtDiagnosticsRev state) =
+      let late = map (applyWarningPolicy settings) (remainingWarnings pending)
+          reports = sortWarnings (prelude <> late)
+       in state {builtDiagnosticsRev = reverse (reports : modules), builtPendingUnused = Nothing}
+  | otherwise = state
 
 buildSourceProgram :: SourceFile -> WarningSettings -> PreludeSource -> Text -> IO BuildResult
 buildSourceProgram file settings source text =
@@ -185,7 +205,7 @@ sourceProgram file settings source text initial = do
   let inputs = emptyCompileInputs settings
       used = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
   (ambient, initialized) <-
-    compilePrelude lowerScope (inputs {compileInputExternalUses = used}) prepared initial
+    compilePrelude lowerScope (inputs {compileInputExternalUses = Just used}) prepared initial
   let Ambient _ imported = ambient
   (artifact, checked) <- compileModule lowerScope inputs False imported resolved initialized
   let finished = publishModule (resolvedModulePath resolved) artifact checked
@@ -199,7 +219,7 @@ runBuild ::
   IO result
 runBuild emission rejected completed action =
   either rejected (uncurry (finishProgram rejected completed))
-    <$> runExceptT (action (BuildState Map.empty [] [] emission Nothing))
+    <$> runExceptT (action (BuildState Map.empty [] [] emission Nothing Nothing))
 
 exceptOne :: Either Diagnostic value -> Build value
 exceptOne = except . first (: [])
@@ -313,7 +333,9 @@ visitModule settings config ambient@(Ambient facts imported) load at active stac
                     available
           let lower = if null stack then lowerScope else lowerScopeDefinitions
           (artifact, finished) <- compileModule lower (emptyCompileInputs settings) False selected resolved checked
-          pure (publishModule path artifact finished)
+          let uses = reachableScopeBindingIds (resolvedModuleExportedBindings resolved) (resolvedModuleScope resolved)
+              pending = builtPendingUnused finished >>= applyExternalUses uses
+          pure (publishModule path artifact (finished {builtPendingUnused = pending}))
   where
     childActive = Set.insert path active
     childStack = (path, at) : stack
@@ -338,13 +360,14 @@ rememberDependency previous@(spans, dependencies) declaration =
     dependency = importedModule declaration
 
 publishModule :: ModulePath -> Maybe ModuleArtifact -> BuildState -> BuildState
-publishModule path artifact (BuildState modules order reports emission prelude) =
+publishModule path artifact (BuildState modules order reports emission prelude pending) =
   BuildState
     (Map.insert path artifact modules)
     (maybe id (:) (artifact >>= artifactScope) order)
     reports
     emission
     prelude
+    pending
 
 finishProgram ::
   ([Diagnostic] -> result) ->

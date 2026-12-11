@@ -201,6 +201,7 @@ tests =
     : [ ("resolution rejects unknown terms and strict initialization cycles", testResolutionOwnsSourceErrors),
         ("imported marked occurrences use their instantiated type", testImportedMarkedOccurrences),
         ("public exports root their private dependencies for unused warnings", testExportWarningRoots),
+        ("graph consumers root explicit Prelude bindings before promotion", testGraphPreludeUses),
         ("rejected ambient Prelude prevents unnecessary source loading", testRejectedPreludeStopsLoading),
         ("module diagnostics preserve independent failures and block dependent diagnostics", testModuleFailureDiagnostics),
         ("forward initialization is cached without reordering explicit effects", testForwardInitializationEffects),
@@ -1511,6 +1512,36 @@ testExportWarningRoots = do
       (\_ -> pure (SourceLoaded source))
   assertEqual "export roots compile" [] (compileErrors result)
   assertEqual "only private dead function warns" [Just "dead"] (map diagnosticSubject (compileWarnings result))
+
+testGraphPreludeUses :: IO ()
+testGraphPreludeUses = do
+  warnings <- either (fail . show) pure (resolveWarningSettings ["-Werror=unused-binding"] Nothing Nothing Nothing)
+  let prelude = "helper = \\(x) -> x. identity = \\(x) -> helper x."
+      options =
+        noPreludeOptions
+          { compilerWarnings = warnings,
+            compilerPrelude = PreludeExplicit (mkSourceFile "custom.jz") prelude
+          }
+      entry = testModulePath "App::Main"
+      load body path = pure $ case path of
+        "src/App/Main.jz" -> SourceLoaded ("module App::Main { " <> body <> " }")
+        "src/Lib.jz" -> SourceLoaded "module Lib { answer = identity 1. }"
+        _ -> SourceMissing
+      check body = compileModuleGraph options resolverConfig entry (load body)
+  direct <- check "identity 1."
+  assertEqual "entry uses the Prelude transitively" [] (compileDiagnostics direct)
+  imported <- runModuleGraph options disabledRuntimeHost resolverConfig entry (load "import Lib. answer.")
+  assertEqual "dependency uses the Prelude" (Just "1") (runOutput imported)
+  unused <- check "1."
+  assertEqual
+    "unused Prelude promoted in source order"
+    [Just "helper", Just "identity"]
+    (map diagnosticSubject (compileErrors unused))
+  incomplete <- check "import Missing. identity 1."
+  assertEqual
+    "missing import takes precedence"
+    ["E4001"]
+    (map (diagnosticCodeText . diagnosticCode) (compileErrors incomplete))
 
 testModuleFailureDiagnostics :: IO ()
 testModuleFailureDiagnostics = do

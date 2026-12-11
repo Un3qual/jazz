@@ -1,24 +1,35 @@
 -- | Build binding warning facts during resolution and finish late use eligibility.
-module Jazz.Compiler.Validation.BindingWarnings (bindingWarnings, shadowingWarnings, unusedBindingWarnings) where
+module Jazz.Compiler.Validation.BindingWarnings
+  ( bindingWarnings,
+    shadowingWarnings,
+    unusedBindingWarnings,
+    PendingUnused,
+    pendingUnused,
+    applyExternalUses,
+    remainingWarnings,
+  )
+where
 
+import Control.DeepSeq (deepseq)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Jazz.Compiler.AST
   ( ResolvedBinding (..),
-    ResolvedScope (scopeWarnings),
+    ResolvedScope (scopeBindingUses, scopeWarnings),
     WorkSite (workLocation),
   )
 import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Catalog (WarningCategory (..))
 import Jazz.Compiler.Diagnostics.Warnings (WarningSettings, isWarningEnabled)
 import Jazz.Compiler.Identity
-import Jazz.Compiler.LexicalScope (reachableScopeBindingIds)
+import Jazz.Compiler.LexicalScope (closeBindingUses, reachableScopeBindingIds)
 import Jazz.Compiler.Name (ResolvedName, resolvedNameMemberText)
 
 bindingWarnings ::
   WarningSettings ->
-  Set BinderId ->
+  Maybe (Set BinderId) ->
   Maybe NodeId ->
   NodeId ->
   ResolvedScope ->
@@ -29,9 +40,10 @@ bindingWarnings settings externalUses hiddenRoot root scope
   where
     unused = isWarningEnabled settings UnusedBinding
     shadowing = isWarningEnabled settings ShadowingOuterScope
-    rootUses
-      | Set.null externalUses = Set.empty
-      | otherwise = reachableScopeBindingIds externalUses scope
+    rootUses = fmap closeRoots externalUses
+    closeRoots uses
+      | Set.null uses = Set.empty
+      | otherwise = reachableScopeBindingIds uses scope
     finish warning = case warning of
       ShadowingWarning previous diagnostic
         | shadowing,
@@ -41,9 +53,33 @@ bindingWarnings settings externalUses hiddenRoot root scope
         | otherwise -> Nothing
       UnusedWarning warningScope binder diagnostic
         | unused,
-          not (warningScope == root && (Just root == hiddenRoot || Set.member binder rootUses)) ->
+          not (warningScope == root && (Just root == hiddenRoot || maybe True (Set.member binder) rootUses)) ->
             Just diagnostic
         | otherwise -> Nothing
+
+-- Keep only the pruned use graph and candidate reports while checking consumers.
+-- The base uses were already closed when resolution created UnusedWarning.
+data PendingUnused = PendingUnused !(Map.Map BinderId (Set BinderId)) !(Map.Map BinderId Diagnostic)
+
+pendingUnused :: NodeId -> ResolvedScope -> Maybe PendingUnused
+pendingUnused root scope
+  | Map.null reports = Nothing
+  | otherwise = (graph, reports) `deepseq` Just (PendingUnused graph reports)
+  where
+    graph = scopeBindingUses scope
+    reports = Map.fromList [(binder, d) | UnusedWarning site binder d <- scopeWarnings scope, site == root]
+
+applyExternalUses :: Set BinderId -> PendingUnused -> Maybe PendingUnused
+applyExternalUses uses (PendingUnused graph reports)
+  | Map.null remaining = Nothing
+  | otherwise = Just $! PendingUnused (Map.withoutKeys graph reached) remaining
+  where
+    roots = Set.filter (`Map.member` reports) uses
+    reached = closeBindingUses graph Set.empty roots
+    remaining = Map.withoutKeys reports reached
+
+remainingWarnings :: PendingUnused -> [Diagnostic]
+remainingWarnings (PendingUnused _ reports) = Map.elems reports
 
 unusedBindingWarnings ::
   NodeId -> Set BinderId -> ResolvedBinding -> [ResolvedWarning]

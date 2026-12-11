@@ -11,6 +11,7 @@ module Jazz.Compiler.LexicalScope
     summarizeScope,
     checkInitializationCycles,
     reachableScopeBindingIds,
+    closeBindingUses,
   )
 where
 

@@ -151,7 +151,7 @@ checkResolvedModule inputs hidden imported resolved =
     owner = resolvedModuleOwner resolved
     settings = compileInputWarningSettings inputs
     hiddenRoot = if hidden then Just node else Nothing
-    externalUses = compileInputExternalUses inputs <> resolvedModuleExportedBindings resolved
+    externalUses = (<> resolvedModuleExportedBindings resolved) <$> compileInputExternalUses inputs
 
 -- Close the semantic scope. Only warning validation needs the late use graph and warning candidates.
 forceScopeStructure :: ResolvedScope -> ()

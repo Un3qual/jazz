@@ -121,8 +121,9 @@ emptyModuleInterface = ModuleInterface mempty mempty
 
 data CompileInputs = CompileInputs
   { compileInputWarningSettings :: WarningSettings,
-    compileInputExternalUses :: Set BinderId
+    -- Nothing defers root unused warnings until graph consumers are known.
+    compileInputExternalUses :: Maybe (Set BinderId)
   }
 
 emptyCompileInputs :: WarningSettings -> CompileInputs
-emptyCompileInputs settings = CompileInputs settings Set.empty
+emptyCompileInputs settings = CompileInputs settings (Just Set.empty)
