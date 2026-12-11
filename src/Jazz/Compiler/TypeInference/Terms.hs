@@ -8,7 +8,6 @@ module Jazz.Compiler.TypeInference.Terms (inferModuleScope) where
 
 import Control.DeepSeq (deepseq)
 import Control.Monad (foldM, unless, zipWithM)
-import Control.Monad.Trans.Except (withExceptT)
 import Data.Foldable (traverse_)
 import Data.Functor.Identity (Identity (..))
 import qualified Data.IntSet as IntSet
@@ -408,7 +407,7 @@ checkComponent environment recursive members = do
 checkBindingValue :: BindingPlan -> TypeEnv -> Expr 'Resolved -> Check TypedExpr
 checkBindingValue plan env expression =
   withUnmarkedDeclaration BindingRole at (plannedName plan) $
-    withExceptT relatedBinding $
+    mapCheckDiagnostic relatedBinding $
       withDiagnosticSpan at $
         case plannedExpectation plan of
           InferBinding -> inferExpression env expression
@@ -498,7 +497,7 @@ checkMethodBodies env (CapabilityId capabilityName) targetScheme methods =
           label = renderCapabilityMethodKeyIn (contextOwner inputs) methodKey
           at = node
       withDiagnosticContext (CheckingMethod label) at $
-        withExceptT (appendDiagnosticSecondaryLabel at MethodDeclaration) $ do
+        mapCheckDiagnostic (appendDiagnosticSecondaryLabel at MethodDeclaration) $ do
           methodType <- case lookupClassMethod facts methodKey of
             Just definition -> pure definition
             Nothing -> invariantFailure "internal declaration invariant: checked method lacks a signature"

@@ -23,12 +23,12 @@ module Jazz.Compiler.TypeInference.Computation
     recordMarkedUse,
     emit,
     capture,
-    except,
     checked,
     checkedVariable,
     checkedBinding,
     typeError,
     typeErrorWithOwner,
+    mapCheckDiagnostic,
     withDiagnosticSpan,
     withDiagnosticContext,
     mkAmbiguousConstraintError,
@@ -51,7 +51,7 @@ where
 import Control.DeepSeq (deepseq, rnf)
 import Control.Monad (forM_)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT, withExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), mapExceptT, runExceptT, throwE, withExceptT)
 import Control.Monad.Trans.Reader (ReaderT, asks, local, runReaderT)
 import qualified Control.Monad.Trans.State.Strict as State
 import Control.Monad.Trans.Writer.Strict (WriterT (..), mapWriterT, tell)
@@ -111,7 +111,10 @@ requirementConstraints :: Map.Map BinderId [TypeSchemeConstraint] -> Requirement
 requirementConstraints _ (DictionaryRequirement _ _ capability target) = [TypeSchemeConstraint capability target]
 requirementConstraints recursive (RecursiveRequirement _ _ binder) = Map.findWithDefault [] binder recursive
 
-type Check = ExceptT Diagnostic (WriterT Requirements (ReaderT CheckContext (State.State CheckState)))
+-- Collect contexts only on failure. Unwinding conses the outermost label
+-- last, so runCheck reverses and deduplicates once at the boundary.
+type Check =
+  ExceptT (Diagnostic, [DiagnosticContext]) (WriterT Requirements (ReaderT CheckContext (State.State CheckState)))
 
 type TypedExpr = (ExpressionType, CheckedExpr)
 
@@ -131,7 +134,9 @@ runCheck :: CheckContext -> CheckState -> Check a -> Either Diagnostic (a, Requi
 runCheck inputs initial action =
   let ((result, wanted), final) = State.runState (runReaderT (runWriterT (runExceptT action)) inputs) initial
    in case result of
-        Left diagnostic -> rnf diagnostic `seq` Left diagnostic
+        Left (diagnostic, contexts) ->
+          let failure = appendDiagnosticContexts (reverse contexts) diagnostic
+           in rnf failure `seq` Left failure
         Right value -> Right (value, wanted, final)
 
 step :: (SolverState -> (a, SolverState)) -> Check a
@@ -194,18 +199,22 @@ defaultIntegerLiterals boundary protected = do
       checkRelation Nothing (SemanticVariable variable) (SemanticNumeric NumericInt64)
 
 typeError :: Diagnostic -> Check a
-typeError = except . Left
+typeError diagnostic = throwE (diagnostic, [])
 
 typeErrorWithOwner :: (SourceUnitOwner -> Diagnostic) -> Check a
 typeErrorWithOwner build = context contextOwner >>= typeError . build
 
+mapCheckDiagnostic :: (Diagnostic -> Diagnostic) -> Check a -> Check a
+mapCheckDiagnostic update = withExceptT (first update)
+{-# INLINE mapCheckDiagnostic #-}
+
 withDiagnosticSpan :: SourceSpan -> Check a -> Check a
-withDiagnosticSpan at = withExceptT (ensurePrimarySpan at)
+withDiagnosticSpan at = mapCheckDiagnostic (ensurePrimarySpan at)
 {-# INLINE withDiagnosticSpan #-}
 
 withDiagnosticContext :: DiagnosticContext -> SourceSpan -> Check a -> Check a
 withDiagnosticContext label at =
-  withExceptT (appendDiagnosticContexts [label] . ensurePrimarySpan at)
+  withExceptT $ \(diagnostic, contexts) -> (ensurePrimarySpan at diagnostic, label : contexts)
 {-# INLINE withDiagnosticContext #-}
 
 ensurePrimarySpan :: SourceSpan -> Diagnostic -> Diagnostic

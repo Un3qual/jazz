@@ -100,12 +100,17 @@ data RunExecution
 -- diagnostics because evaluation only begins after compilation succeeds.
 -- Construction stays private so the compatibility projections cannot
 -- contradict the execution state.
-data RunResult = RunResult
-  { runDiagnostics :: [Diagnostic],
-    runExecution :: RunExecution,
-    runRuntimeObservation :: Maybe RuntimeObservationReport
-  }
+data RunResult = RunResult [Diagnostic] RunExecution (Maybe RuntimeObservationReport)
   deriving (Show)
+
+runDiagnostics :: RunResult -> [Diagnostic]
+runDiagnostics (RunResult diagnostics _ _) = diagnostics
+
+runExecution :: RunResult -> RunExecution
+runExecution (RunResult _ execution _) = execution
+
+runRuntimeObservation :: RunResult -> Maybe RuntimeObservationReport
+runRuntimeObservation (RunResult _ _ observation) = observation
 
 runOutput :: RunResult -> Maybe Text
 runOutput = fmap renderRuntimeValue . runRuntimeValue
@@ -212,12 +217,7 @@ executeBuild observationRequest host buildResult =
       pure (runtimeObservationRunResult reports runtimeResult)
   where
     reports = buildDiagnostics buildResult
-    notExecuted diagnostics =
-      RunResult
-        { runDiagnostics = diagnostics,
-          runExecution = RunNotExecuted,
-          runRuntimeObservation = Nothing
-        }
+    notExecuted diagnostics = RunResult diagnostics RunNotExecuted Nothing
 
 runtimeObservationRunResult ::
   [Diagnostic] ->
@@ -230,8 +230,4 @@ runtimeObservationRunResult compilePhaseDiagnostics runtimeResult =
     RuntimeOutcomeCompleted value -> finish [] (RunCompleted value)
   where
     finish runtimeErrors execution =
-      RunResult
-        { runDiagnostics = compilePhaseDiagnostics <> runtimeErrors,
-          runExecution = execution,
-          runRuntimeObservation = runtimeObservationReport runtimeResult
-        }
+      RunResult (compilePhaseDiagnostics <> runtimeErrors) execution (runtimeObservationReport runtimeResult)

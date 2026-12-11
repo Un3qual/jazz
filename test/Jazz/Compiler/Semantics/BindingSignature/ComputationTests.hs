@@ -100,7 +100,7 @@ checkRelationFailure = do
     )
     (fail "failed relation committed partial work")
   case result of
-    Left diagnostic -> case diagnosticTypeError diagnostic of
+    Left (diagnostic, _) -> case diagnosticTypeError diagnostic of
       Just (UnificationError (Just ListElementTypeMismatch {}) (IncompatibleTypes SemanticBool SemanticText)) ->
         pure ()
       _ -> fail "failed relation lost its reason or precise leaf failure"

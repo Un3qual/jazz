@@ -190,11 +190,11 @@ data DiagnosticMessage
   deriving anyclass (NFData)
 
 data Diagnostic = Diagnostic
-  { diagnosticSeverity :: DiagnosticSeverity,
-    diagnosticCode :: DiagnosticCode,
-    diagnosticOrigin :: DiagnosticOrigin,
+  { storedSeverity :: DiagnosticSeverity,
+    storedCode :: DiagnosticCode,
+    storedOrigin :: DiagnosticOrigin,
     diagnosticMessage :: DiagnosticMessage,
-    diagnosticContexts :: [DiagnosticContext],
+    storedContexts :: [DiagnosticContext],
     diagnosticPrimaryLabel :: Maybe DiagnosticLabel,
     diagnosticSecondaryLabels :: [DiagnosticLabel],
     diagnosticSubject :: Maybe Text,
@@ -204,14 +204,28 @@ data Diagnostic = Diagnostic
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
+-- Export functions rather than updatable labels for fields controlled by construction
+-- and warning promotion.
+diagnosticSeverity :: Diagnostic -> DiagnosticSeverity
+diagnosticSeverity = storedSeverity
+
+diagnosticCode :: Diagnostic -> DiagnosticCode
+diagnosticCode = storedCode
+
+diagnosticOrigin :: Diagnostic -> DiagnosticOrigin
+diagnosticOrigin = storedOrigin
+
+diagnosticContexts :: Diagnostic -> [DiagnosticContext]
+diagnosticContexts = storedContexts
+
 mkDiagnostic :: DiagnosticSeverity -> DiagnosticCode -> DiagnosticOrigin -> DiagnosticMessage -> Diagnostic
 mkDiagnostic severity code origin message =
   Diagnostic
-    { diagnosticSeverity = severity,
-      diagnosticCode = code,
-      diagnosticOrigin = origin,
+    { storedSeverity = severity,
+      storedCode = code,
+      storedOrigin = origin,
       diagnosticMessage = message,
-      diagnosticContexts = [],
+      storedContexts = [],
       diagnosticPrimaryLabel = Nothing,
       diagnosticSecondaryLabels = [],
       diagnosticSubject = Nothing,
@@ -262,8 +276,9 @@ diagnosticSummary = renderMessage . diagnosticMessage
       ParseErrorMessage context nested -> renderParseContext context <> renderMessage nested
 
 appendDiagnosticContexts :: [DiagnosticContext] -> Diagnostic -> Diagnostic
+appendDiagnosticContexts [] diagnostic = diagnostic
 appendDiagnosticContexts contexts diagnostic =
-  diagnostic {diagnosticContexts = nubOrd (diagnosticContexts diagnostic <> contexts)}
+  diagnostic {storedContexts = nubOrd (diagnosticContexts diagnostic <> contexts)}
 
 diagnosticWarningCategory :: Diagnostic -> Maybe WarningCategory
 diagnosticWarningCategory = Catalog.diagnosticCodeWarningCategory . diagnosticCode
@@ -272,7 +287,7 @@ promoteDiagnostic :: Diagnostic -> Diagnostic
 promoteDiagnostic diagnostic =
   case diagnosticWarningCategory diagnostic of
     Nothing -> diagnostic
-    Just _ -> diagnostic {diagnosticSeverity = SeverityError}
+    Just _ -> diagnostic {storedSeverity = SeverityError}
 
 isWarningDiagnostic :: Diagnostic -> Bool
 isWarningDiagnostic diagnostic = diagnosticSeverity diagnostic == SeverityWarning
@@ -342,7 +357,7 @@ mkModuleError cause =
 contextualizeParseError :: ParseContext -> Diagnostic -> Diagnostic
 contextualizeParseError context diagnostic =
   diagnostic
-    { diagnosticCode = errorCode (parseContextCode context),
+    { storedCode = errorCode (parseContextCode context),
       diagnosticMessage = ParseErrorMessage context (diagnosticMessage diagnostic)
     }
 
