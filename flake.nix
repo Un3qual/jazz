@@ -17,16 +17,7 @@
         pkgs = import nixpkgs { inherit system; };
         toolPkgs = import nixpkgs-tools { inherit system; };
         ghc = pkgs.haskell.compiler.ghc9141;
-        compilerOverrides = final: previous: {
-          # GHC 9.14 changes rejection messages and optimized Core shape.
-          # Keep semantic tests; omit error-text doctests and Core inspection.
-          generic-lens = pkgs.haskell.lib.overrideCabal previous.generic-lens (_: {
-            testTargets = [ "generic-lens-syb-tree" "generic-lens-bifunctor" ];
-          });
-        };
-        hsPkgs = pkgs.haskell.packages.ghc9141.override {
-          overrides = compilerOverrides;
-        };
+        hsPkgs = pkgs.haskell.packages.ghc9141;
         hls = let
           base = hsPkgs.haskell-language-server.overrideScope (final: previous: {
             algebraic-graphs = final.algebraic-graphs_0_8;
@@ -61,12 +52,12 @@
           inherit (generated.getCabalDeps) libraryHaskellDepends executableHaskellDepends;
         });
         qualityHsPkgs = hsPkgs.override {
-          overrides = pkgs.lib.composeExtensions compilerOverrides (final: previous: {
+          overrides = final: previous: {
             algebraic-graphs = final.algebraic-graphs_0_8;
             # toml-reader's test-only barbies dependency fails its upstream
             # suite on GHC 9.14. Keep Weeder's own integration tests enabled.
             toml-reader = pkgs.haskell.lib.dontCheck previous.toml-reader;
-          });
+          };
         };
         weeder = pkgs.haskell.lib.overrideCabal
           (qualityHsPkgs.callCabal2nix "weeder" weeder-src { })

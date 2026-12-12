@@ -244,7 +244,7 @@ use the raw GHC `.prof` route above for large physical profiling runs.
 
 ### AST root access
 
-The `root-access` benchmark group measures the derived root getters and updates
+The `root-access` benchmark group measures the root getters and updates
 for 2,000 expressions, patterns and statements. Inputs are fully evaluated before
 timing; update results are fully evaluated so ordinary AST output allocation is
 included. Run it with the optimized compiler and allocation statistics enabled:
@@ -254,8 +254,9 @@ cabal bench jazz-bench --enable-optimization=2 --ghc-options=-rtsopts \
   --benchmark-options='--pattern=root-access --time-mode=cpu +RTS -T -RTS'
 ```
 
-This group checks the compiled cost of generic access after GHC optimization. It
-does not predict whole-compiler performance or measure retained heap.
+Read results isolate root access. Update results also include the cost of
+forcing the updated tree, so check the NFData instances when allocation changes.
+Measure whole-compiler performance and retained heap separately.
 
 ### Generated compiler scale cases
 
