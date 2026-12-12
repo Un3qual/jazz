@@ -89,7 +89,8 @@ import Jazz.Compiler.TypeInference.Computation
 import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..))
 import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..))
 import Jazz.Compiler.TypeInference.Solver
-  ( diagnosticType,
+  ( dereferenceType,
+    diagnosticType,
     integerLiteralRangeFor,
     resolveType,
   )
@@ -196,12 +197,15 @@ solveRequirements binding recursive assumptions outer requirements = do
       solve requirement = case requirement of
         DictionaryRequirement (EvidenceHoleId hole) at capability argument -> do
           current <- get
-          let target = resolveType current argument
+          -- Consecutive requests for an operator chain often share a long
+          -- substitution tail. Reuse the unifier's path compression.
+          let (root, compressed) = dereferenceType current argument
+              target = resolveType compressed root
               variables = freeTypeVariables target
           if mustDefer capability target variables
             then emit (Seq.singleton requirement)
             else do
-              selected <- satisfy at capability target variables current
+              selected <- satisfy at capability target variables compressed
               publish hole [selected]
         RecursiveRequirement (EvidenceHoleId hole) at binder -> case Map.lookup binder recursive of
           Nothing -> emit (Seq.singleton requirement)

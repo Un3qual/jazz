@@ -273,7 +273,7 @@ unboundOccurrence context bound namespaces source
           oneEditApart name candidate,
           let spelling = mkIdentifier candidate,
           identifierEffectMarker source == identifierEffectMarker spelling,
-          Right (Just (TermSelection _)) <- [resolveUnqualified context bound namespaces spelling]
+          Right (Just (TermSelection _)) <- [selectName context bound namespaces (source {nameMember = spelling})]
         ]
 
 oneEditApart :: Text -> Text -> Bool
