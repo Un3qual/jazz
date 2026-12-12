@@ -149,11 +149,17 @@ testCharTextLiteralRendering = do
   assertEqual "runtime output" (Just "('a', '\\n', \"Jazz\", \"a\\n\\\"b\")") (runOutput result)
 
 testQuotedTextRuns :: IO ()
-testQuotedTextRuns =
+testQuotedTextRuns = do
   assertEqual
     "ordinary Unicode, named escapes and hexadecimal controls"
     "\"Jazz🙂\\0\\u{1}\\u{8}\\t\\n\\r\\\\\\'\\\"\\u{7F}\\u{85}é\""
     (renderRuntimeValue (VText "Jazz🙂\NUL\SOH\b\t\n\r\\'\"\DEL\x85\&é"))
+
+  let plain = Text.replicate 2000 "a🙂"
+  assertEqual
+    "dense escapes across batch boundaries followed by ordinary Unicode"
+    ("\"" <> Text.replicate 1030 "\\n" <> plain <> "\\t\"")
+    (renderRuntimeValue (VText (Text.replicate 1030 "\n" <> plain <> "\t")))
 
 testCharTextStrictEquality :: IO ()
 testCharTextStrictEquality = do

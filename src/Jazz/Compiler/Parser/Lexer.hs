@@ -219,7 +219,11 @@ quotedText delimiter literalKind spanValue = do
         Nothing -> literalFailure spanValue (UnterminatedLiteral literalKind)
         Just '\\' -> Text.pack <$> MP.some (escapedScalar delimiter literalKind spanValue)
         Just value
-          | ordinary value -> MP.takeWhile1P (Just "literal characters") ordinary
+          | ordinary value -> do
+              -- Scan a nonempty run as Text, then advance Megaparsec by the
+              -- character count so offsets remain correct for Unicode.
+              input <- MP.getInput
+              MP.takeP Nothing (Text.length (Text.takeWhile ordinary input))
           | otherwise -> do
               void MP.anySingle
               if value == '\n' || value == '\r'

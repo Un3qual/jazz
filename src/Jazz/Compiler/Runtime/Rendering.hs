@@ -46,9 +46,10 @@ renderTasks tasks = case tasks of
     VBool boolean -> (if boolean then "True" else "False") : renderTasks rest
     VChar char -> ("'" <> renderQuotedScalar char <> "'") : renderTasks rest
     VText text ->
-      let (ordinary, remaining) =
-            Text.break (\char -> char == '\\' || char == '\'' || char == '"' || isControl char) text
-       in ("\"" <> ordinary <> Text.concatMap renderQuotedScalar remaining <> "\"") : renderTasks rest
+      case Text.break needsEscape text of
+        (plain, suffix)
+          | Text.null suffix -> ("\"" <> plain <> "\"") : renderTasks rest
+          | otherwise -> "\"" : plain : renderEscaped suffix ("\"" : renderTasks rest)
     VList elements -> "[" : renderTasks (RenderFields elements : RenderText "]" : rest)
     VTuple elements -> "(" : renderTasks (RenderFields elements : RenderText ")" : rest)
     VData shape fields ->
@@ -60,6 +61,25 @@ renderTasks tasks = case tasks of
           )
     VAnnotated _ inner -> renderTasks (RenderValue inner : rest)
     _ -> "<function>" : renderTasks rest
+
+needsEscape :: Char -> Bool
+needsEscape c = c == '\\' || c == '\'' || c == '"' || isControl c
+
+-- Start at an escape and share the following ordinary run. When escapes
+-- are adjacent or separated by one character, batch them to avoid building
+-- a list of tiny slices. Bound the batch so a long plain suffix stays cheap.
+renderEscaped :: Text -> [Text] -> [Text]
+renderEscaped text rest = case Text.uncons text of
+  Nothing -> rest
+  Just (c, more) -> case Text.break needsEscape more of
+    (plain, suffix)
+      | Text.compareLength plain 2 == LT ->
+          case Text.splitAt 1024 text of
+            (chunk, remaining) -> Text.concatMap renderQuotedScalar chunk : resume remaining
+      | otherwise -> renderQuotedScalar c : plain : renderEscaped suffix rest
+  where
+    resume input = case Text.break needsEscape input of
+      (chunk, suffix) -> chunk : renderEscaped suffix rest
 
 renderQuotedScalar :: Char -> Text
 renderQuotedScalar value =

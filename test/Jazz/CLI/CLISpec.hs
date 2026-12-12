@@ -374,7 +374,9 @@ testStdlibImplementations = mapM_ check [(lists, stdlib) | lists <- ["haskell", 
                 Char::isHexDigit 'a', Char::isHexDigit 'f', Char::isHexDigit 'g',
                 Char::isHexDigit '９', Char::isHexDigit '١'],
                hd [7, 8], map (\\(item) -> item + 1) [1, 2],
-               List::filter (\\(item) -> item > 1) [1, 2], Text::reverse "é🙂").
+               List::filter (\\(item) -> item > 1) [1, 2], Text::reverse "é🙂",
+               foldRight (\\(item, acc) -> item - acc) 0 [7, 2, 1],
+               List::map (\\(item) -> item + 1) [1], filter (\\(item) -> item > 1) [1, 2]).
             }
             """
           lookupSource path
@@ -401,7 +403,7 @@ testStdlibImplementations = mapM_ check [(lists, stdlib) | lists <- ["haskell", 
       assertEqual ("selected library exit: " <> cliStderr output) 0 (cliExitCode output)
       assertEqual
         "library results"
-        "([[3, 2, 1], [], [8], []], [4, 0, 2], [\"é🙂\", \"\", \"é🙂\", \"\", \"True\", \"False\"], [True, False, False, True, False, False, True, False, False, True, True, True], [False, True, True, False, False, True, True, False, False, True, True, False, False, False], 7, [2, 3], [2], \"🙂é\")\n"
+        "([[3, 2, 1], [], [8], []], [4, 0, 2], [\"é🙂\", \"\", \"é🙂\", \"\", \"True\", \"False\"], [True, False, False, True, False, False, True, False, False, True, True, True], [False, True, True, False, False, True, True, False, False, True, True, False, False, False], 7, [2, 3], [2], \"🙂é\", 6, [2], [2])\n"
         (cliStdout output)
       assertEqual "library diagnostics" "" (cliStderr output)
       captured <- readIORef profile
