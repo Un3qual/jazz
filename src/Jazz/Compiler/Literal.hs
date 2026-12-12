@@ -19,7 +19,7 @@ where
 import Control.DeepSeq (NFData)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Jazz.Compiler.BuiltinCatalog (numericTypeFloatMax)
+import Jazz.Compiler.BuiltinCatalog (float16MaxFinite, numericTypeFloatMax)
 import Jazz.Compiler.TypeRepresentation (NumericType (..))
 
 data LiteralAtom
@@ -93,7 +93,9 @@ roundFloat16 value
     magnitude = abs value
     scale = max (-24) (exponent (realToFrac magnitude :: Double) - 11)
     unit = encodeFloat 1 scale :: Double
-    rounded = encodeFloat (round (magnitude / realToFrac unit)) scale
+    rounded
+      | magnitude >= realToFrac float16MaxFinite = float16MaxFinite
+      | otherwise = encodeFloat (round (magnitude / realToFrac unit)) scale
 
 -- | Recover an integer only when it exactly equals the represented finite value.
 floatIntegralValue :: Double -> Maybe Integer

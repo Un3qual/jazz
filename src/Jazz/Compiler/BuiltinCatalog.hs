@@ -14,6 +14,7 @@ module Jazz.Compiler.BuiltinCatalog
     builtinSymbolArity,
     builtinSymbolName,
     builtinSymbolKernelName,
+    float16MaxFinite,
     numericTypeFloatMax,
     numericTypeFromName,
     builtinType,
@@ -185,10 +186,13 @@ builtinContract symbol = case symbol of
       ScalarChar -> SemanticChar
       ScalarText -> SemanticText
 
+float16MaxFinite :: Double
+float16MaxFinite = 65504
+
 numericTypeFloatMax :: NumericType -> Maybe Double
 numericTypeFloatMax numericType =
   case numericType of
-    NumericFloat16 -> Just 65504.0
+    NumericFloat16 -> Just float16MaxFinite
     NumericFloat32 -> Just 3.4028234663852886e38
     NumericFloat64 -> Just 1.7976931348623157e308
     _ -> Nothing

@@ -185,6 +185,10 @@ testRuntimeValueMatchesLiteral = do
     "different text literal does not match"
     False
     (matchesLiteral (VText "Jazz") (Right (TextAtom "jazz")))
+  assertEqual
+    "narrowing finite values saturates at the signed Float16 limits"
+    [65504, -65504]
+    (map (roundFloatTarget NumericFloat16) [65536, -1e10])
   let float32Literal = mkFloatLiteral (fractionalLiteralToRational (mkFractionalLiteralSource 1 1 1)) NumericFloat32
   assertEqual
     "targeted Float32 test value rounds away from source Double"
