@@ -429,11 +429,17 @@ testSolverResolvesLongSubstitutionChains =
         ([(typeVar, SemanticVariable (toEnum (typeVar + 1))) | typeVar <- [0 .. 62]] ++ [(63, (SemanticNumeric NumericInt64))])
 
 testSubstitutionPreservesReplacement :: IO ()
-testSubstitutionPreservesReplacement =
+testSubstitutionPreservesReplacement = do
   assertEqual
     "a replacement's variables are not substituted again"
     (SemanticFunction (SemanticTuple [SemanticVariable (1 :: Int)]) (SemanticVariable 2) :: SemanticType () Int)
     (TypeRep.substituteSemanticVariables replace (SemanticFunction (SemanticVariable 0) (SemanticVariable 1)))
+  -- The two zeros compare equal, but a substitution can observe their signs.
+  let zeros = SemanticTuple [SemanticVariable 0, SemanticVariable (-0.0)] :: SemanticType () Double
+  assertEqual
+    "substitution preserves distinguishable pair fields"
+    (SemanticTuple [SemanticVariable False, SemanticVariable True])
+    (TypeRep.substituteSemanticVariables (SemanticVariable . isNegativeZero) zeros)
   where
     replace 0 = SemanticTuple [SemanticVariable 1]
     replace variable = SemanticVariable (variable + 1)

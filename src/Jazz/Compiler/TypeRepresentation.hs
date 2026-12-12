@@ -5,6 +5,7 @@
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE ViewPatterns #-}
 
@@ -16,6 +17,7 @@ module Jazz.Compiler.TypeRepresentation
     SemanticType (.., SemanticList, SemanticData),
     Kind (..),
     semanticApplicationSpine,
+    sharedTypeNode,
     substituteSemanticVariables,
     traverseSemanticSubstitution,
     traverseTypeLeaves,
@@ -34,6 +36,7 @@ import Data.Bitraversable
     bimapDefault,
   )
 import Data.Functor.Identity (Identity (..))
+import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
 
 -- | Nominal identity for a solver-owned type variable.
@@ -127,7 +130,6 @@ instance Bitraversable SemanticType where
 
 -- | Substitute variables without changing semantic type names or structure.
 substituteSemanticVariables ::
-  (Eq name, Eq variable) =>
   (variable -> SemanticType name replacement) ->
   SemanticType name variable ->
   SemanticType name replacement
@@ -135,11 +137,11 @@ substituteSemanticVariables replace = runIdentity . traverseSemanticSubstitution
 
 -- | Insert replacements as-is, with effects owned by the variable callback.
 traverseSemanticSubstitution ::
-  (Applicative f, Eq name, Eq variable) =>
+  (Applicative f) =>
   (variable -> f (SemanticType name replacement)) ->
   SemanticType name variable ->
   f (SemanticType name replacement)
-traverseSemanticSubstitution = traverseLeavesSharing (==) (pure . SemanticNamedConstructor)
+traverseSemanticSubstitution = traverseLeavesSharing sharedTypeNode (pure . SemanticNamedConstructor)
 
 -- | Replace either leaf with a complete type; inserted trees are not revisited.
 traverseTypeLeaves ::
@@ -148,8 +150,21 @@ traverseTypeLeaves ::
   (variable -> f (SemanticType replacementName replacementVariable)) ->
   SemanticType name variable ->
   f (SemanticType replacementName replacementVariable)
-traverseTypeLeaves = traverseLeavesSharing (\_ _ -> False)
+traverseTypeLeaves = traverseLeavesSharing sameNode
 {-# INLINE traverseTypeLeaves #-}
+
+-- Only a positive result proves that we can reuse work. A miss just costs
+-- another traversal. Structural Eq can ignore data a callback observes.
+-- General traversals must leave both fields lazy.
+sameNode :: SemanticType name variable -> SemanticType name variable -> Bool
+sameNode a b = isTrue# (reallyUnsafePtrEquality# a b)
+{-# INLINE sameNode #-}
+
+-- | Substitution and diagnostics already inspect both fields. Expose the
+-- nodes first so separate thunks that return the same tree can share work.
+sharedTypeNode :: SemanticType name variable -> SemanticType name variable -> Bool
+sharedTypeNode a b = a `seq` b `seq` sameNode a b
+{-# INLINE sharedTypeNode #-}
 
 traverseLeavesSharing ::
   (Applicative f) =>
