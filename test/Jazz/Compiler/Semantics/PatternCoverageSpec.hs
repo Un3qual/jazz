@@ -261,7 +261,19 @@ testGuardedArmDoesNotCover =
     [missing "False"]
 
 testGuardedArmDoesNotShadow :: IO ()
-testGuardedArmDoesNotShadow =
+testGuardedArmDoesNotShadow = do
+  let tag n = literalPattern (LInt n)
+  assertCoverage
+    "flat guards, duplicates and a following or-pattern"
+    (SemanticNumeric NumericInt64)
+    [ guardedArm (tag 1),
+      arm (tag 1),
+      arm (tag 2),
+      guardedArm (tag 1),
+      arm (orPattern [tag 2, tag 1]),
+      arm (tag 2)
+    ]
+    [unreachable 4, unreachable 5, unreachable 6, missing "_"]
   assertCoverage
     "guarded shadowing"
     SemanticBool
