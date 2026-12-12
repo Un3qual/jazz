@@ -6,6 +6,7 @@
 module Jazz.Benchmark.ScaleCases
   ( CompilerScaleCase,
     CompilerScaleScenario (..),
+    alternativesSource,
     compilerScaleCaseBenchmarks,
     compilerScaleCaseEntryModulePath,
     compilerScaleCaseEntrySource,

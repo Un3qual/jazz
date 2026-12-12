@@ -258,6 +258,18 @@ Read results isolate root access. Update results also include the cost of
 forcing the updated tree, so check the NFData instances when allocation changes.
 Measure whole-compiler performance and retained heap separately.
 
+### Checking a match after an edit
+
+The `match-edit` group checks complete matches with 128, 512 and 1,024
+constructors alongside the same inputs with a removed, duplicated or guarded
+first arm. Each sample checks one prepared source without the Prelude, verifies
+the diagnostic codes and forces the rendered reports. The cases measure
+independent checks, with no cache shared between edits.
+
+```bash
+cabal bench jazz-bench --benchmark-options='--pattern=match-edit --time-mode=cpu'
+```
+
 ### Generated compiler scale cases
 
 Compiler-scale cases are generated in memory and are opt-in, so the ordinary
