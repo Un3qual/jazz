@@ -475,13 +475,6 @@ resumeEvaluationFrame context machine frame runtimeValue =
         machine
         (ApplyEvaluatedFunction runtimeValue)
         (EvaluateExpression env argumentExpr)
-    -- Supplying the first argument cannot run an unsaturated primitive.
-    -- Observed calls still need the method and builtin application boundaries.
-    ApplyEvaluatedFunction functionValue
-      | not (observationTransitionsEnabled context),
-        Just symbol <- unappliedBuiltin functionValue,
-        builtinSymbolArity symbol > 1 ->
-          continueWith (ReturnRuntimeValue (VBuiltin symbol [runtimeValue])) machine
     ApplyEvaluatedFunction functionValue -> case functionValue of
       VClosure closure -> do
         -- Preserve the application boundary, then yield before evaluating the body.
@@ -489,7 +482,14 @@ resumeEvaluationFrame context machine frame runtimeValue =
         profiledMachine <-
           beginCallable True context machine ClosureApplication (functionIdentity (runtimeClosureFunction closure))
         enterClosure profiledMachine closure runtimeValue
-      _ -> continueWith (ApplyCallable functionValue runtimeValue) machine
+      -- Supplying the first argument cannot run an unsaturated primitive.
+      -- Observed calls still need the method and builtin application boundaries.
+      _
+        | not (observationTransitionsEnabled context),
+          Just symbol <- unappliedBuiltin functionValue,
+          builtinSymbolArity symbol > 1 ->
+            continueWith (ReturnRuntimeValue (VBuiltin symbol [runtimeValue])) machine
+        | otherwise -> continueWith (ApplyCallable functionValue runtimeValue) machine
     EvaluateSequence kind env reversedElements remainingElements ->
       resumeSequence context machine kind env reversedElements remainingElements runtimeValue
     ResumeScope env actions final -> case actions of
