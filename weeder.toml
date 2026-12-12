@@ -30,19 +30,11 @@ roots = [
   # Shared test-support API; each Cabal component uses only a subset.
   # test/Jazz/Compiler/Semantics/Runtime/Fixtures.hs
   '^Jazz\.Compiler\.Semantics\.Runtime\.Fixtures\.(FixtureExpr|caseArm|dataConstructor|expressionApply|expressionBlock|expressionConstructor|expressionIf|expressionKernelBinary|expressionKernelFunction|expressionLambda|expressionList|expressionLiteral|expressionPatternCase|expressionTuple|expressionUnselectedMethod|expressionVariable|fixtureValueName|patternConstructor|patternLiteral|patternList|patternTuple|patternVariable|patternWildcard|statementData|statementExpression|statementLet|fixtureScope|compileFixture)$',
-  # Shared test-support API; each Cabal component uses only a subset.
-  # test/Jazz/TestCore.hs
-  '^Jazz\.TestCore\.(resolveFixture|resolveSourceFixture|resolveParsedModule|resolveModuleFixture|fixturePatternLiteral|moduleSpans|moduleReferences|moduleBinders|fixtureNames|publishClosedFixture|inventoryFixture)$',
-  # Shared test-support API; each Cabal component uses only a subset.
-  '^Jazz\.Compiler\.Parser\.Contract\.(syntaxCases|syntaxFailures|semanticFailures)$',
   # Shared recursive nominal fixtures; components use different subsets.
   '^Jazz\.Compiler\.NominalFixtures\.(nominalFixtures|nominalSnapshot)$',
   # Raw adapters live only in shared test support; components use different subsets.
   '^Jazz\.TestRuntime\.(evaluateRuntimeExpressionObserved|prepareExpressionScope|evaluatePreparedScopeObserved)$',
   '^Jazz\.Compiler\.Parser\.TestSupport\.(lexSource|parsePatternTokens)$',
-  '^Jazz\.TestHarness\.firstSecondarySpan$',
-  # test/Jazz/TestHarness.hs
-  '^Jazz\.TestHarness\.(assertContains|assertDiagnosticContains|assertEqual|assertLeftContains|assertLeftDiagnosticCodeAndContains|assertLeftDiagnosticContains|assertRight|assertSingleDiagnosticCode|assertSingleDiagnosticContains|assertSingleDiagnosticPrimaryStart|assertSingleDiagnosticRelatedStart|assertSingleDiagnosticSubject|assertSingleErrorContains|noPreludeOptions|testModulePath)$',
   # Shared test-support API; each Cabal component uses only a subset.
   # test/Jazz/TestSource.hs
   '^Jazz\.TestSource\.(readCheckedInJazzModuleSource|readCheckedInJazzSource|readCheckedInJazzTestFixture)$',

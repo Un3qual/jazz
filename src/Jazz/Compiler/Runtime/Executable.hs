@@ -14,7 +14,7 @@ import GHC.Generics (Generic)
 import Jazz.Compiler.BuiltinCatalog (BuiltinSymbol)
 import Jazz.Compiler.Diagnostics (SourceSpan)
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe)
-import Jazz.Compiler.Literal (PatternLiteral)
+import Jazz.Compiler.MatchPattern (MatchPattern)
 import Jazz.Compiler.Name (ResolvedName)
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity)
 
@@ -71,23 +71,22 @@ data ScopeRecipe terminal = ScopeCode
   deriving stock (Generic)
   deriving anyclass (NFData)
 
--- Selection recipes share the immutable body/capture representation, while
--- their constructor makes first-demand recursion behavior explicit.
-data BindingCode
-  = BindingCode
-      { bindingBody :: Code,
-        bindingDictionaries :: Maybe DictionaryParameters,
-        bindingCaptures :: IntSet
-      }
-  | SelectionCode
-      { bindingBody :: Code,
-        bindingDictionaries :: Maybe DictionaryParameters,
-        bindingCaptures :: IntSet
-      }
+data BindingCode = BindingCode
+  { bindingBody :: Code,
+    bindingMode :: BindingMode,
+    bindingCaptures :: IntSet
+  }
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-type DictionaryParameters = [(RuntimeAddress, Int)]
+-- Only ordinary bindings can abstract over dictionaries. A selection has
+-- a distinct recursion diagnostic on first demand.
+data BindingMode
+  = Ordinary
+  | Selection
+  | WithDictionaries (NonEmpty (RuntimeAddress, Int))
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 data ActionCode = Initialize RuntimeAddress | Execute Code
   deriving stock (Generic)
@@ -104,18 +103,7 @@ data ArmCode = ArmCode PatternCode (Maybe Code) Code
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-data PatternCode
-  = Ignore
-  | Bind RuntimeAddress
-  | MatchLiteral PatternLiteral
-  | MatchConstructor ResolvedName [PatternCode]
-  | MatchList [PatternCode]
-  | MatchCons PatternCode PatternCode
-  | MatchTuple [PatternCode]
-  | BindAs RuntimeAddress PatternCode
-  | Alternatives [PatternCode]
-  deriving stock (Generic)
-  deriving anyclass (NFData)
+type PatternCode = MatchPattern RuntimeAddress
 
 -- Prepared nominal identity and application arity.
 data RuntimeConstructorShape = RuntimeConstructorShape

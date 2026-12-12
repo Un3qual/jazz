@@ -6,6 +6,8 @@
 -- | Validated declaration templates, independent of a checker's solver state.
 module Jazz.Compiler.SemanticDeclarations
   ( DeclarationEnvironment (..),
+    ModuleEnvironment,
+    DeclarationFacts,
     ClassMethodType (..),
     ClassDefinition (..),
     SuperclassRecipe,
@@ -70,25 +72,29 @@ import Jazz.Compiler.TypeRepresentation
     substituteSemanticVariables,
   )
 
--- | Shared declaration indexes. Interfaces close the value domain with Void;
--- header preparation shares its lifted values with ordinary scope inference.
-data DeclarationEnvironment free = DeclarationEnvironment
-  { declarationValues :: Map ResolvedReference (SemanticBinding free),
+-- Module interfaces contain closed bindings. Inference keeps its changing
+-- value environment separate from the fixed type and capability indexes.
+type ModuleEnvironment = DeclarationEnvironment (Map ResolvedReference (SemanticBinding Void))
+
+type DeclarationFacts = DeclarationEnvironment ()
+
+data DeclarationEnvironment values = DeclarationEnvironment
+  { declarationValues :: values,
     declarationDataTypes :: Map ResolvedName NominalType,
     declarationCapabilities :: ScopeCapabilityFacts
   }
   deriving stock (Eq, Functor, Generic, Show)
   deriving anyclass (NFData)
 
-instance Semigroup (DeclarationEnvironment free) where
+instance (Semigroup values) => Semigroup (DeclarationEnvironment values) where
   left <> right =
     DeclarationEnvironment
       (declarationValues left <> declarationValues right)
       (declarationDataTypes left <> declarationDataTypes right)
       (declarationCapabilities left <> declarationCapabilities right)
 
-instance Monoid (DeclarationEnvironment free) where
-  mempty = DeclarationEnvironment Map.empty Map.empty mempty
+instance (Monoid values) => Monoid (DeclarationEnvironment values) where
+  mempty = DeclarationEnvironment mempty Map.empty mempty
 
 -- | A checked method type with its class parameter explicitly bound.
 -- Sealed invocation schemes carry the receiver constraint in slot zero.
@@ -276,6 +282,7 @@ quantifiedScheme binders constraints result =
   SemanticScheme binders (map (fmap (fmap BoundVariable)) constraints) (fmap BoundVariable result)
 
 -- | Binding generalization is the sole conversion from metavariables to binders.
+{-# INLINE abstractScheme #-}
 abstractScheme ::
   (Ord free) =>
   [SchemeBinder free] ->
@@ -283,15 +290,21 @@ abstractScheme ::
   SemanticType NominalType free ->
   SemanticScheme free
 abstractScheme binders constraints result =
-  SemanticScheme numbered (map (fmap (fmap abstract)) constraints) (fmap abstract result)
+  SemanticScheme
+    numbered
+    (map (fmap (fmap abstract)) constraints)
+    (substituteSemanticVariables (SemanticVariable . abstract) result)
   where
     numbered = zipWith (<$) [0 ..] binders
     variables = Map.fromList (zip (map schemeBinderVariable binders) (map schemeBinderVariable numbered))
-    abstract variable = maybe (FreeVariable variable) BoundVariable (Map.lookup variable variables)
+    abstract = case binders of
+      [] -> FreeVariable
+      [binder] -> \v -> if v == schemeBinderVariable binder then BoundVariable 0 else FreeVariable v
+      _ -> \v -> maybe (FreeVariable v) BoundVariable (Map.lookup v variables)
 
 data SchemeConstraint typeValue
   = TypeSchemeConstraint CapabilityId typeValue
-  deriving stock (Eq, Foldable, Functor, Generic, Ord, Show, Traversable)
+  deriving stock (Eq, Foldable, Functor, Generic, Show, Traversable)
   deriving anyclass (NFData)
 
 schemeConstraintIdentity :: SchemeConstraint typeValue -> (CapabilityId, typeValue)

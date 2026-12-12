@@ -46,7 +46,7 @@ parseStatementParser expression =
             <*> (parseToken TColon <|> parseToken TEquals)
       case tokenKind delimiter of
         TColon -> SSignature spanValue ident <$> signaturePayloadParser <* dot
-        _ -> SLet spanValue ident Nothing <$> expression <* dot
+        _ -> SLet spanValue ident <$> expression <* dot
     operatorBinder = do
       ref <- parens operator
       pure ref {nameMember = mkOperatorIdentifier (identifierText ref)}

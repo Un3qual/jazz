@@ -23,27 +23,19 @@ module Jazz.Compiler.TypeInference.Computation
     recordMarkedUse,
     emit,
     capture,
-    except,
     checked,
     checkedVariable,
     checkedBinding,
     typeError,
     typeErrorWithOwner,
+    mapCheckDiagnostic,
     withDiagnosticSpan,
     withDiagnosticContext,
     mkAmbiguousConstraintError,
     mkInferenceTypeError,
     checkRelation,
     defaultIntegerLiterals,
-    mkInvalidExplicitTypeApplicationArgumentError,
-    mkInvalidImplTargetError,
-    mkInvalidCapabilityDeclarationError,
-    mkInvalidSignatureTypeError,
-    mkMissingExplicitConstraintImplFactError,
-    mkMissingImplMethodBodyError,
     mkUndeclaredSignatureConstraintError,
-    mkUnknownConstructorPayloadTypeError,
-    mkInvalidConstructorPayloadTypeError,
     floatLiteralDiagnostic,
   )
 where
@@ -51,11 +43,9 @@ where
 import Control.DeepSeq (deepseq, rnf)
 import Control.Monad (forM_)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT (..), except, mapExceptT, runExceptT, withExceptT)
-import Control.Monad.Trans.Reader (ReaderT, asks, local, runReaderT)
-import qualified Control.Monad.Trans.State.Strict as State
-import Control.Monad.Trans.Writer.Strict (WriterT (..), mapWriterT, tell)
-import Data.Bifunctor (first)
+import Control.Monad.Trans.Except (ExceptT (..), mapExceptT, runExceptT, throwE, withExceptT)
+import qualified Control.Monad.Trans.RWS.Strict as RWS
+import Data.Bifunctor (bimap, first)
 import qualified Data.Map.Strict as Map
 import Data.Sequence (Seq)
 import Data.Text (Text)
@@ -76,7 +66,7 @@ import Jazz.Compiler.Diagnostics
     mkTypeErrorDiagnostic,
     setDiagnosticPrimarySpan,
   )
-import Jazz.Compiler.Diagnostics.Cause (DiagnosticType, SignaturePayloadFailure, SignatureTypeFailure, TypeErrorCause (..))
+import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..))
 import Jazz.Compiler.EffectMarker (EffectMarker (Marked))
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
@@ -111,7 +101,10 @@ requirementConstraints :: Map.Map BinderId [TypeSchemeConstraint] -> Requirement
 requirementConstraints _ (DictionaryRequirement _ _ capability target) = [TypeSchemeConstraint capability target]
 requirementConstraints recursive (RecursiveRequirement _ _ binder) = Map.findWithDefault [] binder recursive
 
-type Check = ExceptT Diagnostic (WriterT Requirements (ReaderT CheckContext (State.State CheckState)))
+-- Collect contexts only on failure. Unwinding conses the outermost label
+-- last, so runCheck reverses and deduplicates once at the boundary.
+type Check =
+  ExceptT (Diagnostic, [DiagnosticContext]) (RWS.RWS CheckContext Requirements CheckState)
 
 type TypedExpr = (ExpressionType, CheckedExpr)
 
@@ -123,19 +116,21 @@ checkedVariable node occurrence evidence =
   CheckedExpr node (CheckedReference (selectedReference occurrence) evidence)
 
 checkedBinding :: ResolvedBinder -> [Int] -> CheckedExpr -> CheckedBinding
-checkedBinding binder incoming body =
+checkedBinding (ResolvedBinder declaration _) incoming body =
   incoming `deepseq`
-    CheckedBinding (binderIdentity binder) (declarationName (binderDeclaration binder)) incoming body
+    CheckedBinding (declarationBinder declaration) (declarationName declaration) incoming body
 
 runCheck :: CheckContext -> CheckState -> Check a -> Either Diagnostic (a, Requirements, CheckState)
 runCheck inputs initial action =
-  let ((result, wanted), final) = State.runState (runReaderT (runWriterT (runExceptT action)) inputs) initial
+  let (result, final, wanted) = RWS.runRWS (runExceptT action) inputs initial
    in case result of
-        Left diagnostic -> rnf diagnostic `seq` Left diagnostic
+        Left (diagnostic, contexts) ->
+          let failure = appendDiagnosticContexts (reverse contexts) diagnostic
+           in rnf failure `seq` Left failure
         Right value -> Right (value, wanted, final)
 
 step :: (SolverState -> (a, SolverState)) -> Check a
-step update = lift $ lift $ lift $ State.state $ \state ->
+step update = lift $ RWS.state $ \state ->
   let (value, solver) = update (checkSolver state)
    in (value, state {checkSolver = solver})
 {-# INLINE step #-}
@@ -145,7 +140,7 @@ get = gets id
 {-# INLINE get #-}
 
 gets :: (SolverState -> a) -> Check a
-gets query = lift $ lift $ lift (State.gets (query . checkSolver))
+gets query = lift (RWS.gets (query . checkSolver))
 {-# INLINE gets #-}
 
 put :: SolverState -> Check ()
@@ -153,15 +148,15 @@ put state = step (const ((), state))
 {-# INLINE put #-}
 
 context :: (CheckContext -> a) -> Check a
-context = lift . lift . asks
+context = lift . RWS.asks
 {-# INLINE context #-}
 
 withContext :: (CheckContext -> CheckContext) -> Check a -> Check a
-withContext update = mapExceptT (mapWriterT (local update))
+withContext update = mapExceptT (RWS.local update)
 {-# INLINE withContext #-}
 
 stepEvidence :: (EvidenceState -> (a, EvidenceState)) -> Check a
-stepEvidence update = lift $ lift $ lift $ State.state $ \state ->
+stepEvidence update = lift $ RWS.state $ \state ->
   let (value, output) = update (checkEvidence state)
    in (value, state {checkEvidence = output})
 {-# INLINE stepEvidence #-}
@@ -171,13 +166,13 @@ modifyEvidence update = stepEvidence (\output -> ((), update output))
 {-# INLINE modifyEvidence #-}
 
 emit :: Requirements -> Check ()
-emit = lift . tell
+emit = lift . RWS.tell
 {-# INLINE emit #-}
 
 capture :: Check a -> Check (a, Requirements)
-capture action = ExceptT $ WriterT $ do
-  (result, wanted) <- runWriterT (runExceptT action)
-  pure ((,wanted) <$> result, mempty)
+capture = mapExceptT (RWS.mapRWS collect)
+  where
+    collect (result, final, wanted) = ((,wanted) <$> result, final, mempty)
 {-# INLINE capture #-}
 
 data ExpectedType = ExpectedType
@@ -194,18 +189,22 @@ defaultIntegerLiterals boundary protected = do
       checkRelation Nothing (SemanticVariable variable) (SemanticNumeric NumericInt64)
 
 typeError :: Diagnostic -> Check a
-typeError = except . Left
+typeError diagnostic = throwE (diagnostic, [])
 
 typeErrorWithOwner :: (SourceUnitOwner -> Diagnostic) -> Check a
 typeErrorWithOwner build = context contextOwner >>= typeError . build
 
+mapCheckDiagnostic :: (Diagnostic -> Diagnostic) -> Check a -> Check a
+mapCheckDiagnostic update = withExceptT (first update)
+{-# INLINE mapCheckDiagnostic #-}
+
 withDiagnosticSpan :: SourceSpan -> Check a -> Check a
-withDiagnosticSpan at = withExceptT (ensurePrimarySpan at)
+withDiagnosticSpan at = mapCheckDiagnostic (ensurePrimarySpan at)
 {-# INLINE withDiagnosticSpan #-}
 
 withDiagnosticContext :: DiagnosticContext -> SourceSpan -> Check a -> Check a
 withDiagnosticContext label at =
-  withExceptT (appendDiagnosticContexts [label] . ensurePrimarySpan at)
+  withExceptT (bimap (ensurePrimarySpan at) (label :))
 {-# INLINE withDiagnosticContext #-}
 
 ensurePrimarySpan :: SourceSpan -> Diagnostic -> Diagnostic
@@ -237,13 +236,6 @@ floatLiteralDiagnostic literal = case literal of
     Just (mkTypeErrorDiagnostic (FractionalLiteralOverflow target limit))
   _ -> Nothing
 
-mkMissingImplMethodBodyError ::
-  SourceUnitOwner ->
-  CapabilityMethodKey ->
-  Diagnostic
-mkMissingImplMethodBodyError owner =
-  mkTypeErrorDiagnostic . MissingImplMethodBody . renderCapabilityMethodKeyIn owner
-
 mkUndeclaredSignatureConstraintError ::
   SourceUnitOwner ->
   Text ->
@@ -257,49 +249,15 @@ mkUndeclaredSignatureConstraintError owner bindingName constraintName argumentTy
       owner
       (UndeclaredSignatureConstraint bindingName constraintName argumentType)
 
-mkUnknownConstructorPayloadTypeError :: SourceUnitOwner -> ResolvedName -> Diagnostic
-mkUnknownConstructorPayloadTypeError owner =
-  mkTypeErrorDiagnostic . UnknownConstructorPayloadType . renderResolvedNameIn owner
-
-mkInvalidConstructorPayloadTypeError :: SourceUnitOwner -> SignatureTypeFailure -> Diagnostic
-mkInvalidConstructorPayloadTypeError owner = mkTypeErrorDiagnostic . InvalidConstructorPayloadType owner
-
-mkMissingExplicitConstraintImplFactError :: SourceUnitOwner -> CapabilityId -> ExpressionType -> Diagnostic
-mkMissingExplicitConstraintImplFactError owner capability target =
-  mkInferenceTypeError
-    owner
-    (MissingExplicitConstraintImpl (renderCapabilityIdIn owner capability) target)
-
 mkAmbiguousConstraintError :: SourceUnitOwner -> CapabilityId -> ExpressionType -> Diagnostic
 mkAmbiguousConstraintError owner name argumentType =
   mkInferenceTypeError
     owner
     (AmbiguousClassConstraint (renderCapabilityIdIn owner name) argumentType)
 
-mkInvalidSignatureTypeError ::
-  SourceUnitOwner ->
-  Text ->
-  SourceSpan ->
-  SignaturePayloadFailure ->
-  Diagnostic
-mkInvalidSignatureTypeError owner symbol at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidSignature symbol owner failure))
-
-mkInvalidExplicitTypeApplicationArgumentError ::
-  SourceUnitOwner -> SourceSpan -> SignatureTypeFailure -> Diagnostic
-mkInvalidExplicitTypeApplicationArgumentError owner at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidExplicitTypeArgument owner failure))
-
-mkInvalidImplTargetError :: SourceUnitOwner -> SourceSpan -> SignatureTypeFailure -> Diagnostic
-mkInvalidImplTargetError owner at failure =
-  setDiagnosticPrimarySpan at (mkTypeErrorDiagnostic (InvalidImplTarget owner failure))
-
-mkInvalidCapabilityDeclarationError :: SourceSpan -> TypeErrorCause DiagnosticType -> Diagnostic
-mkInvalidCapabilityDeclarationError at = setDiagnosticPrimarySpan at . mkTypeErrorDiagnostic
-
 -- Collection uses the existing walk; validation policy does not own Check effects.
 modifyValidation :: (ValidationFacts -> ValidationFacts) -> Check ()
-modifyValidation update = lift $ lift $ lift $ State.modify $ \state ->
+modifyValidation update = lift $ RWS.modify $ \state ->
   state {checkValidation = update (checkValidation state)}
 {-# INLINE modifyValidation #-}
 

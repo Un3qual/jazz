@@ -36,6 +36,8 @@ import Jazz.Compiler.Name (NameNamespace (TypeNamespace), ResolvedName)
 import Jazz.Compiler.Operator (OperatorInfo)
 import Jazz.Compiler.SemanticDeclarations
   ( DeclarationEnvironment (..),
+    DeclarationFacts,
+    ModuleEnvironment,
     ScopeCapabilityFacts (..),
     SemanticBinding,
   )
@@ -70,14 +72,14 @@ moduleOperators names =
     ]
 
 -- Only publication constructs this association of names with closed semantics.
-data ModuleInterface = ModuleInterface ModuleNames (DeclarationEnvironment Void)
+data ModuleInterface = ModuleInterface ModuleNames ModuleEnvironment
   deriving stock (Eq, Generic, Show)
   deriving anyclass (NFData)
 
 interfaceNames :: ModuleInterface -> ModuleNames
 interfaceNames (ModuleInterface names _) = names
 
-interfaceEnvironment :: ModuleInterface -> DeclarationEnvironment Void
+interfaceEnvironment :: ModuleInterface -> ModuleEnvironment
 interfaceEnvironment (ModuleInterface _ environment) = environment
 
 interfaceCapabilities :: ModuleInterface -> ScopeCapabilityFacts
@@ -85,14 +87,15 @@ interfaceCapabilities = declarationCapabilities . interfaceEnvironment
 
 publishModuleInterface ::
   ModuleNames ->
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   ScopeCapabilityFacts ->
   (Declaration -> Either SemanticFactInvariantFailure (SemanticBinding Void)) ->
   Either SemanticFactInvariantFailure ModuleInterface
 publishModuleInterface names declarations inherited closeValue = do
   (values, types) <- foldrM collect ([], []) (Map.toList (exportTargets names))
   let selected = DeclarationEnvironment (Map.fromList values) (Map.fromList types) capabilities
-  (names, declarationValues selected, declarationDataTypes selected, owned) `deepseq`
+  -- Detach closed payloads now. Only importers need the lookup tables.
+  (names, values, types, owned) `deepseq`
     scopeImplementationIndex capabilities `seq`
       pure (ModuleInterface names selected)
   where
@@ -121,8 +124,9 @@ emptyModuleInterface = ModuleInterface mempty mempty
 
 data CompileInputs = CompileInputs
   { compileInputWarningSettings :: WarningSettings,
-    compileInputExternalUses :: Set BinderId
+    -- Nothing defers root unused warnings until graph consumers are known.
+    compileInputExternalUses :: Maybe (Set BinderId)
   }
 
 emptyCompileInputs :: WarningSettings -> CompileInputs
-emptyCompileInputs settings = CompileInputs settings Set.empty
+emptyCompileInputs settings = CompileInputs settings (Just Set.empty)

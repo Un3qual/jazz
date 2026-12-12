@@ -32,6 +32,7 @@ import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionS
 import Jazz.Compiler.SemanticDeclarations
   ( ClassMethodType (classMethodScheme),
     DeclarationEnvironment (..),
+    DeclarationFacts,
     SchemeBinder (..),
     ScopeCapabilityFacts,
     SemanticBinding (..),
@@ -119,7 +120,7 @@ inferValueUse env expression = do
   pure (target, checkedVariable node occurrence evidence)
 
 instantiateValueUse ::
-  DeclarationEnvironment free ->
+  DeclarationFacts ->
   TypeBinding ->
   Maybe (SourceSpan, SourceType) ->
   Check (ExpressionType, [TypeSchemeConstraint])

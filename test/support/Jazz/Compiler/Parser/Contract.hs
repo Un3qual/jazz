@@ -9,12 +9,13 @@ import Jazz.TestCore (resolveSourceFixture)
 import Jazz.TestHarness (NamedTest, assertRight, failTest)
 
 syntaxCases :: [Text] -> [NamedTest]
-syntaxCases = map (\source -> ("parses " <> source, assertRight "syntax" (parseSourceUnit source) (const (pure ()))))
+syntaxCases = map $ \source ->
+  ("parses " <> source, assertRight "syntax" (parseSourceUnit Nothing source) (const (pure ())))
 
 syntaxFailures :: [Text] -> [NamedTest]
 syntaxFailures = map $ \source ->
   ( "rejects syntax " <> source,
-    case parseSourceUnit source of
+    case parseSourceUnit Nothing source of
       Left _ -> pure ()
       Right _ -> failTest "malformed syntax was accepted"
   )
@@ -22,7 +23,7 @@ syntaxFailures = map $ \source ->
 semanticFailures :: [Text] -> [NamedTest]
 semanticFailures = map $ \source ->
   ( "validates " <> source,
-    assertRight "syntax must preserve semantic evidence" (parseSourceUnit source) $ \_ ->
+    assertRight "syntax must preserve semantic evidence" (parseSourceUnit Nothing source) $ \_ ->
       case resolveSourceFixture source of
         Left _ -> pure ()
         Right _ -> failTest "invalid surface program passed semantic validation"

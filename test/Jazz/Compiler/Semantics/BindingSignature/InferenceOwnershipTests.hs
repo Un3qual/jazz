@@ -28,6 +28,7 @@ import Jazz.Compiler.Identity
     SelectedOccurrence (..),
   )
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), standaloneModulePath)
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution)
 import Jazz.Compiler.Name
   ( NameNamespace (CapabilityNamespace, ValueNamespace),
     QualifiedName (..),
@@ -36,8 +37,7 @@ import Jazz.Compiler.Name
     resolvedLocalName,
   )
 import Jazz.Compiler.SemanticDeclarations
-  ( DeclarationEnvironment (..),
-    IntegerLiteralRange (..),
+  ( IntegerLiteralRange (..),
     SchemeBinder (..),
     SchemeConstraint (..),
     SchemeVariable (..),
@@ -289,7 +289,8 @@ testSchemeInstantiationReplacements = do
 
 testFreshSchemeTypeDemand :: IO ()
 testFreshSchemeTypeDemand = do
-  let scheme =
+  let scheme :: SemanticScheme Int
+      scheme =
         SemanticScheme [SchemeBinder 0 TypeKind Nothing] [] (SemanticVariable (BoundVariable 0))
       state =
         initialSolverState {solverNextTypeVar = error "fresh allocation cursor"}
@@ -428,11 +429,17 @@ testSolverResolvesLongSubstitutionChains =
         ([(typeVar, SemanticVariable (toEnum (typeVar + 1))) | typeVar <- [0 .. 62]] ++ [(63, (SemanticNumeric NumericInt64))])
 
 testSubstitutionPreservesReplacement :: IO ()
-testSubstitutionPreservesReplacement =
+testSubstitutionPreservesReplacement = do
   assertEqual
     "a replacement's variables are not substituted again"
     (SemanticFunction (SemanticTuple [SemanticVariable (1 :: Int)]) (SemanticVariable 2) :: SemanticType () Int)
     (TypeRep.substituteSemanticVariables replace (SemanticFunction (SemanticVariable 0) (SemanticVariable 1)))
+  -- The two zeros compare equal, but a substitution can observe their signs.
+  let zeros = SemanticTuple [SemanticVariable 0, SemanticVariable (-0.0)] :: SemanticType () Double
+  assertEqual
+    "substitution preserves distinguishable pair fields"
+    (SemanticTuple [SemanticVariable False, SemanticVariable True])
+    (TypeRep.substituteSemanticVariables (SemanticVariable . isNegativeZero) zeros)
   where
     replace 0 = SemanticTuple [SemanticVariable 1]
     replace variable = SemanticVariable (variable + 1)
@@ -506,9 +513,12 @@ testSolverPreservesBindingConstraints = do
     numericState =
       recordIntegerLiteral (pointSpan 1 1) 0 1 initialSolverState
 
+signatureNames :: NameResolution
+signatureNames = fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty
+
 testSignatureInstantiationAllocatesOrderedVariables :: IO ()
 testSignatureInstantiationAllocatesOrderedVariables =
-  case checkSignature (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty) (DeclarationEnvironment mempty mempty mempty) "signature" payload initialSolverState of
+  case checkSignature signatureNames mempty "signature" payload initialSolverState of
     (Left _, _) -> failTest "expected signature payload normalization"
     (Right normalized, _) -> do
       case signatureType normalized of
@@ -523,13 +533,13 @@ testSignatureInstantiationAllocatesOrderedVariables =
 
 testRejectedSignaturePreservesSolverState :: IO ()
 testRejectedSignaturePreservesSolverState =
-  case checkSignature (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty) (DeclarationEnvironment mempty mempty mempty) "signature" payload initialSolverState of
+  case checkSignature signatureNames mempty "signature" payload initialSolverState of
     (Left _, nextState) -> do
       assertEqual "rollback allocation" 0 (solverNextTypeVar nextState)
       assertEqual "rollback substitutions" IntMap.empty (solverSubstitution nextState)
       case checkSignature
-        (fixtureNames (StandaloneSourceUnit standaloneModulePath) mempty)
-        (DeclarationEnvironment mempty mempty mempty)
+        signatureNames
+        mempty
         "signature"
         (TypeRep.SignatureType (SemanticList (TypeRep.SemanticNumeric TypeRep.NumericInt64)))
         nextState of

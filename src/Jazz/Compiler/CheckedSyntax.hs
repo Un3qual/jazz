@@ -9,7 +9,8 @@ import Data.List.NonEmpty (NonEmpty)
 import Jazz.Compiler.AST (ScopeAction)
 import Jazz.Compiler.Diagnostics (SourceSpan)
 import Jazz.Compiler.Identity
-import Jazz.Compiler.Literal (Literal, PatternLiteral)
+import Jazz.Compiler.Literal (Literal)
+import Jazz.Compiler.MatchPattern (MatchPattern)
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
 import Jazz.Compiler.Name (ResolvedName)
 import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId, EvidenceTerm)
@@ -38,16 +39,7 @@ data CheckedParameter = CheckedParameter
 
 data CheckedRow = CheckedRow (NonEmpty CheckedPattern) (Maybe CheckedExpr) !CheckedExpr
 
-data CheckedPattern
-  = CheckedWildcard
-  | CheckedVariable BinderId
-  | CheckedPatternLiteral PatternLiteral
-  | CheckedConstructor ResolvedName [CheckedPattern]
-  | CheckedPatternList [CheckedPattern]
-  | CheckedCons CheckedPattern CheckedPattern
-  | CheckedPatternTuple [CheckedPattern]
-  | CheckedAs BinderId CheckedPattern
-  | CheckedOr [CheckedPattern]
+type CheckedPattern = MatchPattern BinderId
 
 data CheckedBinding = CheckedBinding
   { checkedBinder :: BinderId,

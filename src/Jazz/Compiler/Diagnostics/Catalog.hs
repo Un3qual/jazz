@@ -120,7 +120,7 @@ diagnosticCodeText :: DiagnosticCode -> Text
 diagnosticCodeText code =
   case code of
     NativeErrorCode nativeCode -> Text.pack (show nativeCode)
-    ConfigurableWarningCode category -> formatCode 'W' (warningCategoryCodeNumber category)
+    ConfigurableWarningCode category -> warningCodeText category
 
 diagnosticCodeWarningCategory :: DiagnosticCode -> Maybe WarningCategory
 diagnosticCodeWarningCategory code = case code of
@@ -129,11 +129,11 @@ diagnosticCodeWarningCategory code = case code of
 
 -- Warning codes are a published compatibility contract and therefore remain
 -- independent of constructor order.
-warningCategoryCodeNumber :: WarningCategory -> Int
-warningCategoryCodeNumber category =
+warningCodeText :: WarningCategory -> Text
+warningCodeText category =
   case category of
-    ShadowingOuterScope -> 2
-    UnusedBinding -> 3
+    ShadowingOuterScope -> "W0002"
+    UnusedBinding -> "W0003"
 
 errorCode :: ErrorCode -> DiagnosticCode
 errorCode = NativeErrorCode
@@ -158,8 +158,3 @@ lookupWarningCategory rawToken =
     ]
   where
     normalizedToken = Text.toLower (Text.strip rawToken)
-
-formatCode :: Char -> Int -> Text
-formatCode prefix number =
-  Text.singleton prefix
-    <> Text.justifyRight 4 '0' (Text.pack (show number))

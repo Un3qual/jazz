@@ -59,11 +59,10 @@ import Jazz.Compiler.Name
     identifierText,
     mkIdentifier,
   )
-import Jazz.Compiler.Parser (parseSourceUnit)
 import Jazz.Compiler.Prelude (PreludeSource (PreludeAbsent))
 import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceSpan (pointSpan, qualifySourceSpan, rangeSpan)
-import Jazz.Compiler.SourceUnit (SourceUnit, prepareSourceUnit, sourceUnitImports)
+import Jazz.Compiler.SourceUnit (SourceInput (ModuleInput), prepareSource, sourceUnitImports)
 import Jazz.TestCore (inventoryFixture, resolveModuleFixture)
 import Jazz.TestHarness
   ( NamedTest,
@@ -126,6 +125,12 @@ buildTestModules config sources =
   buildTestProgram
     config
     (\path -> pure (maybe SourceMissing SourceLoaded (Map.lookup path sources)))
+
+buildApp :: Map.Map FilePath Text -> IO (Either Diagnostic CompiledProgram)
+buildApp sources = buildTestModules testResolverConfig sources ["App", "Main"]
+
+assertAppLoads :: Text -> Map.Map FilePath Text -> [[Text]] -> IO ()
+assertAppLoads label sources = assertLoadedModules label testResolverConfig sources ["App", "Main"]
 
 assertBuildRight :: Text -> IO (Either Diagnostic CompiledProgram) -> (CompiledProgram -> IO ()) -> IO ()
 assertBuildRight label compilation check = compilation >>= \result -> assertRight label result check
@@ -314,23 +319,6 @@ testModuleReadFailure = do
     load "other/Dependency.jz" = pure (SourceReadFailed "permission denied")
     load _ = pure SourceMissing
 
-prepareImportFixture :: [Text] -> Text -> IO SourceUnit
-prepareImportFixture path source =
-  case parseSourceUnit source of
-    Left diagnostic -> failTest ("invariant fixture parse failed: " <> renderDiagnostic diagnostic)
-    Right surface ->
-      case NonEmpty.nonEmpty (map mkIdentifier path) of
-        Nothing -> failTest "invariant fixture module path must be nonempty"
-        Just pathSegments ->
-          case prepareSourceUnit
-            ( moduleIdentity
-                (mkModulePath pathSegments)
-                (mkSourceFile (Text.unpack (Text.intercalate "/" path) <> ".jz"))
-            )
-            surface of
-            Left diagnostic -> failTest ("invariant fixture lowering failed: " <> renderDiagnostic diagnostic)
-            Right resolvedModule -> pure resolvedModule
-
 testResolvedModuleCarriesExplicitPublicInventory :: IO ()
 testResolvedModuleCarriesExplicitPublicInventory = do
   let resolvedModule = inspectResolved sources [] "Lib::Value"
@@ -450,9 +438,9 @@ testNamespaceAwareExportsSelectExactEntries = do
 testNamespaceAwareExportsRejectWrongNamespace :: IO ()
 testNamespaceAwareExportsRejectWrongNamespace = do
   result <-
-    buildTestProgram
+    buildTestModules
       testResolverConfig
-      lookupSource
+      sources
       ["Lib", "Token"]
   assertLeftDiagnosticCodeAndContains
     "wrong namespace module export"
@@ -468,14 +456,13 @@ testNamespaceAwareExportsRejectWrongNamespace = do
         data Box = Token.
         }
         """
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testNamespaceAwareExportDiagnosticRendersEmptyInventory :: IO ()
 testNamespaceAwareExportDiagnosticRendersEmptyInventory = do
   result <-
-    buildTestProgram
+    buildTestModules
       testResolverConfig
-      lookupSource
+      sources
       ["Lib", "Empty"]
   assertLeftDiagnosticCodeAndContains
     "empty namespace-aware module export inventory"
@@ -491,7 +478,6 @@ testNamespaceAwareExportDiagnosticRendersEmptyInventory = do
         0.
         }
         """
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testQualifiedLookupHints :: IO ()
 testQualifiedLookupHints = do
@@ -541,7 +527,7 @@ testGroupedTypeExportsExpandFlatInventory = do
 
 testGroupedTypeExportsRejectUnknownType :: IO ()
 testGroupedTypeExportsRejectUnknownType = do
-  result <- buildTestProgram testResolverConfig lookupSource ["Lib", "Types"]
+  result <- buildTestModules testResolverConfig sources ["Lib", "Types"]
   assertLeftDiagnosticCodeAndContains
     "unknown grouped type"
     "E4015"
@@ -555,11 +541,10 @@ testGroupedTypeExportsRejectUnknownType = do
     result
   where
     sources = Map.singleton "src/Lib/Types.jz" "module Lib::Types (type Missing(..)) { data Present = Present. }"
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testGroupedTypeExportsRejectUnknownConstructor :: IO ()
 testGroupedTypeExportsRejectUnknownConstructor = do
-  result <- buildTestProgram testResolverConfig lookupSource ["Lib", "Types"]
+  result <- buildTestModules testResolverConfig sources ["Lib", "Types"]
   assertLeftDiagnosticCodeAndContains
     "unknown grouped constructor"
     "E4015"
@@ -573,11 +558,10 @@ testGroupedTypeExportsRejectUnknownConstructor = do
     result
   where
     sources = Map.singleton "src/Lib/Types.jz" "module Lib::Types (type Choice(Missing)) { data Choice = Present. }"
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testGroupedTypeExportsRejectWrongOwner :: IO ()
 testGroupedTypeExportsRejectWrongOwner = do
-  result <- buildTestProgram testResolverConfig lookupSource ["Lib", "Types"]
+  result <- buildTestModules testResolverConfig sources ["Lib", "Types"]
   assertLeftDiagnosticCodeAndContains
     "wrong-owner grouped constructor"
     "E4015"
@@ -591,11 +575,10 @@ testGroupedTypeExportsRejectWrongOwner = do
     result
   where
     sources = Map.singleton "src/Lib/Types.jz" "module Lib::Types (type Left(RightC)) { data Left = LeftC. data Right = RightC. }"
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testGroupedTypeExportsRejectImportedConstructor :: IO ()
 testGroupedTypeExportsRejectImportedConstructor = do
-  result <- buildTestProgram testResolverConfig lookupSource ["Lib", "Wrapper"]
+  result <- buildTestModules testResolverConfig sources ["Lib", "Wrapper"]
   assertLeftDiagnosticCodeAndContains
     "imported grouped constructor"
     "E4015"
@@ -613,11 +596,10 @@ testGroupedTypeExportsRejectImportedConstructor = do
         [ ("src/Lib/Wrapper.jz", "module Lib::Wrapper (type Local(Origin)) { import Lib::Origin. data Local = Local. }"),
           ("src/Lib/Origin.jz", "module Lib::Origin { data Origin = Origin. }")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testExplicitExportsKeepPrivateLocalsUsable :: IO ()
 testExplicitExportsKeepPrivateLocalsUsable = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertRight "private local remains resolvable" result (const (pure ()))
   where
     sources =
@@ -639,11 +621,10 @@ testExplicitExportsKeepPrivateLocalsUsable = do
             """
           )
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testRejectsUnknownModuleExport :: IO ()
 testRejectsUnknownModuleExport = do
-  result <- buildTestProgram testResolverConfig lookupSource ["Lib", "Value"]
+  result <- buildTestModules testResolverConfig sources ["Lib", "Value"]
   assertLeftDiagnosticCodeAndContains
     "unknown module export"
     "E4015"
@@ -664,7 +645,6 @@ testRejectsUnknownModuleExport = do
         answer = 1.
         }
         """
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testSelectsImportedModuleExport :: IO ()
 testSelectsImportedModuleExport = do
@@ -696,7 +676,7 @@ testSelectsImportedModuleExport = do
 
 testExplicitImportRejectsPrivateModuleBinding :: IO ()
 testExplicitImportRejectsPrivateModuleBinding = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertLeftDiagnosticCodeAndContains
     "private explicit import"
     "E4007"
@@ -722,7 +702,6 @@ testExplicitImportRejectsPrivateModuleBinding = do
             """
           )
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 sharedCycleSourceFiles :: Map.Map FilePath Text
 sharedCycleSourceFiles =
@@ -807,14 +786,8 @@ testParseModulePathContinuations =
 
 testPreservesExactModulePathSegments :: IO ()
 testPreservesExactModulePathSegments =
-  assertLoadedModules
-    "case-distinct module paths resolve independently"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "case-distinct module paths resolve independently" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -887,14 +860,8 @@ testSourceLoadingStopsAtDependencyFailure = do
 
 testResolveDependencyGraph :: IO ()
 testResolveDependencyGraph =
-  assertLoadedModules
-    "resolve graph"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "resolve graph" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -914,17 +881,17 @@ testResolveDependencyGraph =
 
 testPreservesDeclaredImportsAndDependencyOrder :: IO ()
 testPreservesDeclaredImportsAndDependencyOrder = do
-  lowered <- prepareImportFixture ["App", "Main"] mainSource
+  let identity = moduleIdentity (mkModulePath ("App" :| ["Main"])) (mkSourceFile "App/Main.jz")
+  lowered <- either (failTest . renderDiagnostic) pure (prepareSource (ModuleInput identity) mainSource)
   assertEqual
     "declared imports preserve source spans, aliases, duplicates and selector order"
     expectedImports
     (map declaredImportSummary (sourceUnitImports lowered))
   assertBuildRight
     "checked dependencies resolve"
-    (buildTestModules config sourceFiles ["App", "Main"])
+    (buildApp sourceFiles)
     (const (pure ()))
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     mainSource =
       """
       module App::Main {
@@ -971,14 +938,8 @@ testPreservesDeclaredImportsAndDependencyOrder = do
 
 testResolveImportsInStructuralPathOrder :: IO ()
 testResolveImportsInStructuralPathOrder =
-  assertLoadedModules
-    "reverse source imports resolve lexically"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "reverse source imports resolve lexically" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1001,14 +962,8 @@ testResolveImportsInStructuralPathOrder =
 
 testCollapsesDuplicateImports :: IO ()
 testCollapsesDuplicateImports =
-  assertLoadedModules
-    "duplicate imports collapse"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "duplicate imports collapse" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1029,14 +984,8 @@ testCollapsesDuplicateImports =
 
 testReusesAlreadyResolvedModuleAcrossBranches :: IO ()
 testReusesAlreadyResolvedModuleAcrossBranches =
-  assertLoadedModules
-    "shared dependency is reused"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "shared dependency is reused" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1075,14 +1024,8 @@ testReusesAlreadyResolvedModuleAcrossBranches =
 
 testAcceptsMatchingModuleDeclaration :: IO ()
 testAcceptsMatchingModuleDeclaration =
-  assertLoadedModules
-    "matching declaration is accepted"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "matching declaration is accepted" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1179,12 +1122,11 @@ testDeduplicatesEquivalentRoots =
 
 testReportsUnresolvedImport :: IO ()
 testReportsUnresolvedImport = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "unresolved code" "E4001" result
   assertLeftContains "unresolved module" "Missing::Thing" result
   assertLeftContains "importer context" "App::Main" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1222,7 +1164,7 @@ testReportsAmbiguousImport = do
 
 testReportsCycle :: IO ()
 testReportsCycle = do
-  result <- buildTestModules config sourceFiles ["A", "One"]
+  result <- buildTestModules testResolverConfig sourceFiles ["A", "One"]
   assertLeftContains "cycle code" "E4003" result
   assertLeftContains "cycle trace" "A::One -> B::Two -> A::One" result
   case result of
@@ -1233,12 +1175,11 @@ testReportsCycle = do
         (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected cycle diagnostic"
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles = sharedCycleSourceFiles
 
 testLongCycleLabelOrder :: IO ()
 testLongCycleLabelOrder = do
-  result <- buildTestModules config sourceFiles ["A", "One"]
+  result <- buildTestModules testResolverConfig sourceFiles ["A", "One"]
   case result of
     Left diagnostic -> do
       assertContains "long cycle trace" "A::One -> B::Two -> C::Three -> A::One" (diagnosticSummary diagnostic)
@@ -1252,7 +1193,6 @@ testLongCycleLabelOrder = do
         (map labelSpan (diagnosticSecondaryLabels diagnostic))
     Right _ -> failTest "expected long cycle diagnostic"
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     at path = qualifySourceSpan path (rangeSpan 2 1 2 7)
     sourceFiles =
       Map.fromList
@@ -1263,12 +1203,11 @@ testLongCycleLabelOrder = do
 
 testReportsNestedCycleMinimalTrace :: IO ()
 testReportsNestedCycleMinimalTrace = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "nested cycle code" "E4003" result
   assertLeftContains "nested cycle trace" "A::One -> B::Two -> A::One" result
   assertLeftDiagnosticNotContains "nested cycle excludes entry" "App::Main" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.insert
         "src/App/Main.jz"
@@ -1282,11 +1221,10 @@ testReportsNestedCycleMinimalTrace = do
 
 testReportsImportedModuleParseFailure :: IO ()
 testReportsImportedModuleParseFailure = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "parse failure code" "E4004" result
   assertLeftContains "parse failure path" "src/Lib/Util.jz" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1302,7 +1240,7 @@ testReportsImportedModuleParseFailure = do
 
 testModuleLexerFailureRetainsStructuredDetail :: IO ()
 testModuleLexerFailureRetainsStructuredDetail = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   case result of
     Left diagnostic -> do
       assertEqual "module lexer failure code" "E4004" (diagnosticCodeText (diagnosticCode diagnostic))
@@ -1313,7 +1251,6 @@ testModuleLexerFailureRetainsStructuredDetail = do
       assertLeftContains "module lexer original detail" "unterminated text literal" result
     Right modules -> failTest ("expected module lexer failure, got " <> Text.pack (show modules))
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1329,7 +1266,7 @@ testModuleLexerFailureRetainsStructuredDetail = do
 
 testImplMethodRejectsHiddenUnqualifiedReference :: IO ()
 testImplMethodRejectsHiddenUnqualifiedReference = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertLeftDiagnosticCodeAndContains
     "implementation method hidden unqualified reference"
     "E4011"
@@ -1350,11 +1287,10 @@ testImplMethodRejectsHiddenUnqualifiedReference = do
           ),
           ("src/Lib/Value.jz", "module Lib::Value { helper = 41. answer = 1. }")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testImplMethodRejectsHiddenQualifiedReference :: IO ()
 testImplMethodRejectsHiddenQualifiedReference = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertLeftDiagnosticCodeAndContains
     "implementation method hidden qualified reference"
     "E4014"
@@ -1375,16 +1311,14 @@ testImplMethodRejectsHiddenQualifiedReference = do
           ),
           ("src/Lib/Value.jz", "module Lib::Value (answer) { helper = 41. answer = 1. }")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testReportsModuleDeclarationMismatch :: IO ()
 testReportsModuleDeclarationMismatch = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "mismatch code" "E4006" result
   assertLeftContains "declared module name" "Wrong::Name" result
   assertLeftContains "expected module name" "App::Main" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1398,12 +1332,11 @@ testReportsModuleDeclarationMismatch = do
 
 testReportsNestedModuleDeclarationParseFailure :: IO ()
 testReportsNestedModuleDeclarationParseFailure = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "nested module parse failure code" "E4004" result
   assertLeftContains "nested module parse failure path" "src/App/Main.jz" result
   assertLeftContains "nested module parse failure text" "found 'module'" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1419,14 +1352,8 @@ testReportsNestedModuleDeclarationParseFailure = do
 
 testAcceptsValidImportSymbolList :: IO ()
 testAcceptsValidImportSymbolList =
-  assertLoadedModules
-    "valid import symbol list resolves"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "valid import symbol list resolves" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1453,14 +1380,8 @@ testAcceptsValidImportSymbolList =
 
 testAcceptsDataConstructorImportSymbolList :: IO ()
 testAcceptsDataConstructorImportSymbolList =
-  assertLoadedModules
-    "data constructor import symbol list resolves"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "data constructor import symbol list resolves" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1480,14 +1401,8 @@ testAcceptsDataConstructorImportSymbolList =
 
 testAcceptsTypeApplicationsWhileCollectingModuleReferences :: IO ()
 testAcceptsTypeApplicationsWhileCollectingModuleReferences =
-  assertLoadedModules
-    "type applications in module reference collection"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "type applications in module reference collection" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1514,14 +1429,8 @@ testAcceptsTypeApplicationsWhileCollectingModuleReferences =
 
 testAcceptsBareImportUnqualifiedExport :: IO ()
 testAcceptsBareImportUnqualifiedExport =
-  assertLoadedModules
-    "bare import makes exports visible"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "bare import makes exports visible" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1548,14 +1457,8 @@ testAcceptsBareImportUnqualifiedExport =
 
 testAcceptsLocalBindingOverHiddenExplicitImport :: IO ()
 testAcceptsLocalBindingOverHiddenExplicitImport =
-  assertLoadedModules
-    "local binding shadows hidden import export"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "local binding shadows hidden import export" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1583,7 +1486,7 @@ testAcceptsLocalBindingOverHiddenExplicitImport =
 
 testReportsMissingImportSymbol :: IO ()
 testReportsMissingImportSymbol = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "missing symbol code" "E4007" result
   assertLeftContains "missing symbol text" "subtract" result
   assertLeftContains "imported module context" "Lib::Math" result
@@ -1595,7 +1498,6 @@ testReportsMissingImportSymbol = do
     (Just "subtract")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1611,7 +1513,7 @@ testReportsMissingImportSymbol = do
 
 testReportsHiddenExplicitImportValueReference :: IO ()
 testReportsHiddenExplicitImportValueReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "explicit hidden value code" "E4011" result
   assertLeftContains "hidden value text" "subtract" result
   assertLeftContains "imported module context" "Lib::Math" result
@@ -1623,7 +1525,6 @@ testReportsHiddenExplicitImportValueReference = do
     (Just "subtract")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1646,7 +1547,7 @@ testReportsHiddenExplicitImportValueReference = do
 
 testReportsImportSymbolCollision :: IO ()
 testReportsImportSymbolCollision = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "symbol collision code" "E4008" result
   assertLeftContains "symbol collision text" "symbol 'map'" result
   assertLeftContains "first module context" "A::Ops" result
@@ -1659,7 +1560,6 @@ testReportsImportSymbolCollision = do
     (Just "map")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1693,7 +1593,7 @@ testReportsBareImportSymbolCollision = do
     """
   where
     assertCollision label importerSource = do
-      result <- buildTestModules config (sourceFiles importerSource) ["App", "Main"]
+      result <- buildTestModules testResolverConfig (sourceFiles importerSource) ["App", "Main"]
       assertLeftContains (label <> " collision code") "E4008" result
       assertLeftContains (label <> " collision symbol") "symbol 'map'" result
       assertLeftDiagnosticMetadata
@@ -1703,7 +1603,6 @@ testReportsBareImportSymbolCollision = do
         (Just "map")
         result
 
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles importerSource =
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main {\n" <> importerSource <> "\n}"),
@@ -1713,7 +1612,7 @@ testReportsBareImportSymbolCollision = do
 
 testReportsMixedImportSymbolCollision :: IO ()
 testReportsMixedImportSymbolCollision = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "mixed collision code" "E4008" result
   assertLeftContains "mixed collision symbol" "symbol 'map'" result
   assertLeftDiagnosticMetadata
@@ -1723,7 +1622,6 @@ testReportsMixedImportSymbolCollision = do
     (Just "map")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1741,7 +1639,7 @@ testReportsMixedImportSymbolCollision = do
 
 testReportsImportAliasCollision :: IO ()
 testReportsImportAliasCollision = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "alias collision code" "E4009" result
   assertLeftContains "alias collision text" "alias collision" result
   assertLeftContains "first module context" "A::Ops" result
@@ -1754,7 +1652,6 @@ testReportsImportAliasCollision = do
     (Just "Ops")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1772,7 +1669,7 @@ testReportsImportAliasCollision = do
 
 testReportsHiddenExplicitImportConstructorPatternReference :: IO ()
 testReportsHiddenExplicitImportConstructorPatternReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "explicit hidden constructor code" "E4011" result
   assertLeftContains "hidden constructor text" "Just" result
   assertLeftContains "imported module context" "Lib::Maybe" result
@@ -1784,7 +1681,6 @@ testReportsHiddenExplicitImportConstructorPatternReference = do
     (Just "Just")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1800,7 +1696,7 @@ testReportsHiddenExplicitImportConstructorPatternReference = do
 
 testReportsUnqualifiedAliasImportReference :: IO ()
 testReportsUnqualifiedAliasImportReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "alias visibility code" "E4012" result
   assertLeftContains "hidden symbol text" "subtract" result
   assertLeftContains "imported module context" "Lib::Math" result
@@ -1813,7 +1709,6 @@ testReportsUnqualifiedAliasImportReference = do
     (Just "subtract")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1836,7 +1731,7 @@ testReportsUnqualifiedAliasImportReference = do
 
 testReportsHiddenAliasImportConstructorPatternReference :: IO ()
 testReportsHiddenAliasImportConstructorPatternReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "alias hidden constructor code" "E4012" result
   assertLeftContains "hidden constructor text" "Just" result
   assertLeftContains "imported module context" "Lib::Maybe" result
@@ -1849,7 +1744,6 @@ testReportsHiddenAliasImportConstructorPatternReference = do
     (Just "Just")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1865,10 +1759,9 @@ testReportsHiddenAliasImportConstructorPatternReference = do
 
 testRejectsQualifiedAliasReferenceBeforeImport :: IO ()
 testRejectsQualifiedAliasReferenceBeforeImport = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "imports must precede module statements" "E4004" result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ("src/App/Main.jz", "module App::Main {\nmain = Math::subtract.\nimport Lib::Math as Math.\n}"),
@@ -1877,14 +1770,8 @@ testRejectsQualifiedAliasReferenceBeforeImport = do
 
 testAcceptsLocalBindingSharingAliasName :: IO ()
 testAcceptsLocalBindingSharingAliasName =
-  assertLoadedModules
-    "local binding does not shadow qualified alias"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "local binding does not shadow qualified alias" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1912,14 +1799,8 @@ testAcceptsLocalBindingSharingAliasName =
 
 testAcceptsQualifiedAliasImportReference :: IO ()
 testAcceptsQualifiedAliasImportReference =
-  assertLoadedModules
-    "qualified alias import reference resolves"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "qualified alias import reference resolves" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1946,14 +1827,8 @@ testAcceptsQualifiedAliasImportReference =
 
 testAcceptsQualifiedAliasDataConstructorReference :: IO ()
 testAcceptsQualifiedAliasDataConstructorReference =
-  assertLoadedModules
-    "qualified alias data constructor reference resolves"
-    config
-    sourceFiles
-    ["App", "Main"]
-    expectedModules
+  assertAppLoads "qualified alias data constructor reference resolves" sourceFiles expectedModules
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -1973,7 +1848,7 @@ testAcceptsQualifiedAliasDataConstructorReference =
 
 testReportsUnknownQualifiedAliasReference :: IO ()
 testReportsUnknownQualifiedAliasReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "unknown alias code" "E4013" result
   assertLeftContains "unknown alias text" "Math" result
   assertLeftContains "referenced symbol text" "subtract" result
@@ -1985,14 +1860,13 @@ testReportsUnknownQualifiedAliasReference = do
     (Just "Math")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [("src/App/Main.jz", "module App::Main {\nmain = Math::subtract.\n}")]
 
 testReportsStandaloneUnknownQualifiedAliasReference :: IO ()
 testReportsStandaloneUnknownQualifiedAliasReference = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "standalone unknown alias code" "E4013" result
   assertLeftContains "standalone unknown alias text" "Math" result
   assertLeftContains "standalone referenced symbol text" "subtract" result
@@ -2004,14 +1878,13 @@ testReportsStandaloneUnknownQualifiedAliasReference = do
     (Just "Math")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [("src/App/Main.jz", "module App::Main {\nMath::subtract.\n}")]
 
 testReportsMissingQualifiedAliasExport :: IO ()
 testReportsMissingQualifiedAliasExport = do
-  result <- buildTestModules config sourceFiles ["App", "Main"]
+  result <- buildApp sourceFiles
   assertLeftContains "missing qualified alias code" "E4014" result
   assertLeftContains "missing symbol text" "subtract" result
   assertLeftContains "imported module context" "Lib::Math" result
@@ -2024,7 +1897,6 @@ testReportsMissingQualifiedAliasExport = do
     (Just "subtract")
     result
   where
-    config = ModuleResolutionConfig {moduleRoots = ["src"], moduleExtension = ".jz"}
     sourceFiles =
       Map.fromList
         [ ( "src/App/Main.jz",
@@ -2047,7 +1919,7 @@ testResolverConfig =
 
 testAcceptsExplicitClassImportSymbol :: IO ()
 testAcceptsExplicitClassImportSymbol = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertRight "explicit class import" result (const (pure ()))
   where
     sources =
@@ -2070,11 +1942,10 @@ testAcceptsExplicitClassImportSymbol = do
             """
           )
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testAcceptsTypeOnlyImportSymbol :: IO ()
 testAcceptsTypeOnlyImportSymbol = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertRight "type-only import" result (const (pure ()))
   where
     sources =
@@ -2089,11 +1960,10 @@ testAcceptsTypeOnlyImportSymbol = do
           ),
           ("src/Lib/Types.jz", "module Lib::Types {\ndata Optional a = Some a | None.\n}")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testReportsClassImportCollision :: IO ()
 testReportsClassImportCollision = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertLeftDiagnosticCodeAndContains
     "class import collision"
     "E4008"
@@ -2114,11 +1984,10 @@ testReportsClassImportCollision = do
           ("src/A/Facts.jz", "module A::Facts {\nclass Equatable(a) { }.\n}"),
           ("src/B/Facts.jz", "module B::Facts {\nclass Equatable(a) { }.\n}")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testReportsTypeImportCollision :: IO ()
 testReportsTypeImportCollision = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertLeftDiagnosticCodeAndContains
     "type import collision"
     "E4008"
@@ -2140,11 +2009,10 @@ testReportsTypeImportCollision = do
           ("src/A/Types.jz", "module A::Types {\ndata Box a = ABox a.\n}"),
           ("src/B/Types.jz", "module B::Types {\ndata Box a = BBox a.\n}")
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 testKeepsRepeatedClassImportsIdempotent :: IO ()
 testKeepsRepeatedClassImportsIdempotent = do
-  result <- buildTestProgram testResolverConfig lookupSource ["App", "Main"]
+  result <- buildApp sources
   assertRight "repeated class import" result (const (pure ()))
   where
     sources =
@@ -2168,7 +2036,6 @@ testKeepsRepeatedClassImportsIdempotent = do
             """
           )
         ]
-    lookupSource path = pure (maybe SourceMissing SourceLoaded $ Map.lookup path sources)
 
 assertLeftDiagnosticMetadata ::
   (Show a) =>
@@ -2227,7 +2094,7 @@ testFacadeConstructorViews =
           narrow = inspectResolved sources [original] "Lib::Narrow"
           other = inspectResolved sources [original] "Lib::Other"
           entry = inspectResolved sources [original, narrow, other] "App::Main"
-      result <- buildTestModules testResolverConfig sources ["App", "Main"]
+      result <- buildApp sources
       assertRight "facade view compilation" result (const (pure ()))
       assertEqual
         "visible constructor subset"
@@ -2323,7 +2190,7 @@ testFacadeSelectorVisibility =
               [ ("src/Lib/Base.jz", "module Lib::Base (value answer, type T) { answer = 1. private = 2. data T = Hidden. }"),
                 ("src/App/Main.jz", "module App::Main (\nvalue A::answer,\n" <> selector <> "\n) { import Lib::Base as A. }")
               ]
-      result <- buildTestModules testResolverConfig sources ["App", "Main"]
+      result <- buildApp sources
       assertLeftDiagnosticCodeAndContains "private or wrong-namespace selector" "E4015" subject result
       assertLeftDiagnosticMetadata "invalid selector location" (Just spanValue) Nothing (Just subject) result
 
@@ -2331,7 +2198,7 @@ testFacadeSelectorVisibility =
 -- of term-resolution errors, whose relative diagnostic order is not a contract.
 testQualifiedTypeError :: IO ()
 testQualifiedTypeError = do
-  result <- buildTestModules testResolverConfig sources ["App", "Main"]
+  result <- buildApp sources
   assertLeftContains "qualified type reference" "E4013" result
   assertLeftDiagnosticMetadata
     "qualified type reference"

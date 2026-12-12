@@ -7,9 +7,12 @@ module Jazz.Compiler.Semantics.PrimitiveSemantics.NumericConversions
   )
 where
 
-import Data.Maybe (maybeToList)
 import qualified Data.Text as Text
+import Jazz.Compiler.AST (Expr (ELit), ParsedSource (..), Statement (SExpr))
+import Jazz.Compiler.Checking (checkResolvedModule)
+import Jazz.Compiler.Checking.Result (checkDiagnostics)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
+import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver
   ( CompilerOptions (..),
     PreludeSource (..),
@@ -27,6 +30,7 @@ import Jazz.Compiler.FractionalLiteral
   )
 import Jazz.Compiler.Literal (mkFloatLiteral)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
+import Jazz.Compiler.Modules.Interface (emptyCompileInputs)
 import Jazz.Compiler.Parser (parseSourceUnit)
 import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
@@ -35,15 +39,15 @@ import Jazz.Compiler.Semantics.PrimitiveSemantics.Shared
     assertCompiles,
     assertCompilesWithBundledPrelude,
   )
-import Jazz.Compiler.TypeInference.Computation (floatLiteralDiagnostic)
-import Jazz.Compiler.TypeRepresentation
-  ( NumericType (..),
-  )
+import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.Compiler.TypeRepresentation (NumericType (NumericFloat16))
+import Jazz.TestCore (resolveFixture)
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
     assertEqual,
     assertRight,
+    assertSingleDiagnosticCode,
     assertSingleDiagnosticContains,
   )
 
@@ -90,8 +94,8 @@ numericConversionTests =
     ("source pipeline rejects out-of-range float-target literal conversions", testSourcePipelineRejectsOutOfRangeFloatTargetLiteralConversions),
     ("source pipeline rejects source-exact float-target literal overflow", testSourcePipelineRejectsSourceExactFloatTargetLiteralOverflow),
     ("source pipeline rejects suffixed fractional literal target overflow", testSourcePipelineRejectsSuffixedFractionalLiteralTargetOverflow),
-    ("source pipeline rejects source-exact negative float-target literal overflow", testSourcePipelineRejectsSourceExactNegativeFloatTargetLiteralOverflow),
-    ("core pipeline rejects targeted Float64 fractional literal overflow", testCorePipelineRejectsTargetedFloat64FractionalLiteralOverflow),
+    ("Float16 overflow is checked before subtraction and rounding", testNegativeFloat16Overflow),
+    ("Float64 literals respect the exact finite boundary", testFloat64LiteralBoundary),
     ("source pipeline types dollar-applied conversions as ordinary calls", testSourcePipelineTypesDollarAppliedConversions),
     ("conversion aliases and unexecuted branches use runtime checks", testSourcePipelineChecksAliasesAndUnexecutedConversions),
     ("source pipeline ignores conversion literal checks for shadowed names", testSourcePipelineIgnoresConversionLiteralChecksForShadowedNames),
@@ -656,7 +660,7 @@ testSourcePipelineAcceptsDefaultPreludeConversionAliases =
 testUnrepresentableFractionalLiteral :: IO ()
 testUnrepresentableFractionalLiteral = do
   let source = "1" <> Text.replicate 400 "0" <> ".125."
-  assertRight "exact numeric syntax" (parseSourceUnit source) (const (pure ()))
+  assertRight "exact numeric syntax" (parseSourceUnit Nothing source) (const (pure ()))
   assertCompileError (Text.unpack source) "unrepresentable Float64 literal" "E2006"
 
 testSourcePipelineRejectsOutOfRangeFloatTargetLiteralConversions :: IO ()
@@ -700,28 +704,27 @@ testSourcePipelineRejectsSuffixedFractionalLiteralTargetOverflow =
     "suffixed Float16 literal target overflow"
     "E2006"
 
-testSourcePipelineRejectsSourceExactNegativeFloatTargetLiteralOverflow :: IO ()
-testSourcePipelineRejectsSourceExactNegativeFloatTargetLiteralOverflow =
-  assertSingleDiagnosticContains
-    "source-exact negative float-target literal overflow"
+testNegativeFloat16Overflow :: IO ()
+testNegativeFloat16Overflow = do
+  assertCompileError
+    "0.0f16 - 65504.000000000000000001f16."
+    "out-of-range Float16 operand"
     "E2006"
-    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral (-65504.0) literalExact NumericFloat16)))
-  where
-    literalExact = fractionalLiteralToRational (mkFractionalLiteralSource (-65504) 1 18)
+  -- Source spells negatives with subtraction. Start at the parsed tree to
+  -- exercise the checker's negative bound with a genuinely signed literal.
+  let at = pointSpan 1 1
+      exact = fractionalLiteralToRational (mkFractionalLiteralSource (-65504) 1 18)
+      expression = ELit at (mkFloatLiteral exact NumericFloat16)
+      resolved = resolveFixture (ParsedSource at Nothing [] [SExpr at expression])
+      result = checkResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved
+  assertSingleDiagnosticCode "negative Float16 literal" "E2006" (checkDiagnostics result)
 
-testCorePipelineRejectsTargetedFloat64FractionalLiteralOverflow :: IO ()
-testCorePipelineRejectsTargetedFloat64FractionalLiteralOverflow =
-  assertSingleDiagnosticContains
-    "targeted Float64 fractional literal overflow"
-    "E2006"
-    (maybeToList (floatLiteralDiagnostic (mkFloatLiteral (1 / 0) literalSource NumericFloat64)))
-  where
-    literalSource =
-      fractionalLiteralToRational $
-        mkFractionalLiteralSource
-          ((floor (1.7976931348623157e308 :: Double) :: Integer) + 1)
-          0
-          1
+testFloat64LiteralBoundary :: IO ()
+testFloat64LiteralBoundary = do
+  let limit = floor (1.7976931348623157e308 :: Double) :: Integer
+      source n = show n <> ".0f64."
+  assertCompiles (source limit)
+  assertCompileError (source (limit + 1)) "one above the Float64 maximum" "E2006"
 
 testSourcePipelineTypesDollarAppliedConversions :: IO ()
 testSourcePipelineTypesDollarAppliedConversions =

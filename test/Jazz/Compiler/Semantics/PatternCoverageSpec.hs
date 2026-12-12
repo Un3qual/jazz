@@ -6,10 +6,8 @@ module Main (main) where
 import Control.Exception (evaluate, try)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Void (Void)
 import Jazz.Compiler.AST
   ( Expr (..),
     FrontendPhase (..),
@@ -60,6 +58,7 @@ import Jazz.Compiler.NominalFixtures (nominalFixtures)
 import Jazz.Compiler.SemanticDeclarations
   ( ConstructorDefinition (..),
     DeclarationEnvironment (..),
+    ModuleEnvironment,
     NominalType,
     SchemeBinder (..),
     SchemeBinderId,
@@ -262,7 +261,19 @@ testGuardedArmDoesNotCover =
     [missing "False"]
 
 testGuardedArmDoesNotShadow :: IO ()
-testGuardedArmDoesNotShadow =
+testGuardedArmDoesNotShadow = do
+  let tag n = literalPattern (LInt n)
+  assertCoverage
+    "flat guards, duplicates and a following or-pattern"
+    (SemanticNumeric NumericInt64)
+    [ guardedArm (tag 1),
+      arm (tag 1),
+      arm (tag 2),
+      guardedArm (tag 1),
+      arm (orPattern [tag 2, tag 1]),
+      arm (tag 2)
+    ]
+    [unreachable 4, unreachable 5, unreachable 6, missing "_"]
   assertCoverage
     "guarded shadowing"
     SemanticBool
@@ -842,7 +853,7 @@ testHiddenImportedConstructorCoverage = do
     [("E2018", "non-exhaustive pattern match; missing pattern: _")]
     (diagnosticIdentities (filter isErrorDiagnostic (checkDiagnostics result)))
 
-hiddenConstructorEnvironment :: DeclarationEnvironment Void
+hiddenConstructorEnvironment :: ModuleEnvironment
 hiddenConstructorEnvironment =
   DeclarationEnvironment
     { declarationValues =
@@ -906,7 +917,7 @@ guardedArm patternValue = CoverageArm patternValue True (pointSpan 1 1)
 
 -- This one inference-boundary case supplies a deliberately partial import view.
 resolvedPatternCase :: CoveragePattern -> Expr 'Resolved
-resolvedPatternCase _ = ECase node Set.empty subject (MatchRow node (patternValue :| []) Nothing (ELit node (LInt 0)) :| [])
+resolvedPatternCase _ = ECase node subject (MatchRow node (patternValue :| []) Nothing (ELit node (LInt 0)) :| [])
   where
     node = pointSpan 1 1
     subjectName = resolvedAmbientName ValueNamespace (mkIdentifier "subject")

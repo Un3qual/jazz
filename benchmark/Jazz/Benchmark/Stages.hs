@@ -32,6 +32,7 @@ import Jazz.Benchmark.Metadata
 import Jazz.Benchmark.RootAccess (rootAccessBenchmarks)
 import Jazz.Benchmark.ScaleCases
   ( CompilerScaleCase,
+    alternativesSource,
     compilerScaleCaseBenchmarks,
     compilerScaleCaseIdentifier,
     compilerScaleCases,
@@ -49,6 +50,11 @@ import Jazz.Compiler.BundledPrelude
     implementationName,
     parseImplementation,
   )
+import Jazz.Compiler.Diagnostics (diagnosticCode)
+import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
+import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
+import Jazz.Compiler.Driver (CompilerOptions (compilerPrelude), PreludeSource (PreludeAbsent), compileDiagnostics, compileSource, defaultCompilerOptions)
+import Jazz.Compiler.Modules.Identity (standaloneSourceFile)
 import Jazz.Compiler.Profiling
   ( BenchmarkGroup (..),
     benchmarkGroupName,
@@ -198,8 +204,38 @@ benchmarkTree implementation programCases =
           ]
       | benchmarkGroup <- [minBound .. maxBound]
       ],
-    rootAccessBenchmarks
+    rootAccessBenchmarks,
+    matchEditBenchmarks
   ]
+
+-- Time checking and rendering after a single edit. Keep invalid inputs out
+-- of the executable scale corpus, whose cases must all run successfully.
+matchEditBenchmarks :: Benchmark
+matchEditBenchmarks =
+  bgroup
+    "match-edit"
+    [ bgroup
+        (show count)
+        [ env (pure (Text.replace arm replacement source)) $ \input ->
+            bench label (nfIO (check expected input))
+        | (label, replacement, expected) <-
+            [ ("complete", arm, []),
+              ("missing", "", ["E2018"]),
+              ("duplicate", arm <> arm, ["E2019"]),
+              ("guarded", "| C1 if True -> 1.", ["E2018"])
+            ]
+        ]
+    | count <- [128, 512, 1024],
+      let source = alternativesSource count
+    ]
+  where
+    arm = "| C1 -> 1."
+    options = defaultCompilerOptions {compilerPrelude = PreludeAbsent}
+    check expected input = do
+      reports <- compileDiagnostics <$> compileSource standaloneSourceFile options input
+      let actual = map (diagnosticCodeText . diagnosticCode) reports
+      when (actual /= expected) (fail ("unexpected match diagnostics " <> show actual))
+      pure (map renderDiagnostic reports)
 
 compilerScaleBenchmarkTree :: LibraryImplementations -> [CompilerScaleCase] -> [Benchmark]
 compilerScaleBenchmarkTree implementation programCases =

@@ -96,21 +96,16 @@ convertIntegerToFloatTarget ::
   Integer ->
   Either Diagnostic RuntimeValue
 convertIntegerToFloatTarget builtinFunction targetType integerValue
-  | integerExceedsFloatTarget targetType integerValue
-      || isInfinite floatValue
-      || exceedsFloatTarget targetType floatValue =
+  | Just limit <- numericTypeFloatMax targetType,
+    abs integerValue > floor limit =
       Left (numericConversionFloatOverflowDiagnostic builtinFunction targetType)
-  | otherwise =
-      Right (VFloat (roundFloatTarget targetType floatValue))
+  | otherwise = Right (VFloat value)
   where
-    floatValue = fromInteger integerValue :: Double
-
-integerExceedsFloatTarget :: NumericType -> Integer -> Bool
-integerExceedsFloatTarget targetType integerValue =
-  case numericTypeFloatMax targetType of
-    Just maxMagnitude ->
-      abs integerValue > (floor maxMagnitude :: Integer)
-    Nothing -> False
+    value = case targetType of
+      NumericFloat32 -> realToFrac (fromInteger integerValue :: Float)
+      -- All integers in the Float16 range are exact in Double.
+      NumericFloat16 -> roundFloatTarget NumericFloat16 (fromInteger integerValue)
+      _ -> fromInteger integerValue
 
 convertFiniteFloatToFloatTarget ::
   BuiltinSymbol ->

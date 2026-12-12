@@ -8,7 +8,7 @@ import Data.Bitraversable (bitraverse)
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (nub)
+import Data.List (elemIndex, nub, sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Jazz.Compiler.Checking (checkResolvedModule, checkedModuleInterface)
@@ -16,7 +16,7 @@ import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics (diagnosticCode)
 import Jazz.Compiler.Diagnostics.Catalog (diagnosticCodeText)
 import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
-import Jazz.Compiler.Driver (buildModuleProgram)
+import Jazz.Compiler.Driver (buildModuleProgram, runDiagnostics, runOutput, runSource)
 import Jazz.Compiler.Identity (Declaration (..))
 import Jazz.Compiler.Modules.Compiler (BuildResult (..))
 import Jazz.Compiler.Modules.Exports (exportTargets)
@@ -39,7 +39,7 @@ import Jazz.Compiler.SemanticDeclarations
 import Jazz.Compiler.SourceRead (SourceRead (..))
 import Jazz.Compiler.SourceUnit (SourceInput (StandaloneInput), prepareSource)
 import Jazz.Compiler.TypeRepresentation
-import Jazz.TestHarness (failTest, runTestSuite, testModulePath)
+import Jazz.TestHarness (failTest, noPreludeOptions, runTestSuite, testModulePath)
 import System.Environment (lookupEnv)
 import Test.QuickCheck
 import Text.Read (readMaybe)
@@ -186,6 +186,43 @@ checkProperty args propertyToCheck = do
       "\nReplay with JAZZ_QUICKCHECK_REPLAY='" <> show (seed, size) <> "'"
     replayMessage _ = ""
 
+-- The first matching row number is an independent oracle for both the
+-- coverage shortcut and the interpreter, even when declaration order differs.
+enumerationCoverage :: Property
+enumerationCoverage = forAllShrink permutations shrinkRows $ \order ->
+  forAll arbitrary $ \literals -> ioProperty $ do
+    let tags = sort order
+        decimal = Text.pack . show
+        tag i = (if literals then "" else "C") <> decimal i
+        declaration
+          | literals = ""
+          | otherwise = "data Choice = " <> Text.intercalate " | " (map tag tags) <> ". "
+        source rows =
+          declaration
+            <> "f = \\(x) -> case x of { "
+            <> Text.concat ["| " <> tag i <> " -> " <> decimal index <> ". " | (i, index) <- zip rows [0 :: Int ..]]
+            <> (if literals then "| _ -> 99. " else "")
+            <> "}. ["
+            <> Text.intercalate ", " (map (("f " <>) . tag) tags)
+            <> "]."
+        run = runSource standaloneSourceFile noPreludeOptions disabledRuntimeHost . source
+        codes = map (diagnosticCodeText . diagnosticCode) . runDiagnostics
+        expected = Text.intercalate ", " [decimal i | t <- tags, Just i <- [elemIndex t order]]
+    duplicate <- run (order <> take 1 order)
+    missing <- run (drop 1 order)
+    complete <- run order
+    pure $
+      conjoin
+        [ runOutput complete === Just ("[" <> expected <> "]"),
+          codes duplicate === ["E2019"],
+          codes missing === ["E2018" | not literals]
+        ]
+  where
+    permutations = chooseInt (3, 12) >>= shuffle . enumFromTo 1
+    -- Delete tags from the declaration and all uses together. Three tags
+    -- keep a missing-arm edit on the same two-row coverage path.
+    shrinkRows = filter ((>= 3) . length) . shrinkList (const [])
+
 -- Generated chains plus a direct import form diamonds. A second leaf may have
 -- the same value, but its distinct declaration must still cause a collision.
 facadeGraphIdentity :: Property
@@ -263,7 +300,8 @@ main = do
   let args = stdArgs {maxSuccess = 1000, maxSize = 40, chatty = False, replay = replayValue}
   runTestSuite
     "GeneratedInvariants"
-    [ ("facade graph identity and conflicting leaves", checkProperty (args {maxSuccess = 50}) facadeGraphIdentity),
+    [ ("enumerated case coverage and dispatch", checkProperty (args {maxSuccess = 60}) enumerationCoverage),
+      ("facade graph identity and conflicting leaves", checkProperty (args {maxSuccess = 50}) facadeGraphIdentity),
       ("nested semantic traversal identity", checkProperty args traversalIdentity),
       ("nested semantic traversal composition", checkProperty args traversalComposition),
       ("nested semantic traversal visit order", checkProperty args traversalOrder),

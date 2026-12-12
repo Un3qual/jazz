@@ -6,6 +6,7 @@
 module Jazz.Benchmark.ScaleCases
   ( CompilerScaleCase,
     CompilerScaleScenario (..),
+    alternativesSource,
     compilerScaleCaseBenchmarks,
     compilerScaleCaseEntryModulePath,
     compilerScaleCaseEntrySource,
@@ -37,6 +38,8 @@ import System.FilePath ((<.>), (</>))
 
 data CompilerScaleScenario
   = SequentialPolymorphicBindings
+  | RepeatedPairTypes
+  | ConstructorAlternatives
   | WideModuleFanout
   | SharedInterfaceFanout
   | NestedRuntimeApplications
@@ -79,7 +82,9 @@ compilerScaleCases =
 
 baseCompilerScaleCases :: [CompilerScaleCase]
 baseCompilerScaleCases =
-  map sequentialPolymorphicCase [64, 128, 256, 512]
+  map sequential [64, 128, 256, 512]
+    <> map pairs [10, 12, 14, 16]
+    <> map alternatives [128, 256, 512, 1024]
     <> map (`wideModuleFanoutCase` 16) [8, 16, 32, 64]
     <> map (`wideModuleFanoutCase` 1) [64, 128, 256, 512]
     <> map (`sharedInterfaceFanoutCase` 16) [16, 32, 64, 128]
@@ -98,6 +103,15 @@ baseCompilerScaleCases =
     <> map longTokenStreamCase [1024, 4096, 16384, 65536]
     <> map identifierTokenStreamCase [1024, 4096, 16384, 65536]
     <> map literalTokenStreamCase [1024, 4096, 16384, 65536]
+  where
+    sequential =
+      compilationCase
+        "sequential-polymorphic-bindings"
+        SequentialPolymorphicBindings
+        "(42, True)"
+        sequentialPolymorphicSource
+    pairs = compilationCase "repeated-pair-types" RepeatedPairTypes "1" repeatedPairSource
+    alternatives = compilationCase "constructor-alternatives" ConstructorAlternatives "1" alternativesSource
 
 compilerScaleCaseSource :: CompilerScaleCase -> FilePath -> Maybe Text
 compilerScaleCaseSource programCase path =
@@ -147,23 +161,41 @@ scaleResolutionConfig =
       moduleExtension = ".jz"
     }
 
-sequentialPolymorphicCase :: Int -> CompilerScaleCase
-sequentialPolymorphicCase bindingCount =
+compilationCase :: Text -> CompilerScaleScenario -> Text -> (Int -> Text) -> Int -> CompilerScaleCase
+compilationCase name scenario expected source size =
   CompilerScaleCase
-    { compilerScaleCaseIdentifier =
-        "sequential-polymorphic-bindings-" <> paddedDecimal 4 bindingCount,
-      compilerScaleCaseScenario = SequentialPolymorphicBindings,
-      compilerScaleCaseSize = bindingCount,
+    { compilerScaleCaseIdentifier = name <> "-" <> paddedDecimal 4 size,
+      compilerScaleCaseScenario = scenario,
+      compilerScaleCaseSize = size,
       compilerScaleCaseInterfaceWidth = Nothing,
       compilerScaleCaseBenchmarks = [CompilationBenchmark],
       compilerScaleCaseEntryModulePath = scaleEntryModulePath,
       compilerScaleCaseResolutionConfig = scaleResolutionConfig,
-      compilerScaleCaseSources =
-        Map.singleton
-          (scaleModuleRoot </> "Main.jz")
-          (sequentialPolymorphicSource bindingCount),
-      compilerScaleCaseExpectedOutput = "(42, True)"
+      compilerScaleCaseSources = Map.singleton (scaleModuleRoot </> "Main.jz") (source size),
+      compilerScaleCaseExpectedOutput = expected
     }
+
+-- Double the inferred result at each step without constructing a runtime pair.
+repeatedPairSource :: Int -> Text
+repeatedPairSource depth =
+  Text.unlines $
+    ["module Main {", "  p0 = \\(x) -> (x, x)."]
+      <> ["  " <> name i <> " = \\(x) -> " <> name (i - 1) <> " (p0 x)." | i <- [1 .. depth - 1]]
+      <> ["  1.", "}"]
+  where
+    name i = "p" <> Text.pack (show i)
+
+alternativesSource :: Int -> Text
+alternativesSource count =
+  Text.unlines $
+    [ "module Main {",
+      "  data Choice = " <> Text.intercalate " | " constructors <> ".",
+      "  case C1 of {"
+    ]
+      <> ["    | " <> name <> " -> 1." | name <- constructors]
+      <> ["  }.", "}"]
+  where
+    constructors = ["C" <> Text.pack (show i) | i <- [1 .. count]]
 
 sequentialPolymorphicSource :: Int -> Text
 sequentialPolymorphicSource bindingCount =

@@ -25,7 +25,6 @@ import qualified Data.Map.Strict as Map
 import Data.Sequence (Seq)
 import qualified Data.Set as Set
 import Data.Text (Text)
-import Data.Void (Void)
 import GHC.Generics (Generic)
 import Jazz.Compiler.Diagnostics (SourceSpan)
 import Jazz.Compiler.Identity (CapabilityId (..), CapabilityMethodKey, Declaration (..), ResolvedReference (..))
@@ -48,7 +47,7 @@ import Jazz.Compiler.Name
     ResolvedName,
   )
 import Jazz.Compiler.Operator (OperatorInfo)
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..))
+import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ModuleEnvironment)
 
 -- | Origin metadata for imported bindings/aliases used in collision
 -- diagnostics.
@@ -104,7 +103,7 @@ unqualifiedImportViews :: ValidatedImportScope -> [ExportTable ModuleEntry]
 unqualifiedImportViews scope =
   [entries | views <- Map.elems (importScopeViews scope), ImportView False entries <- views]
 
-dependencyImportInterface :: ValidatedImportScope -> ModulePath -> ModuleInterface -> DeclarationEnvironment Void
+dependencyImportInterface :: ValidatedImportScope -> ModulePath -> ModuleInterface -> ModuleEnvironment
 dependencyImportInterface scope path interface =
   environment
     { declarationValues = Map.restrictKeys (declarationValues environment) references,

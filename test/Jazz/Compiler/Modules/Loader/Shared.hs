@@ -7,6 +7,7 @@ module Jazz.Compiler.Modules.Loader.Shared
     runModuleSources,
     compileModuleSources,
     assertModuleOutput,
+    runsWithoutPrelude,
   )
 where
 
@@ -27,7 +28,7 @@ import Jazz.Compiler.Modules.Resolver
   )
 import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.SourceRead (SourceRead (..))
-import Jazz.TestHarness (assertEqual, testModulePath)
+import Jazz.TestHarness (NamedTest, assertEqual, noPreludeOptions, testModulePath)
 
 moduleGraphProjectedSources :: Text -> Map.Map FilePath Text
 moduleGraphProjectedSources projectedExpr =
@@ -67,3 +68,8 @@ assertModuleOutput expected result = do
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" expected (runOutput result)
+
+runsWithoutPrelude :: Text -> Text -> [(FilePath, Text)] -> NamedTest
+runsWithoutPrelude label expected files = (label, check)
+  where
+    check = runModuleSources noPreludeOptions (Map.fromList files) >>= assertModuleOutput (Just expected)

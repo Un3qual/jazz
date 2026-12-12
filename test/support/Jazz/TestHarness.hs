@@ -134,11 +134,10 @@ assertLeftDiagnosticCodeAndContains label expectedCode needle value =
       assertDiagnosticContains label needle diagnostic
     Right ok -> failTest (label <> ": expected Left, got Right " <> Text.pack (show ok))
 
-assertSingleDiagnosticContains :: Text -> Text -> [Diagnostic] -> IO ()
-assertSingleDiagnosticContains label needle diagnostics =
+withSingleDiagnostic :: Text -> [Diagnostic] -> (Diagnostic -> IO ()) -> IO ()
+withSingleDiagnostic label diagnostics check =
   case diagnostics of
-    [diagnostic] ->
-      assertDiagnosticContains label needle diagnostic
+    [diagnostic] -> check diagnostic
     _ ->
       failTest
         ( label
@@ -147,59 +146,32 @@ assertSingleDiagnosticContains label needle diagnostics =
             <> if null diagnostics then "" else ": " <> Text.pack (show diagnostics)
         )
 
+assertSingleDiagnosticContains :: Text -> Text -> [Diagnostic] -> IO ()
+assertSingleDiagnosticContains label needle diagnostics =
+  withSingleDiagnostic label diagnostics (assertDiagnosticContains label needle)
+
 assertSingleDiagnosticCode :: Text -> Text -> [Diagnostic] -> IO ()
 assertSingleDiagnosticCode label expectedCode diagnostics =
-  case diagnostics of
-    [diagnostic] ->
-      assertEqual label expectedCode (diagnosticCodeText (diagnosticCode diagnostic))
-    _ ->
-      failTest
-        ( label
-            <> ": expected exactly 1 diagnostic, got "
-            <> Text.pack (show (length diagnostics))
-            <> if null diagnostics then "" else ": " <> Text.pack (show diagnostics)
-        )
+  withSingleDiagnostic label diagnostics $ \diagnostic ->
+    assertEqual label expectedCode (diagnosticCodeText (diagnosticCode diagnostic))
 
 -- Legacy diagnostic fixtures assert start positions only. Exact primary and
 -- related extents are covered by SourceRangesSpec and StructuredErrorDiagnosticsSpec.
 assertSingleDiagnosticPrimaryStart :: Text -> SourceSpan -> [Diagnostic] -> IO ()
 assertSingleDiagnosticPrimaryStart label expectedSpan diagnostics =
-  case diagnostics of
-    [diagnostic] ->
-      assertEqual label (Just expectedSpan) (sourceSpanStart <$> diagnosticPrimarySpan diagnostic)
-    _ ->
-      failTest
-        ( label
-            <> ": expected exactly 1 diagnostic, got "
-            <> Text.pack (show (length diagnostics))
-            <> if null diagnostics then "" else ": " <> Text.pack (show diagnostics)
-        )
+  withSingleDiagnostic label diagnostics $ \diagnostic ->
+    assertEqual label (Just expectedSpan) (sourceSpanStart <$> diagnosticPrimarySpan diagnostic)
 
 assertSingleDiagnosticRelatedStart :: Text -> SourceSpan -> [Diagnostic] -> IO ()
 assertSingleDiagnosticRelatedStart label expectedSpan diagnostics =
-  case diagnostics of
-    [diagnostic] ->
-      assertEqual label True (expectedSpan `elem` map (sourceSpanStart . labelSpan) (diagnosticSecondaryLabels diagnostic))
-    _ ->
-      failTest
-        ( label
-            <> ": expected exactly 1 diagnostic, got "
-            <> Text.pack (show (length diagnostics))
-            <> if null diagnostics then "" else ": " <> Text.pack (show diagnostics)
-        )
+  withSingleDiagnostic label diagnostics $ \diagnostic ->
+    let starts = map (sourceSpanStart . labelSpan) (diagnosticSecondaryLabels diagnostic)
+     in assertEqual label True (expectedSpan `elem` starts)
 
 assertSingleDiagnosticSubject :: Text -> Text -> [Diagnostic] -> IO ()
 assertSingleDiagnosticSubject label expectedSubject diagnostics =
-  case diagnostics of
-    [diagnostic] ->
-      assertEqual label (Just expectedSubject) (diagnosticSubject diagnostic)
-    _ ->
-      failTest
-        ( label
-            <> ": expected exactly 1 diagnostic, got "
-            <> Text.pack (show (length diagnostics))
-            <> if null diagnostics then "" else ": " <> Text.pack (show diagnostics)
-        )
+  withSingleDiagnostic label diagnostics $ \diagnostic ->
+    assertEqual label (Just expectedSubject) (diagnosticSubject diagnostic)
 
 assertSingleErrorContains :: Text -> Text -> [Diagnostic] -> IO ()
 assertSingleErrorContains = assertSingleDiagnosticContains

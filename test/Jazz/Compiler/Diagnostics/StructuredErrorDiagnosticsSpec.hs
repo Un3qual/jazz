@@ -52,8 +52,9 @@ import Jazz.Compiler.Diagnostics.Modules (ParseContext (StandaloneParse))
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Driver (compileErrors, compileSource)
 import Jazz.Compiler.Identity (CapabilityId (..))
-import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath, standaloneSourceFile)
 import Jazz.Compiler.Name (NameNamespace (CapabilityNamespace, TypeNamespace, ValueNamespace), mkIdentifier, renderName, resolvedImportedName, resolvedLocalName)
 import Jazz.Compiler.SemanticDeclarations (linkNominalGroup)
 import Jazz.Compiler.SourceSpan (SourceSpan, pointSpan, qualifySourceSpan, rangeSpan)
@@ -66,6 +67,7 @@ import Jazz.Compiler.Validation.PatternCoverage (CoveragePattern (CoverageWildca
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
+    noPreludeOptions,
     runTestSuite,
   )
 
@@ -74,8 +76,10 @@ main = runTestSuite "StructuredErrorDiagnostics" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
+  [ ("unbound names suggest only one visible spelling with the same effect marker", testSpelling),
+    ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
     ("type errors name variables independently of allocation offsets", testStableTypeVariableNames),
+    ("large repeated pairs preserve variable identity in summaries", testRepeatedPairs),
     ("hidden type-error details participate in variable naming order", testHiddenTypeVariableNames),
     ("nominal type diagnostics render in the current source context", testNominalTypeDiagnosticContext),
     ("qualified type errors preserve exact primary and secondary ranges", testDiagnosticRanges),
@@ -88,6 +92,24 @@ tests =
     ("renderer preserves warning identity through promotion", testRenderWarningAndPromotion),
     ("rendered diagnostics include source-qualified spans", testRenderDiagnosticWithSourceQualifiedSpans)
   ]
+
+testSpelling :: IO ()
+testSpelling = do
+  let suggestion = Just "did you mean 'total'?"
+  check "total = 42. totla." suggestion
+  check "f = \\(total) -> totl." suggestion
+  check "total = 42. totalx." suggestion
+  check "total = 42. tozal." suggestion
+  check "total = 42. tonal = 43. tozal." Nothing
+  check "total = 42. total!." Nothing
+  check "f = \\(total) -> total. totla." Nothing
+  where
+    check source expected = do
+      result <- compileSource standaloneSourceFile noPreludeOptions source
+      assertEqual
+        source
+        [("E1001", expected)]
+        [(diagnosticCodeText (diagnosticCode d), diagnosticHelp d) | d <- compileErrors result]
 
 testStructuredNativeError :: IO ()
 testStructuredNativeError = do
@@ -216,6 +238,24 @@ testStableTypeVariableNames = do
     "shared names distinguish repeated and distinct variables"
     "binding 'f' declared as t0 -> t0 but inferred as t1 -> Bool"
     (diagnosticSummary (report 7))
+
+testRepeatedPairs :: IO ()
+testRepeatedPairs = do
+  let pair t = SemanticTuple [t, t]
+      repeated v = iterate pair (SemanticVariable v) !! 12
+      report =
+        Check.mkInferenceTypeError standaloneOwner $
+          IfBranchTypeMismatch (repeated 7) (SemanticTuple [repeated 7, repeated 8])
+  assertEqual
+    "only equal fields collapse, even inside a larger type"
+    "if branches must have matching types, found <12 nested pairs of t0> and (<12 nested pairs of t0>, <12 nested pairs of t1>)"
+    (diagnosticSummary report)
+  let separate = SemanticTuple [repeated 7, iterate pair (SemanticVariable 7) !! 12]
+      mixed = SemanticTuple [repeated 7, pair (repeated 7)]
+  assertEqual
+    "separately built equal fields collapse, but unequal depths stay distinct"
+    "if branches must have matching types, found <13 nested pairs of t0> and (<12 nested pairs of t0>, <13 nested pairs of t0>)"
+    (diagnosticSummary (Check.mkInferenceTypeError standaloneOwner (IfBranchTypeMismatch separate mixed)))
 
 testHiddenTypeVariableNames :: IO ()
 testHiddenTypeVariableNames = mapM_ check [7, 1000000007]

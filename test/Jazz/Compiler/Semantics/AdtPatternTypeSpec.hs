@@ -37,54 +37,72 @@ tests =
   [ ("datatype preparation preserves forward kinds and rejects failed headers", testDatatypePreparation),
     ("failed nominal headers skip module bodies", testHeaderFailureSkipsBodies),
     ("class kind errors identify the failing header", testClassKindErrorOwner),
-    ( "source pipeline accepts variable pattern binders with the scrutinee type",
-      testSourcePipelineAcceptsVariableBinder
-    ),
-    ( "source pipeline accepts literal and wildcard case patterns",
-      testSourcePipelineAcceptsLiteralAndWildcardPatterns
-    ),
+    accepts
+      "source pipeline accepts variable pattern binders with the scrutinee type"
+      "x = case 1 of { | item -> item + 1. }.",
+    accepts
+      "source pipeline accepts literal and wildcard case patterns"
+      "x = case 1 of { | 0 -> False. | _ -> True. }.",
     ( "source pipeline rejects fractional literal case patterns",
       testSourcePipelineRejectsFractionalLiteralPatterns
     ),
-    ( "source pipeline accepts data constructor values",
-      testSourcePipelineAcceptsDataConstructorValues
-    ),
-    ( "source pipeline accepts data constructor application",
-      testSourcePipelineAcceptsDataConstructorApplication
-    ),
-    ( "source pipeline rejects over-applied nullary constructors",
-      testSourcePipelineRejectsOverAppliedNullaryConstructor
-    ),
-    ( "source pipeline accepts data constructor patterns",
-      testSourcePipelineAcceptsDataConstructorPatterns
-    ),
-    ( "source pipeline types constructor pattern binders as payload types",
-      testSourcePipelineTypesConstructorPatternBinders
-    ),
-    ( "source pipeline rejects constructor patterns for incompatible scrutinees",
-      testSourcePipelineRejectsConstructorPatternScrutineeMismatch
-    ),
-    ( "source pipeline rejects unknown constructor patterns",
-      testSourcePipelineRejectsUnknownConstructorPatterns
-    ),
-    ( "source pipeline rejects constructor pattern arity mismatches",
-      testSourcePipelineRejectsConstructorPatternArityMismatch
-    ),
-    ( "source pipeline skips constructor subpatterns after scrutinee mismatch",
-      testSourcePipelineSkipsConstructorSubpatternsAfterScrutineeMismatch
-    ),
-    ( "source pipeline stops constructor argument checks after payload mismatch",
-      testSourcePipelineStopsConstructorArgumentChecksAfterPayloadMismatch
-    ),
-    ( "source pipeline rolls back constructor payload constraints after payload mismatch",
-      testSourcePipelineRollsBackConstructorPayloadConstraintsAfterPayloadMismatch
-    ),
-    ( "source pipeline rejects constructor arm result mismatches",
-      testSourcePipelineRejectsConstructorBranchMismatch
-    ),
-    ( "source pipeline instantiates generic constructor applications independently",
-      testSourcePipelineInstantiatesGenericConstructorApplicationsIndependently
-    ),
+    accepts
+      "source pipeline accepts data constructor values"
+      "data Maybe = Nothing | Just. x = Nothing.",
+    accepts
+      "source pipeline accepts data constructor application"
+      "data Maybe a = Nothing | Just a. x = Just 1.",
+    rejects
+      "source pipeline rejects over-applied nullary constructors"
+      "data Maybe = Nothing. x = Nothing 1."
+      "E2006"
+      "cannot apply function of type Maybe",
+    accepts
+      "source pipeline accepts data constructor patterns"
+      "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item -> item + 1. | Nothing -> 0. }.",
+    rejects
+      "source pipeline types constructor pattern binders as payload types"
+      "data Maybe a = Nothing | Just a. subject = Just True. x = case subject of { | Just item -> item + 1. | Nothing -> 0. }."
+      "E2006"
+      "cannot apply function",
+    rejects
+      "source pipeline rejects constructor patterns for incompatible scrutinees"
+      "data Maybe a = Nothing | Just a. subject = 1. x = case subject of { | Just item -> item. | _ -> 0. }."
+      "E2011"
+      "does not match scrutinee type Int64",
+    rejects
+      "source pipeline rejects unknown constructor patterns"
+      "subject = [1]. x = case subject of { | Just item -> item + 1. | _ -> 0. }."
+      "E1001"
+      "unbound variable 'Just'",
+    rejects
+      "source pipeline rejects constructor pattern arity mismatches"
+      "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just -> 1. | Nothing -> 0. }."
+      "E2011"
+      "constructor case pattern 'Just' expects 1 argument(s), found 0",
+    rejects
+      "source pipeline skips constructor subpatterns after scrutinee mismatch"
+      "data Maybe a = Nothing | Just a. subject = 1. x = case subject of { | Just True -> 0. | _ -> 0. }. y = Just 1."
+      "E2011"
+      "does not match scrutinee type Int64",
+    rejects
+      "source pipeline stops constructor argument checks after payload mismatch"
+      "data Pair a b = Pair a b. seed = Pair 1 []. x = case seed of { | Pair True [False] -> 0. | _ -> 0. }. ok = Pair 1 [1]."
+      "E2011"
+      "case pattern of type Bool does not match scrutinee type Int",
+    rejects
+      "source pipeline rolls back constructor payload constraints after payload mismatch"
+      "data Pair a b = Pair a b. seed = Pair [] 1. x = case seed of { | Pair [False] True -> 0. | _ -> 0. }. ok = Pair [1] 1."
+      "E2011"
+      "case pattern of type Bool does not match scrutinee type Int",
+    rejects
+      "source pipeline rejects constructor arm result mismatches"
+      "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item -> 1. | Nothing -> False. }."
+      "E2012"
+      "case arms must have matching types",
+    accepts
+      "source pipeline instantiates generic constructor applications independently"
+      "data Box a = Box a. first = Box 1. second = Box True.",
     ( "source pipeline enforces named generic constructor payload types",
       testSourcePipelineEnforcesNamedGenericConstructorPayloadTypes
     ),
@@ -94,12 +112,16 @@ tests =
     ( "source pipeline rejects mismatched earlier local named generic constructor payloads",
       testSourcePipelineRejectsMismatchedEarlierLocalNamedGenericConstructorPayloadTypes
     ),
-    ( "source pipeline rejects unknown generic constructor payload type names",
-      testSourcePipelineRejectsUnknownGenericConstructorPayloadTypeNames
-    ),
-    ( "source pipeline links repeated generic constructor payload parameters",
-      testSourcePipelineLinksRepeatedGenericConstructorPayloadParameters
-    ),
+    rejects
+      "source pipeline rejects unknown generic constructor payload type names"
+      "data Box a = Box Foo. subject = Box 1."
+      "E2013"
+      "unknown constructor payload type 'Foo'",
+    rejects
+      "source pipeline links repeated generic constructor payload parameters"
+      "data Pair a = Pair a a. bad = Pair 1 True."
+      "E2006"
+      "cannot apply function of type Int64 -> Pair",
     ( "source pipeline types recursive generic constructor fields",
       testSourcePipelineTypesRecursiveGenericConstructorFields
     ),
@@ -109,128 +131,164 @@ tests =
     ( "source pipeline rejects recursive generic constructor field mismatches",
       testSourcePipelineRejectsRecursiveGenericConstructorFieldMismatches
     ),
-    ( "source pipeline instantiates generic constructor values independently",
-      testSourcePipelineInstantiatesGenericConstructorValuesIndependently
-    ),
-    ( "source pipeline instantiates ordinary bindings that return generic constructors",
-      testSourcePipelineInstantiatesOrdinaryBindingsReturningGenericConstructors
-    ),
-    ( "source pipeline treats constructor payloads as monomorphic",
-      testSourcePipelineTreatsConstructorPayloadsAsMonomorphic
-    ),
-    ( "source pipeline accepts list patterns",
-      testSourcePipelineAcceptsListPatterns
-    ),
-    ( "source pipeline types list pattern binders as element types",
-      testSourcePipelineTypesListPatternBinders
-    ),
-    ( "source pipeline rejects list patterns for incompatible scrutinees",
-      testSourcePipelineRejectsListPatternScrutineeMismatch
-    ),
-    ( "source pipeline stops list element checks after payload mismatch",
-      testSourcePipelineStopsListElementChecksAfterPayloadMismatch
-    ),
-    ( "source pipeline rolls back list element constraints after payload mismatch",
-      testSourcePipelineRollsBackListElementConstraintsAfterPayloadMismatch
-    ),
+    accepts
+      "source pipeline instantiates generic constructor values independently"
+      "data Box a = Box a. makeInt = if True then Box else Box. makeBool = if False then Box else Box. first = makeInt 1. second = makeBool True.",
+    accepts
+      "source pipeline instantiates ordinary bindings that return generic constructors"
+      "data Box a = Box a. make = \\(x) -> Box x. first = make 1. second = make True.",
+    rejects
+      "source pipeline treats constructor payloads as monomorphic"
+      "data Box = Box Int. first = Box 1. second = Box True."
+      "E2006"
+      "cannot apply function of type Int64 -> Box to argument of type Bool",
+    accepts
+      "source pipeline accepts list patterns"
+      "values = [1]. x = case values of { | [head] -> head + 1. | [] -> 0. | _ -> 0. }.",
+    rejects
+      "source pipeline types list pattern binders as element types"
+      "values = [True]. x = case values of { | [head] -> head + 1. | _ -> 0. }."
+      "E2006"
+      "cannot apply function",
+    rejects
+      "source pipeline rejects list patterns for incompatible scrutinees"
+      "subject = 1. x = case subject of { | [head] -> head. | _ -> 0. }."
+      "E2011"
+      "case pattern of list type does not match scrutinee type Int",
+    rejects
+      "source pipeline stops list element checks after payload mismatch"
+      "data Box a = Empty | Box a. seed = [Empty]. x = case seed of { | [1, Box False] -> 0. | _ -> 0. }. ok = Box 1."
+      "E2011"
+      "case pattern of type Int64 does not match scrutinee type Box",
+    rejects
+      "source pipeline rolls back list element constraints after payload mismatch"
+      "data Box a = Empty | Box a. seed = [Empty]. x = case seed of { | [Box False, 1] -> 0. | _ -> 0. }. ok = Box 1."
+      "E2011"
+      "case pattern of type Int64 does not match scrutinee type Box",
     ( "source pipeline rejects list arm result mismatches",
       testSourcePipelineRejectsListBranchMismatch
     ),
-    ( "source pipeline accepts cons-like list patterns",
-      testSourcePipelineAcceptsConsLikeListPatterns
-    ),
-    ( "source pipeline types cons-like head binders as element types",
-      testSourcePipelineTypesConsLikeHeadBinders
-    ),
-    ( "source pipeline types cons-like tail binders as list types",
-      testSourcePipelineTypesConsLikeTailBinders
-    ),
-    ( "source pipeline rejects cons-like list patterns for incompatible scrutinees",
-      testSourcePipelineRejectsConsLikeListPatternScrutineeMismatch
-    ),
-    ( "source pipeline accepts tuple patterns",
-      testSourcePipelineAcceptsTuplePatterns
-    ),
-    ( "source pipeline types tuple pattern binders as element types",
-      testSourcePipelineTypesTuplePatternBinders
-    ),
-    ( "source pipeline accepts as-pattern binders with the scrutinee type",
-      testSourcePipelineAcceptsAsPatternBinders
-    ),
-    ( "source pipeline accepts pattern guard binders",
-      testSourcePipelineAcceptsPatternGuardBinders
-    ),
+    accepts
+      "source pipeline accepts cons-like list patterns"
+      "values = [1, 2]. x = case values of { | [head | tail] -> head + hd tail. | [] -> 0. }.",
+    rejects
+      "source pipeline types cons-like head binders as element types"
+      "values = [True]. x = case values of { | [head | tail] -> head + 1. | _ -> 0. }."
+      "E2006"
+      "cannot apply function",
+    rejects
+      "source pipeline types cons-like tail binders as list types"
+      "values = [1]. x = case values of { | [head | tail] -> tail + 1. | _ -> 0. }."
+      "E2006"
+      "cannot apply function",
+    rejects
+      "source pipeline rejects cons-like list patterns for incompatible scrutinees"
+      "subject = 1. x = case subject of { | [head | tail] -> head. | _ -> 0. }."
+      "E2011"
+      "case pattern of list type does not match scrutinee type Int",
+    accepts
+      "source pipeline accepts tuple patterns"
+      "pair = (1, 2). x = case pair of { | (left, right) -> left + right. }.",
+    rejects
+      "source pipeline types tuple pattern binders as element types"
+      "pair = (True, 1). x = case pair of { | (left, right) -> right + left. }."
+      "E2006"
+      "cannot apply function",
+    accepts
+      "source pipeline accepts as-pattern binders with the scrutinee type"
+      "data Maybe a = Nothing | Just a. subject = Just 41. x = case subject of { | whole @ Just item -> case whole of { | Just nested -> item + nested. | Nothing -> 0. }. | Nothing -> 0. }.",
+    accepts
+      "source pipeline accepts pattern guard binders"
+      "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item if item > 0 -> item. | _ -> 0. }.",
     ( "source pipeline rejects non-Bool pattern guards",
       testSourcePipelineRejectsNonBoolPatternGuards
     ),
-    ( "source pipeline rejects duplicate as-pattern binders",
-      testSourcePipelineRejectsDuplicateAsPatternBinders
-    ),
-    ( "source pipeline accepts or-patterns with common binders",
-      testSourcePipelineAcceptsOrPatternCommonBinders
-    ),
-    ( "source pipeline accepts lambda or-pattern parameters with common binders",
-      testSourcePipelineAcceptsLambdaOrPatternCommonBinders
-    ),
-    ( "source pipeline accepts or-pattern guard binders",
-      testSourcePipelineAcceptsOrPatternGuardBinders
-    ),
-    ( "source pipeline rejects or-pattern binder set mismatches",
-      testSourcePipelineRejectsOrPatternBinderSetMismatch
-    ),
-    ( "source pipeline rejects lambda or-pattern binder set mismatches",
-      testSourcePipelineRejectsLambdaOrPatternBinderSetMismatch
-    ),
-    ( "source pipeline does not expose one-sided or-pattern binders to arm bodies",
-      testSourcePipelineDoesNotExposeOneSidedOrPatternBindersToArmBodies
-    ),
-    ( "source pipeline rejects incompatible or-pattern binder types",
-      testSourcePipelineRejectsIncompatibleOrPatternBinderTypes
-    ),
-    ( "source pipeline rejects incompatible lambda or-pattern binder types",
-      testSourcePipelineRejectsIncompatibleLambdaOrPatternBinderTypes
-    ),
-    ( "source pipeline rejects duplicate binders inside one or-pattern alternative",
-      testSourcePipelineRejectsDuplicateBindersInsideOrPatternAlternative
-    ),
+    rejects
+      "source pipeline rejects duplicate as-pattern binders"
+      "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | item @ Just item -> item. | Nothing -> 0. }."
+      "E2011"
+      "duplicate case pattern binder 'item'",
+    accepts
+      "source pipeline accepts or-patterns with common binders"
+      "data Maybe a = Nothing | Just a | Also a. subject = Also 41. x = case subject of { | Just item | Also item -> item + 1. | Nothing -> 0. }.",
+    accepts
+      "source pipeline accepts lambda or-pattern parameters with common binders"
+      "data Maybe a = Nothing | Just a | Also a. choose = \\{ | (Just item | Also item) -> item + 1. | (_) -> 0. }. x = choose (Also 41).",
+    accepts
+      "source pipeline accepts or-pattern guard binders"
+      "data Maybe a = Nothing | Just a | Also a. subject = Just 4. x = case subject of { | Just item | Also item if item > 0 -> item. | Nothing -> 0. | _ -> 0. }.",
+    rejects
+      "source pipeline rejects or-pattern binder set mismatches"
+      "data Maybe a = Nothing | Just a. subject = Nothing. x = case subject of { | Just item | Nothing -> 0. | _ -> 1. }."
+      "E2011"
+      "or-pattern alternatives must bind the same names",
+    rejects
+      "source pipeline rejects lambda or-pattern binder set mismatches"
+      "data Maybe a = Nothing | Just a. choose = \\(Just item | Nothing) -> 0. x = choose Nothing."
+      "E2011"
+      "or-pattern alternatives must bind the same names",
+    rejects
+      "source pipeline does not expose one-sided or-pattern binders to arm bodies"
+      "data Maybe a = Nothing | Just a. subject = Nothing. x = case subject of { | Just item | Nothing -> item. | _ -> 0. }."
+      "E2011"
+      "must bind the same names",
+    rejects
+      "source pipeline rejects incompatible or-pattern binder types"
+      "pair = (True, 0). x = case pair of { | (item, 0) | (True, item) -> item. | _ -> 0. }."
+      "E2011"
+      "or-pattern binder 'item' has incompatible types",
+    rejects
+      "source pipeline rejects incompatible lambda or-pattern binder types"
+      "pair = (True, 0). choose = \\((item, 0) | (True, item)) -> item. x = choose pair."
+      "E2011"
+      "or-pattern binder 'item' has incompatible types",
+    rejects
+      "source pipeline rejects duplicate binders inside one or-pattern alternative"
+      "pair = (1, 2). x = case pair of { | (item, item) | (left, right) -> 0. | _ -> 1. }."
+      "E2011"
+      "duplicate case pattern binder 'item'",
     ( "source pipeline rejects duplicate binders inside matching or-pattern alternatives",
       testSourcePipelineRejectsDuplicateBindersInMatchedOrPatternAlternative
     ),
     ( "source pipeline rejects duplicate as-binders in or-pattern alternatives",
       testSourcePipelineRejectsDuplicateAsBinderInOrPattern
     ),
-    ( "source pipeline rejects tuple patterns for incompatible scrutinees",
-      testSourcePipelineRejectsTuplePatternScrutineeMismatch
-    ),
-    ( "source pipeline rejects tuple pattern arity mismatches",
-      testSourcePipelineRejectsTuplePatternArityMismatch
-    ),
-    ( "source pipeline rejects duplicate pattern binders",
-      testSourcePipelineRejectsDuplicatePatternBinders
-    ),
-    ( "source pipeline rolls back duplicate binder pattern constraints",
-      testSourcePipelineRollsBackDuplicateBinderPatternConstraints
-    ),
-    ( "source pipeline rejects incompatible literal pattern types",
-      testSourcePipelineRejectsIncompatibleLiteralPattern
-    ),
-    ( "source pipeline skips invalid pattern arm bodies",
-      testSourcePipelineSkipsInvalidPatternArmBodies
-    ),
-    ( "source pipeline rejects mismatched case arm result types",
-      testSourcePipelineRejectsMismatchedArmResultTypes
-    )
+    rejects
+      "source pipeline rejects tuple patterns for incompatible scrutinees"
+      "subject = 1. x = case subject of { | (left, right) -> left. | _ -> 0. }."
+      "E2011"
+      "tuple case pattern does not match scrutinee type Int",
+    rejects
+      "source pipeline rejects tuple pattern arity mismatches"
+      "pair = (1, 2). x = case pair of { | (left, right, extra) -> left. | _ -> 0. }."
+      "E2011"
+      "tuple case pattern expects 3 element(s), found 2",
+    rejects
+      "source pipeline rejects duplicate pattern binders"
+      "values = [1, 2]. x = case values of { | [item, item] -> item. | _ -> 0. }."
+      "E2011"
+      "duplicate case pattern binder 'item'",
+    rejects
+      "source pipeline rolls back duplicate binder pattern constraints"
+      "data Pair a b = Empty | Pair a b. seed = Empty. x = case seed of { | Pair [item] item -> 0. | _ -> 0. }. ok = Pair 1 1."
+      "E2011"
+      "duplicate case pattern binder 'item'",
+    rejects
+      "source pipeline rejects incompatible literal pattern types"
+      "x = case True of { | 0 -> 1. | _ -> 2. }."
+      "E2011"
+      "does not match scrutinee type",
+    rejects
+      "source pipeline skips invalid pattern arm bodies"
+      "x = case True of { | 0 -> 1 + False. | _ -> 0. }."
+      "E2011"
+      "case pattern of type Int64 does not match scrutinee type Bool",
+    rejects
+      "source pipeline rejects mismatched case arm result types"
+      "x = case 1 of { | 0 -> True. | _ -> 2. }."
+      "E2012"
+      "case arms must have matching types"
   ]
-
-testSourcePipelineAcceptsVariableBinder :: IO ()
-testSourcePipelineAcceptsVariableBinder = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case 1 of { | item -> item + 1. }."
-  assertCompiles "variable binder result" result
-
-testSourcePipelineAcceptsLiteralAndWildcardPatterns :: IO ()
-testSourcePipelineAcceptsLiteralAndWildcardPatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case 1 of { | 0 -> False. | _ -> True. }."
-  assertCompiles "literal wildcard result" result
 
 testSourcePipelineRejectsFractionalLiteralPatterns :: IO ()
 testSourcePipelineRejectsFractionalLiteralPatterns = do
@@ -239,134 +297,6 @@ testSourcePipelineRejectsFractionalLiteralPatterns = do
     "fractional literal pattern result"
     "E0001"
     (compileErrors result)
-
-testSourcePipelineAcceptsDataConstructorValues :: IO ()
-testSourcePipelineAcceptsDataConstructorValues = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe = Nothing | Just. x = Nothing."
-  assertCompiles "data constructor subject" result
-
-testSourcePipelineAcceptsDataConstructorApplication :: IO ()
-testSourcePipelineAcceptsDataConstructorApplication = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. x = Just 1."
-  assertCompiles "data constructor application" result
-
-testSourcePipelineRejectsOverAppliedNullaryConstructor :: IO ()
-testSourcePipelineRejectsOverAppliedNullaryConstructor = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe = Nothing. x = Nothing 1."
-  assertSingleDiagnosticCode
-    "over-applied nullary constructor code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "over-applied nullary constructor text"
-    "cannot apply function of type Maybe"
-    (compileErrors result)
-
-testSourcePipelineAcceptsDataConstructorPatterns :: IO ()
-testSourcePipelineAcceptsDataConstructorPatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item -> item + 1. | Nothing -> 0. }."
-  assertCompiles "data constructor pattern" result
-
-testSourcePipelineTypesConstructorPatternBinders :: IO ()
-testSourcePipelineTypesConstructorPatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just True. x = case subject of { | Just item -> item + 1. | Nothing -> 0. }."
-  assertSingleDiagnosticCode
-    "constructor pattern binder type error code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor pattern binder type error text"
-    "cannot apply function"
-    (compileErrors result)
-
-testSourcePipelineRejectsConstructorPatternScrutineeMismatch :: IO ()
-testSourcePipelineRejectsConstructorPatternScrutineeMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = 1. x = case subject of { | Just item -> item. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "constructor pattern scrutinee mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor pattern scrutinee mismatch text"
-    "does not match scrutinee type Int64"
-    (compileErrors result)
-
-testSourcePipelineRejectsUnknownConstructorPatterns :: IO ()
-testSourcePipelineRejectsUnknownConstructorPatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "subject = [1]. x = case subject of { | Just item -> item + 1. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "unknown constructor pattern error code"
-    "E1001"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "unknown constructor pattern error text"
-    "unbound variable 'Just'"
-    (compileErrors result)
-
-testSourcePipelineRejectsConstructorPatternArityMismatch :: IO ()
-testSourcePipelineRejectsConstructorPatternArityMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just -> 1. | Nothing -> 0. }."
-  assertSingleDiagnosticCode
-    "constructor pattern arity mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor pattern arity mismatch text"
-    "constructor case pattern 'Just' expects 1 argument(s), found 0"
-    (compileErrors result)
-
-testSourcePipelineSkipsConstructorSubpatternsAfterScrutineeMismatch :: IO ()
-testSourcePipelineSkipsConstructorSubpatternsAfterScrutineeMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = 1. x = case subject of { | Just True -> 0. | _ -> 0. }. y = Just 1."
-  assertSingleDiagnosticCode
-    "constructor subpattern skip code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor subpattern skip text"
-    "does not match scrutinee type Int64"
-    (compileErrors result)
-
-testSourcePipelineStopsConstructorArgumentChecksAfterPayloadMismatch :: IO ()
-testSourcePipelineStopsConstructorArgumentChecksAfterPayloadMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Pair a b = Pair a b. seed = Pair 1 []. x = case seed of { | Pair True [False] -> 0. | _ -> 0. }. ok = Pair 1 [1]."
-  assertSingleDiagnosticCode
-    "constructor payload mismatch short-circuit code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor payload mismatch short-circuit text"
-    "case pattern of type Bool does not match scrutinee type Int"
-    (compileErrors result)
-
-testSourcePipelineRollsBackConstructorPayloadConstraintsAfterPayloadMismatch :: IO ()
-testSourcePipelineRollsBackConstructorPayloadConstraintsAfterPayloadMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Pair a b = Pair a b. seed = Pair [] 1. x = case seed of { | Pair [False] True -> 0. | _ -> 0. }. ok = Pair [1] 1."
-  assertSingleDiagnosticCode
-    "constructor payload rollback code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor payload rollback text"
-    "case pattern of type Bool does not match scrutinee type Int"
-    (compileErrors result)
-
-testSourcePipelineRejectsConstructorBranchMismatch :: IO ()
-testSourcePipelineRejectsConstructorBranchMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item -> 1. | Nothing -> False. }."
-  assertSingleDiagnosticCode
-    "constructor branch mismatch code"
-    "E2012"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "constructor branch mismatch text"
-    "case arms must have matching types"
-    (compileErrors result)
-
-testSourcePipelineInstantiatesGenericConstructorApplicationsIndependently :: IO ()
-testSourcePipelineInstantiatesGenericConstructorApplicationsIndependently = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Box a. first = Box 1. second = Box True."
-  assertCompiles "generic constructor applications" result
 
 testSourcePipelineEnforcesNamedGenericConstructorPayloadTypes :: IO ()
 testSourcePipelineEnforcesNamedGenericConstructorPayloadTypes = do
@@ -413,30 +343,6 @@ testSourcePipelineRejectsMismatchedEarlierLocalNamedGenericConstructorPayloadTyp
   assertSingleDiagnosticContains
     "earlier local named generic constructor payload mismatch text"
     "cannot apply function of type Status -> Box"
-    (compileErrors result)
-
-testSourcePipelineRejectsUnknownGenericConstructorPayloadTypeNames :: IO ()
-testSourcePipelineRejectsUnknownGenericConstructorPayloadTypeNames = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Box Foo. subject = Box 1."
-  assertSingleDiagnosticCode
-    "unknown generic constructor payload code"
-    "E2013"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "unknown generic constructor payload text"
-    "unknown constructor payload type 'Foo'"
-    (compileErrors result)
-
-testSourcePipelineLinksRepeatedGenericConstructorPayloadParameters :: IO ()
-testSourcePipelineLinksRepeatedGenericConstructorPayloadParameters = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Pair a = Pair a a. bad = Pair 1 True."
-  assertSingleDiagnosticCode
-    "generic constructor repeated parameter code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "generic constructor repeated parameter text"
-    "cannot apply function of type Int64 -> Pair"
     (compileErrors result)
 
 testSourcePipelineTypesRecursiveGenericConstructorFields :: IO ()
@@ -497,154 +403,12 @@ testSourcePipelineRejectsRecursiveGenericConstructorFieldMismatches = do
     "binding 'bad' declared as"
     (compileErrors result)
 
-testSourcePipelineInstantiatesGenericConstructorValuesIndependently :: IO ()
-testSourcePipelineInstantiatesGenericConstructorValuesIndependently = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Box a. makeInt = if True then Box else Box. makeBool = if False then Box else Box. first = makeInt 1. second = makeBool True."
-  assertCompiles "generic constructor values" result
-
-testSourcePipelineInstantiatesOrdinaryBindingsReturningGenericConstructors :: IO ()
-testSourcePipelineInstantiatesOrdinaryBindingsReturningGenericConstructors = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Box a. make = \\(x) -> Box x. first = make 1. second = make True."
-  assertCompiles "ordinary binding returning generic constructor" result
-
-testSourcePipelineTreatsConstructorPayloadsAsMonomorphic :: IO ()
-testSourcePipelineTreatsConstructorPayloadsAsMonomorphic = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box = Box Int. first = Box 1. second = Box True."
-  assertSingleDiagnosticCode
-    "monomorphic constructor payload code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "monomorphic constructor payload text"
-    "cannot apply function of type Int64 -> Box to argument of type Bool"
-    (compileErrors result)
-
-testSourcePipelineAcceptsListPatterns :: IO ()
-testSourcePipelineAcceptsListPatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [1]. x = case values of { | [head] -> head + 1. | [] -> 0. | _ -> 0. }."
-  assertCompiles "list pattern" result
-
-testSourcePipelineTypesListPatternBinders :: IO ()
-testSourcePipelineTypesListPatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [True]. x = case values of { | [head] -> head + 1. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "list pattern binder type error code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "list pattern binder type error text"
-    "cannot apply function"
-    (compileErrors result)
-
-testSourcePipelineAcceptsAsPatternBinders :: IO ()
-testSourcePipelineAcceptsAsPatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 41. x = case subject of { | whole @ Just item -> case whole of { | Just nested -> item + nested. | Nothing -> 0. }. | Nothing -> 0. }."
-  assertCompiles "as-pattern binder types" result
-
-testSourcePipelineAcceptsPatternGuardBinders :: IO ()
-testSourcePipelineAcceptsPatternGuardBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item if item > 0 -> item. | _ -> 0. }."
-  assertCompiles "pattern guard binder result" result
-
 testSourcePipelineRejectsNonBoolPatternGuards :: IO ()
 testSourcePipelineRejectsNonBoolPatternGuards = do
   result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | Just item if item -> item. | _ -> 0. }."
   assertSingleDiagnosticContains
     "non-Bool pattern guard text"
     "case guard must have type Bool"
-    (compileErrors result)
-
-testSourcePipelineRejectsDuplicateAsPatternBinders :: IO ()
-testSourcePipelineRejectsDuplicateAsPatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Just 1. x = case subject of { | item @ Just item -> item. | Nothing -> 0. }."
-  assertSingleDiagnosticCode
-    "duplicate as-pattern binder code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "duplicate as-pattern binder text"
-    "duplicate case pattern binder 'item'"
-    (compileErrors result)
-
-testSourcePipelineAcceptsOrPatternCommonBinders :: IO ()
-testSourcePipelineAcceptsOrPatternCommonBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a | Also a. subject = Also 41. x = case subject of { | Just item | Also item -> item + 1. | Nothing -> 0. }."
-  assertCompiles "or-pattern common binder result" result
-
-testSourcePipelineAcceptsLambdaOrPatternCommonBinders :: IO ()
-testSourcePipelineAcceptsLambdaOrPatternCommonBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a | Also a. choose = \\{ | (Just item | Also item) -> item + 1. | (_) -> 0. }. x = choose (Also 41)."
-  assertCompiles "lambda or-pattern common binder result" result
-
-testSourcePipelineAcceptsOrPatternGuardBinders :: IO ()
-testSourcePipelineAcceptsOrPatternGuardBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a | Also a. subject = Just 4. x = case subject of { | Just item | Also item if item > 0 -> item. | Nothing -> 0. | _ -> 0. }."
-  assertCompiles "or-pattern guard binder result" result
-
-testSourcePipelineRejectsOrPatternBinderSetMismatch :: IO ()
-testSourcePipelineRejectsOrPatternBinderSetMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Nothing. x = case subject of { | Just item | Nothing -> 0. | _ -> 1. }."
-  assertSingleDiagnosticCode
-    "or-pattern binder mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "or-pattern binder mismatch text"
-    "or-pattern alternatives must bind the same names"
-    (compileErrors result)
-
-testSourcePipelineRejectsLambdaOrPatternBinderSetMismatch :: IO ()
-testSourcePipelineRejectsLambdaOrPatternBinderSetMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. choose = \\(Just item | Nothing) -> 0. x = choose Nothing."
-  assertSingleDiagnosticCode
-    "lambda or-pattern binder mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "lambda or-pattern binder mismatch text"
-    "or-pattern alternatives must bind the same names"
-    (compileErrors result)
-
-testSourcePipelineDoesNotExposeOneSidedOrPatternBindersToArmBodies :: IO ()
-testSourcePipelineDoesNotExposeOneSidedOrPatternBindersToArmBodies = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Maybe a = Nothing | Just a. subject = Nothing. x = case subject of { | Just item | Nothing -> item. | _ -> 0. }."
-  assertSingleDiagnosticCode "or-pattern structure precedes its body" "E2011" (compileErrors result)
-  assertSingleDiagnosticContains "or-pattern binder set" "must bind the same names" (compileErrors result)
-
-testSourcePipelineRejectsIncompatibleOrPatternBinderTypes :: IO ()
-testSourcePipelineRejectsIncompatibleOrPatternBinderTypes = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (True, 0). x = case pair of { | (item, 0) | (True, item) -> item. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "or-pattern binder type mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "or-pattern binder type mismatch text"
-    "or-pattern binder 'item' has incompatible types"
-    (compileErrors result)
-
-testSourcePipelineRejectsIncompatibleLambdaOrPatternBinderTypes :: IO ()
-testSourcePipelineRejectsIncompatibleLambdaOrPatternBinderTypes = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (True, 0). choose = \\((item, 0) | (True, item)) -> item. x = choose pair."
-  assertSingleDiagnosticCode
-    "lambda or-pattern binder type mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "lambda or-pattern binder type mismatch text"
-    "or-pattern binder 'item' has incompatible types"
-    (compileErrors result)
-
-testSourcePipelineRejectsDuplicateBindersInsideOrPatternAlternative :: IO ()
-testSourcePipelineRejectsDuplicateBindersInsideOrPatternAlternative = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (1, 2). x = case pair of { | (item, item) | (left, right) -> 0. | _ -> 1. }."
-  assertSingleDiagnosticCode
-    "duplicate binder inside or-pattern code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "duplicate binder inside or-pattern text"
-    "duplicate case pattern binder 'item'"
     (compileErrors result)
 
 testSourcePipelineRejectsDuplicateBindersInMatchedOrPatternAlternative :: IO ()
@@ -671,42 +435,6 @@ testSourcePipelineRejectsDuplicateAsBinderInOrPattern = do
     "duplicate case pattern binder 'item'"
     (compileErrors result)
 
-testSourcePipelineRejectsListPatternScrutineeMismatch :: IO ()
-testSourcePipelineRejectsListPatternScrutineeMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "subject = 1. x = case subject of { | [head] -> head. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "list pattern scrutinee mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "list pattern scrutinee mismatch text"
-    "case pattern of list type does not match scrutinee type Int"
-    (compileErrors result)
-
-testSourcePipelineStopsListElementChecksAfterPayloadMismatch :: IO ()
-testSourcePipelineStopsListElementChecksAfterPayloadMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Empty | Box a. seed = [Empty]. x = case seed of { | [1, Box False] -> 0. | _ -> 0. }. ok = Box 1."
-  assertSingleDiagnosticCode
-    "list element mismatch short-circuit code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "list element mismatch short-circuit text"
-    "case pattern of type Int64 does not match scrutinee type Box"
-    (compileErrors result)
-
-testSourcePipelineRollsBackListElementConstraintsAfterPayloadMismatch :: IO ()
-testSourcePipelineRollsBackListElementConstraintsAfterPayloadMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Box a = Empty | Box a. seed = [Empty]. x = case seed of { | [Box False, 1] -> 0. | _ -> 0. }. ok = Box 1."
-  assertSingleDiagnosticCode
-    "list element rollback code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "list element rollback text"
-    "case pattern of type Int64 does not match scrutinee type Box"
-    (compileErrors result)
-
 testSourcePipelineRejectsListBranchMismatch :: IO ()
 testSourcePipelineRejectsListBranchMismatch = do
   result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [1]. x = case values of { | [head] -> 1. | [] -> False. }."
@@ -715,147 +443,18 @@ testSourcePipelineRejectsListBranchMismatch = do
     ["E2012"]
     (map (diagnosticCodeText . diagnosticCode) (compileErrors result))
 
-testSourcePipelineAcceptsConsLikeListPatterns :: IO ()
-testSourcePipelineAcceptsConsLikeListPatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [1, 2]. x = case values of { | [head | tail] -> head + hd tail. | [] -> 0. }."
-  assertCompiles "cons-like list pattern" result
+accepts :: Text -> Text -> NamedTest
+accepts label source = (label, check)
+  where
+    check = compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions source >>= assertCompiles label
 
-testSourcePipelineTypesConsLikeHeadBinders :: IO ()
-testSourcePipelineTypesConsLikeHeadBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [True]. x = case values of { | [head | tail] -> head + 1. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "cons-like head binder type error code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "cons-like head binder type error text"
-    "cannot apply function"
-    (compileErrors result)
-
-testSourcePipelineTypesConsLikeTailBinders :: IO ()
-testSourcePipelineTypesConsLikeTailBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [1]. x = case values of { | [head | tail] -> tail + 1. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "cons-like tail binder type error code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "cons-like tail binder type error text"
-    "cannot apply function"
-    (compileErrors result)
-
-testSourcePipelineRejectsConsLikeListPatternScrutineeMismatch :: IO ()
-testSourcePipelineRejectsConsLikeListPatternScrutineeMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "subject = 1. x = case subject of { | [head | tail] -> head. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "cons-like list pattern scrutinee mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "cons-like list pattern scrutinee mismatch text"
-    "case pattern of list type does not match scrutinee type Int"
-    (compileErrors result)
-
-testSourcePipelineAcceptsTuplePatterns :: IO ()
-testSourcePipelineAcceptsTuplePatterns = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (1, 2). x = case pair of { | (left, right) -> left + right. }."
-  assertCompiles "tuple pattern" result
-
-testSourcePipelineTypesTuplePatternBinders :: IO ()
-testSourcePipelineTypesTuplePatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (True, 1). x = case pair of { | (left, right) -> right + left. }."
-  assertSingleDiagnosticCode
-    "tuple pattern binder type error code"
-    "E2006"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "tuple pattern binder type error text"
-    "cannot apply function"
-    (compileErrors result)
-
-testSourcePipelineRejectsTuplePatternScrutineeMismatch :: IO ()
-testSourcePipelineRejectsTuplePatternScrutineeMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "subject = 1. x = case subject of { | (left, right) -> left. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "tuple pattern scrutinee mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "tuple pattern scrutinee mismatch text"
-    "tuple case pattern does not match scrutinee type Int"
-    (compileErrors result)
-
-testSourcePipelineRejectsTuplePatternArityMismatch :: IO ()
-testSourcePipelineRejectsTuplePatternArityMismatch = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "pair = (1, 2). x = case pair of { | (left, right, extra) -> left. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "tuple pattern arity mismatch code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "tuple pattern arity mismatch text"
-    "tuple case pattern expects 3 element(s), found 2"
-    (compileErrors result)
-
-testSourcePipelineRejectsDuplicatePatternBinders :: IO ()
-testSourcePipelineRejectsDuplicatePatternBinders = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "values = [1, 2]. x = case values of { | [item, item] -> item. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "duplicate pattern binder code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "duplicate pattern binder text"
-    "duplicate case pattern binder 'item'"
-    (compileErrors result)
-
-testSourcePipelineRollsBackDuplicateBinderPatternConstraints :: IO ()
-testSourcePipelineRollsBackDuplicateBinderPatternConstraints = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "data Pair a b = Empty | Pair a b. seed = Empty. x = case seed of { | Pair [item] item -> 0. | _ -> 0. }. ok = Pair 1 1."
-  assertSingleDiagnosticCode
-    "duplicate binder rollback code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "duplicate binder rollback text"
-    "duplicate case pattern binder 'item'"
-    (compileErrors result)
-
-testSourcePipelineRejectsIncompatibleLiteralPattern :: IO ()
-testSourcePipelineRejectsIncompatibleLiteralPattern = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case True of { | 0 -> 1. | _ -> 2. }."
-  assertSingleDiagnosticCode
-    "pattern type error code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "pattern type error text"
-    "does not match scrutinee type"
-    (compileErrors result)
-
-testSourcePipelineSkipsInvalidPatternArmBodies :: IO ()
-testSourcePipelineSkipsInvalidPatternArmBodies = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case True of { | 0 -> 1 + False. | _ -> 0. }."
-  assertSingleDiagnosticCode
-    "invalid pattern arm body is skipped code"
-    "E2011"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "invalid pattern arm body is skipped text"
-    "case pattern of type Int64 does not match scrutinee type Bool"
-    (compileErrors result)
-
-testSourcePipelineRejectsMismatchedArmResultTypes :: IO ()
-testSourcePipelineRejectsMismatchedArmResultTypes = do
-  result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "x = case 1 of { | 0 -> True. | _ -> 2. }."
-  assertSingleDiagnosticCode
-    "pattern branch mismatch code"
-    "E2012"
-    (compileErrors result)
-  assertSingleDiagnosticContains
-    "pattern branch mismatch text"
-    "case arms must have matching types"
-    (compileErrors result)
+rejects :: Text -> Text -> Text -> Text -> NamedTest
+rejects label source code message = (label, check)
+  where
+    check = do
+      result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions source
+      assertSingleDiagnosticCode label code (compileErrors result)
+      assertSingleDiagnosticContains label message (compileErrors result)
 
 assertCompiles :: Text -> CompileResult -> IO ()
 assertCompiles label result = do

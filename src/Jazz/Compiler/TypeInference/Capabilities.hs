@@ -7,6 +7,7 @@
 module Jazz.Compiler.TypeInference.Capabilities
   ( requireConstraints,
     requireRecursiveEvidence,
+    validateClosedConstraint,
     solveRequirements,
     constraintEntailed,
     assumptionEvidence,
@@ -36,7 +37,9 @@ import Jazz.Compiler.Diagnostics
     SourceSpan,
     setDiagnosticPrimarySpan,
   )
-import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (OverlappingConstraintImplementations))
+import Jazz.Compiler.Diagnostics.Cause
+  ( TypeErrorCause (MissingExplicitConstraintImpl, OverlappingConstraintImplementations),
+  )
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
 import Jazz.Compiler.Identity
   ( BinderId,
@@ -77,7 +80,6 @@ import Jazz.Compiler.TypeInference.Computation
     get,
     mkAmbiguousConstraintError,
     mkInferenceTypeError,
-    mkMissingExplicitConstraintImplFactError,
     modifyEvidence,
     put,
     stepEvidence,
@@ -87,7 +89,8 @@ import Jazz.Compiler.TypeInference.Computation
 import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..))
 import Jazz.Compiler.TypeInference.Schemes (InstantiatedScheme (..))
 import Jazz.Compiler.TypeInference.Solver
-  ( diagnosticType,
+  ( dereferenceType,
+    diagnosticType,
     integerLiteralRangeFor,
     resolveType,
   )
@@ -134,6 +137,25 @@ allocateEvidenceHoles !count = stepEvidence $ \output ->
   let !first = evidenceNextHole output
    in (map EvidenceHoleId (take count [first ..]), output {evidenceNextHole = first + count})
 
+-- A closed signature must be satisfiable even if nobody calls the binding.
+-- Only occurrences need a proof in the evidence table.
+validateClosedConstraint :: SourceSpan -> TypeSchemeConstraint -> Check ()
+validateClosedConstraint at (TypeSchemeConstraint capability argument) = do
+  inputs <- context id
+  current <- get
+  let owner = contextOwner inputs
+      facts = declarationCapabilities (contextDeclarations inputs)
+  _ <- commitEvidence owner at capability (resolveCapabilityEvidence owner facts [] capability argument current)
+  pure ()
+
+commitEvidence ::
+  SourceUnitOwner -> SourceSpan -> CapabilityId -> Either Diagnostic (proof, SolverState) -> Check proof
+commitEvidence owner at capability result = case result of
+  Left diagnostic ->
+    withDiagnosticContext (SatisfyingConstraint (renderCapabilityIdIn owner capability)) at $
+      typeError (setDiagnosticPrimarySpan at diagnostic)
+  Right (selected, next) -> put next >> pure selected
+
 -- Seeds stay requests until their component knows the callee's final constraints.
 -- A nested owner cannot quantify the captured monotype, so it forwards that use.
 solveRequirements ::
@@ -158,18 +180,13 @@ solveRequirements binding recursive assumptions outer requirements = do
           let target = resolveType initial argument
            in mustDefer capability target (freeTypeVariables target)
         RecursiveRequirement _ _ binder -> Map.notMember binder recursive
-      report at capability diagnostic =
-        withDiagnosticContext (SatisfyingConstraint (renderCapabilityIdIn owner capability)) at $
-          typeError (setDiagnosticPrimarySpan at diagnostic)
       select capability target variables current =
         case Map.lookup (capability, target) supplied of
           Just proof | not (null target) -> Right (proof, current)
           -- Earlier requests may have changed the representatives in the givens.
           _ -> resolveEvidenceForTarget owner facts given capability target variables current
       satisfy at capability target variables current =
-        case select capability target variables current of
-          Left diagnostic -> report at capability diagnostic
-          Right (selected, next) -> put next >> pure selected
+        commitEvidence owner at capability (select capability target variables current)
       satisfyRecursive at (TypeSchemeConstraint capability argument) = do
         current <- get
         let target = resolveType current argument
@@ -180,12 +197,15 @@ solveRequirements binding recursive assumptions outer requirements = do
       solve requirement = case requirement of
         DictionaryRequirement (EvidenceHoleId hole) at capability argument -> do
           current <- get
-          let target = resolveType current argument
+          -- Consecutive requests for an operator chain often share a long
+          -- substitution tail. Reuse the unifier's path compression.
+          let (root, compressed) = dereferenceType current argument
+              target = resolveType compressed root
               variables = freeTypeVariables target
           if mustDefer capability target variables
             then emit (Seq.singleton requirement)
             else do
-              selected <- satisfy at capability target variables current
+              selected <- satisfy at capability target variables compressed
               publish hole [selected]
         RecursiveRequirement (EvidenceHoleId hole) at binder -> case Map.lookup binder recursive of
           Nothing -> emit (Seq.singleton requirement)
@@ -247,7 +267,7 @@ resolveEvidenceForTarget owner facts assumptions capability target variables sta
   | otherwise = case candidates of
       [] | not (IntSet.null unresolvedTargetVariables) -> Left ambiguous
       [] ->
-        Left (mkMissingExplicitConstraintImplFactError owner capability (diagnosticType state target))
+        Left (mkInferenceTypeError owner (MissingExplicitConstraintImpl name (diagnosticType state target)))
       [(template, instantiated, matched)] -> do
         let headTarget = instantiatedType instantiated
             prerequisites = instantiatedConstraints instantiated

@@ -20,7 +20,7 @@ import Data.List (tails)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Void (absurd)
-import Jazz.Compiler.Diagnostics (Diagnostic)
+import Jazz.Compiler.Diagnostics (Diagnostic, typeErrorAt)
 import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (OverlappingImplementations))
 import Jazz.Compiler.Identity
   ( CapabilityId,
@@ -40,9 +40,6 @@ import Jazz.Compiler.SemanticDeclarations
         scopeImplementations
       ),
     implementationTarget,
-  )
-import Jazz.Compiler.TypeInference.Computation
-  ( mkInvalidCapabilityDeclarationError,
   )
 import Jazz.Compiler.TypeInference.Schemes
   ( InstantiatedScheme (..),
@@ -124,7 +121,7 @@ validateImplementationCoherence owner facts =
     [] -> Right ()
     right : _ ->
       Left $
-        mkInvalidCapabilityDeclarationError
+        typeErrorAt
           (implementationSpan right)
           (OverlappingImplementations (renderCapabilityIdIn owner (implementationCapability right)))
   where

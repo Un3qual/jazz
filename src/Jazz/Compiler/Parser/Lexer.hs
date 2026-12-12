@@ -47,7 +47,7 @@ import Jazz.Compiler.Name
 import Jazz.Compiler.OperatorSpelling
   ( isOperatorChar,
   )
-import Jazz.Compiler.SourceSpan (pointSpan, rangeSpan)
+import Jazz.Compiler.SourceSpan (SourcePath, SourceSpan (spanSourcePath), pointSpan, rangeSpan)
 import Jazz.Compiler.TypeRepresentation (NumericType (..))
 import Text.Megaparsec
   ( Parsec,
@@ -119,31 +119,33 @@ data LexedSource = LexedSource
   deriving stock (Generic)
   deriving anyclass (NFData)
 
-tokenize :: Text -> Either Diagnostic LexedSource
-tokenize source =
-  first lexicalFailureDiagnostic (tokenizeDetailed source)
+tokenize :: Maybe SourcePath -> Text -> Either Diagnostic LexedSource
+tokenize path = first lexicalFailureDiagnostic . tokenizeDetailed path
 
-tokenizeDetailed :: Text -> Either LexicalFailure LexedSource
-tokenizeDetailed source =
+tokenizeDetailed :: Maybe SourcePath -> Text -> Either LexicalFailure LexedSource
+tokenizeDetailed path source =
   {-# SCC "jazz-stage:lexing" #-}
   first
-    (lexerFailureFromBundle source)
+    (locateFailure . lexerFailureFromBundle source)
     ( MP.runParser
-        (skipIgnored *> (LexedSource <$> lexerTokens <*> (sourcePosSpan <$> MP.getSourcePos)) <* MP.eof)
+        (skipIgnored *> (LexedSource <$> lexerTokens path <*> end) <* MP.eof)
         "jazz source"
         source
     )
+  where
+    end = located . sourcePosSpan <$> MP.getSourcePos
+    located at = at {spanSourcePath = path}
+    locateFailure failure = failure {lexicalFailureSpan = located (lexicalFailureSpan failure)}
 
-lexerTokens :: LexerParser [Token]
-lexerTokens =
-  MP.many (L.lexeme skipIgnored tokenParser)
+lexerTokens :: Maybe SourcePath -> LexerParser [Token]
+lexerTokens path = MP.many (L.lexeme skipIgnored (tokenParser path))
 
 skipIgnored :: LexerParser ()
 skipIgnored =
   L.space space1 (L.skipLineComment "#") MP.empty
 
-tokenParser :: LexerParser Token
-tokenParser = do
+tokenParser :: Maybe SourcePath -> LexerParser Token
+tokenParser path = do
   start <- MP.getSourcePos
   startOffset <- MP.getOffset
   let !startLine = unPos (MP.sourceLine start)
@@ -185,7 +187,7 @@ tokenParser = do
     Token
       { tokenKind = kind,
         tokenLexeme = raw,
-        tokenSpan = rangeSpan startLine startColumn startLine endColumn
+        tokenSpan = (rangeSpan startLine startColumn startLine endColumn) {spanSourcePath = path}
       }
 
 -- Force the slice while matching so the raw spelling keeps no lexer state.
@@ -215,9 +217,15 @@ quotedText delimiter literalKind spanValue = do
       next <- MP.optional (MP.lookAhead MP.anySingle)
       case next of
         Nothing -> literalFailure spanValue (UnterminatedLiteral literalKind)
-        Just '\\' -> Text.pack <$> MP.some (escapedScalar delimiter literalKind spanValue)
+        Just '\\' -> do
+          escapes <- MP.some (escapedScalar delimiter literalKind spanValue)
+          pure $! Text.pack escapes
         Just value
-          | ordinary value -> MP.takeWhile1P (Just "literal characters") ordinary
+          | ordinary value -> do
+              -- Scan a nonempty run as Text, then advance Megaparsec by the
+              -- character count so offsets remain correct for Unicode.
+              input <- MP.getInput
+              MP.takeP Nothing (Text.length (Text.takeWhile ordinary input))
           | otherwise -> do
               void MP.anySingle
               if value == '\n' || value == '\r'
@@ -294,7 +302,7 @@ symbolToken spanValue = do
 
 numericToken :: LexerParser TokenKind
 numericToken = do
-  whole <- L.decimal
+  !whole <- decimalValue <$> MP.takeWhile1P (Just "integer") isDigit
   fractional <- MP.optional (MP.try (char '.' <* MP.lookAhead (MP.satisfy isDigit)))
   case fractional of
     Nothing -> pure (TInt whole)
@@ -309,8 +317,28 @@ numericToken = do
             ]
         MP.notFollowedBy (MP.satisfy isIdentifierContinuationCharacter)
         pure width
-      let fraction = Text.foldl' (\value digit -> value * 10 + fromIntegral (ord digit - ord '0')) 0 digits
+      let !fraction = decimalValue digits
       pure (TFloat (mkFractionalLiteralSource whole fraction (Text.length digits)) (fromMaybe NumericFloat64 target))
+
+-- Keep the tight fold for ordinary numbers. For long inputs, combining
+-- balanced halves avoids multiplying a growing Integer once per digit.
+-- The caller keeps the original fractional width, including leading zeros.
+decimalValue :: Text -> Integer
+decimalValue digits
+  | Text.compareLength digits chunkSize == GT =
+      let significant = Text.dropWhile (== '0') digits
+       in convert (Text.length significant) significant
+  | otherwise = small digits
+  where
+    chunkSize = 96
+    small = Text.foldl' (\value digit -> value * 10 + fromIntegral (ord digit - ord '0')) 0
+    convert width input
+      | width <= chunkSize = small input
+      | otherwise =
+          let leftWidth = quot width 2
+              rightWidth = width - leftWidth
+              (left, right) = Text.splitAt leftWidth input
+           in convert leftWidth left * 10 ^ rightWidth + convert rightWidth right
 
 identifierKind :: Text -> TokenKind
 identifierKind ident = maybe (TIdentifier ident) TKeyword (lookupKeyword ident)

@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Pure exhaustiveness and arm-usefulness analysis for typed Jazz patterns.
@@ -64,29 +65,53 @@ analyzePatternCoverage ::
   SourceSpan ->
   [CoverageArm] ->
   [(SourceSpan, PatternCoverageFailure)]
-analyzePatternCoverage inventory expressionType caseSpan arms =
-  foldl (flip (:)) exhaustivenessFailure unreachableFailuresReversed
+analyzePatternCoverage inventory expressionType caseSpan arms
+  | CoverageArm (CoverageConstructor _ []) _ _ : _ : _ <- arms =
+      flat 1 Set.empty arms
+  | otherwise = analyze 1 [] arms
   where
     domain = constructorDomain inventory expressionType
-    (coveredRowsReversed, unreachableFailuresReversed) =
-      foldl' analyzeArm ([], []) (zip [1 ..] arms)
 
-    analyzeArm (previousRows, failures) (armIndex, CoverageArm patternValue guarded at) =
-      let normalizedPattern = simplifyCoveragePattern domain patternValue
-          useful = isJust (usefulPatternVector [domain] previousRows [normalizedPattern])
-          nextFailures =
-            if useful
-              then failures
-              else (at, UnreachablePatternArm armIndex) : failures
-          nextRows =
-            if guarded || not useful then previousRows else [normalizedPattern] : previousRows
-       in (nextRows, nextFailures)
+    -- Fieldless constructors only overlap identical tags. Emit failures as
+    -- they occur so a caller asking for the first error can stop immediately.
+    flat !index seen (CoverageArm (CoverageConstructor tag []) guarded at : rest)
+      | Set.member tag seen = (at, UnreachablePatternArm index) : flat (index + 1) seen rest
+      | guarded = flat (index + 1) seen rest
+      | otherwise = flat (index + 1) (Set.insert tag seen) rest
+    flat _ _ [CoverageArm CoverageWildcard False _] | OpenDomain <- domain = []
+    flat _ seen [] = case domain of
+      OpenDomain -> [(caseSpan, NonExhaustivePattern CoverageWildcard)]
+      FiniteDomain shapes visible ->
+        case firstMissingShape seen shapes of
+          Nothing -> []
+          Just shape -> [(caseSpan, NonExhaustivePattern (missingWitness visible shape))]
+    -- A mixed match still needs the matrix. Only distinct unguarded rows
+    -- contribute to it, and their order cannot affect subsequent usefulness.
+    flat index seen rest =
+      analyze index [[CoverageConstructor tag []] | tag <- Set.toList seen] rest
 
-    exhaustivenessFailure =
+    analyze !index previousRows (CoverageArm patternValue guarded at : rest)
+      | not useful = (at, UnreachablePatternArm index) : continue previousRows
+      | guarded = continue previousRows
+      | otherwise = continue ([normalizedPattern] : previousRows)
+      where
+        normalizedPattern = simplifyCoveragePattern domain patternValue
+        useful = isJust (usefulPatternVector [domain] previousRows [normalizedPattern])
+        continue rows = analyze (index + 1) rows rest
+    analyze _ coveredRowsReversed [] =
       case usefulPatternVector [domain] coveredRowsReversed [CoverageWildcard] of
         Nothing -> []
         Just [missing] -> [(caseSpan, NonExhaustivePattern missing)]
         Just _ -> coverageInvariant "exhaustiveness witness arity"
+
+firstMissingShape :: Set.Set CoverageConstructor -> [ConstructorShape] -> Maybe ConstructorShape
+firstMissingShape seen = find ((`Set.notMember` seen) . shapeConstructor)
+
+-- Keep visibility lazy until a diagnostic actually needs the witness.
+missingWitness :: Bool -> ConstructorShape -> CoveragePattern
+missingWitness visible shape
+  | visible = CoverageConstructor (shapeConstructor shape) (wildcardFields shape)
+  | otherwise = CoverageWildcard
 
 type PatternMatrix = [[CoveragePattern]]
 
@@ -160,7 +185,7 @@ usefulPatternVector (domain : restDomains) matrix (query : restQuery) =
       case domain of
         FiniteDomain shapes available ->
           let present = matrixConstructors matrix
-           in case find ((`Set.notMember` present) . shapeConstructor) shapes of
+           in case firstMissingShape present shapes of
                 Nothing ->
                   asum
                     [ usefulSpecialization (shapeConstructor shape) shape (wildcardFields shape)
@@ -168,12 +193,7 @@ usefulPatternVector (domain : restDomains) matrix (query : restQuery) =
                     ]
                 Just missingShape -> do
                   restWitness <- usefulPatternVector restDomains (defaultMatrix matrix) restQuery
-                  -- Usefulness needs only Just/Nothing. Force availability only
-                  -- when a diagnostic demands the missing-pattern witness.
-                  let witness
-                        | available = CoverageConstructor (shapeConstructor missingShape) (wildcardFields missingShape)
-                        | otherwise = CoverageWildcard
-                  pure (witness : restWitness)
+                  pure (missingWitness available missingShape : restWitness)
         OpenDomain -> do
           restWitness <- usefulPatternVector restDomains (defaultMatrix matrix) restQuery
           pure (CoverageWildcard : restWitness)

@@ -31,9 +31,6 @@ import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
-import Jazz.Compiler.Diagnostics.Warnings
-  ( defaultWarningSettings,
-  )
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..))
 import Jazz.Compiler.Driver
   ( RunResult,
@@ -51,18 +48,27 @@ import Jazz.Compiler.Identity
   )
 import Jazz.Compiler.Invariant (CompilerInvariantViolation)
 import Jazz.Compiler.Lowering
-import Jazz.Compiler.Modules.Compiler
-  ( CompiledModule (..),
-    compileResolvedModule,
-  )
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
-import Jazz.Compiler.Modules.Interface (emptyCompileInputs)
 import Jazz.Compiler.Name (mkIdentifier)
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (RootCallable))
 import Jazz.Compiler.Runtime.Cell (CellState (..), completeCell, newCell, readCell)
 import Jazz.Compiler.Runtime.Dictionaries (applyDictionaryArguments, invalidDictionaryCode)
-import Jazz.Compiler.Runtime.Executable (ActionCode (..), ArmCode (..), BindingCode (..), Code (..), DeclarationCode (..), FunctionCode (..), Instruction (..), PreparedLiteral (..), RuntimeAddress, ScopeCode, ScopeRecipe (..))
+import Jazz.Compiler.Runtime.Executable
+  ( ActionCode (..),
+    ArmCode (..),
+    BindingCode (..),
+    BindingMode (WithDictionaries),
+    Code (..),
+    DeclarationCode (..),
+    FunctionCode (..),
+    Instruction (..),
+    PreparedLiteral (..),
+    RuntimeAddress,
+    ScopeCode,
+    ScopeRecipe (..),
+  )
 import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)
 import Jazz.Compiler.Runtime.ScopeCells (allocateScope, newMemoAllocator)
 import Jazz.Compiler.Runtime.Types (DeferredRecipe (..), MemoOwner (..), RuntimeDictionary (..), RuntimeEntry (..), RuntimeValue (..))
@@ -283,7 +289,7 @@ testCrossSessionSpecializationOwner :: IO ()
 testCrossSessionSpecializationOwner = do
   allocator <- newMemoAllocator
   let code = Code (pointSpan 1 1) (Constant (IntegerConstant 41))
-      binding = BindingCode code (Just [(0, 0)]) mempty
+      binding = BindingCode code (WithDictionaries (NonEmpty.singleton (0, 0))) mempty
       allocate = allocateScope allocator IntMap.empty
   earlier <- allocate (ScopeCode [(slot, binding) | slot <- [1 .. 100]] [] [] Nothing)
   later <- allocate (ScopeCode [] [Implementation 0 [] []] [] Nothing)
@@ -313,7 +319,8 @@ testMemoHitSkipsConstruction :: IO ()
 testMemoHitSkipsConstruction = do
   allocator <- newMemoAllocator
   let code = Code (pointSpan 1 1) (Constant (IntegerConstant 41))
-      scope = ScopeCode [(1, BindingCode code (Just [(3, 0)]) mempty)] [Implementation 2 [] []] [] Nothing
+      binding = BindingCode code (WithDictionaries (NonEmpty.singleton (3, 0))) mempty
+      scope = ScopeCode [(1, binding)] [Implementation 2 [] []] [] Nothing
   environment <- allocateScope allocator IntMap.empty scope
   case IntMap.lookup 1 environment of
     Just receiver -> do
@@ -379,7 +386,7 @@ testIncompatibleMemoAllocators = forM_ [False, True] $ \factory -> do
         [ ( 0,
             BindingCode
               (Code (pointSpan 1 1) (Constant (IntegerConstant 41)))
-              (Just [(0, 0)])
+              (WithDictionaries (NonEmpty.singleton (0, 0)))
               mempty
           )
         ]
@@ -647,7 +654,7 @@ analyzeRuntimeFacts source = do
   resolved <- either (failTest . renderDiagnostic) pure (resolveSourceFixture source)
   let (inference, emitted) =
         runState
-          (compileResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved)
+          (compileResolvedModule mempty resolved)
           initialLoweringState
   case inference of
     CheckRejected _ -> failTest ("runtime-facts analysis failed: " <> Text.unlines (map renderDiagnostic (checkDiagnostics inference)))

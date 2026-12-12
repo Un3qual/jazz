@@ -6,7 +6,6 @@
 module Jazz.TestCore
   ( resolveFixture,
     resolveSourceFixture,
-    resolveParsedModule,
     resolveModuleFixture,
     fixturePatternLiteral,
     moduleSpans,
@@ -20,13 +19,13 @@ module Jazz.TestCore
   )
 where
 
+import Data.Functor (void)
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Void (Void)
 import Jazz.Compiler.AST
 import Jazz.Compiler.Diagnostics (Diagnostic, SourceSpan)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
@@ -39,7 +38,7 @@ import Jazz.Compiler.Modules.Resolved
 import Jazz.Compiler.Modules.Resolver (resolveModule, resolveStandaloneModule, resolveUnit)
 import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
 import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution, ResolutionContext (..), prepareNameResolution)
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts)
+import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ModuleEnvironment, ScopeCapabilityFacts)
 import Jazz.Compiler.SemanticFacts (SemanticFactInvariantFailure (MissingExportScheme))
 import Jazz.Compiler.SourceUnit
 
@@ -51,11 +50,11 @@ fixtureNames owner ambient =
 -- every selected name and owns all materialization and private-support rules.
 publishClosedFixture ::
   ModuleNames ->
-  DeclarationEnvironment Void ->
+  ModuleEnvironment ->
   ScopeCapabilityFacts ->
   Either SemanticFactInvariantFailure ModuleInterface
 publishClosedFixture names environment inherited =
-  publishModuleInterface names environment inherited $ \declaration ->
+  publishModuleInterface names (void environment) inherited $ \declaration ->
     let reference = declarationReference declaration
      in maybe
           (Left (MissingExportScheme reference))
@@ -84,13 +83,6 @@ resolveSourceFixture source = do
   unit <- prepareSource (StandaloneInput standaloneSourceFile) source
   resolveStandaloneModule mempty unit
 
-resolveParsedModule :: ModuleIdentity -> ParsedSource -> Either Diagnostic ResolvedModule
-resolveParsedModule identity surface = do
-  unit <- prepareSourceUnit identity surface
-  let owner = NamedSourceUnit (moduleIdentityPath identity)
-      context = ResolutionContext owner mempty emptyImportScope
-  resolveUnit context unit
-
 -- Dependencies are already resolved by each focused fixture; no graph traversal.
 resolveModuleFixture :: ModuleIdentity -> [ResolvedModule] -> Text -> Either Diagnostic ResolvedModule
 resolveModuleFixture identity dependencies source = do
@@ -116,13 +108,13 @@ foldResolvedSyntax visit expression =
   visit (expressionNode expression) reference Nothing <> case expression of
     ELit {} -> mempty
     EVar {} -> mempty
-    EFunction _ _ _ rows -> foldMap row rows
+    EFunction _ _ rows -> foldMap row rows
     EList _ values -> foldMap (foldResolvedSyntax visit) values
     ETuple _ values -> foldMap (foldResolvedSyntax visit) values
     EApply _ function argument -> foldResolvedSyntax visit function <> foldResolvedSyntax visit argument
     ETypeApplication _ function _ _ -> foldResolvedSyntax visit function
     EIf _ condition yes no -> foldMap (foldResolvedSyntax visit) [condition, yes, no]
-    ECase _ _ subject rows -> foldResolvedSyntax visit subject <> foldMap row rows
+    ECase _ subject rows -> foldResolvedSyntax visit subject <> foldMap row rows
     EBlock _ (ResolvedBlock scope) -> foldScopeSyntax visit scope
     _ -> error "source sugar survived normalizing resolution"
   where

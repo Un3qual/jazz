@@ -68,7 +68,7 @@ tests =
     ("parses opt-in generated scale case selectors", testCompilerScaleCommandSelection),
     ("list implementation selection reaches benchmark stages", testListImplementationSelection),
     ("rejects ambiguous generated scale case selectors", testCompilerScaleCommandRejection),
-    ("sequential polymorphism preserves exact compiler semantics", testSequentialPolymorphismSemantics),
+    ("generated compilation workloads preserve exact results", testCompilationSemantics),
     ("wide module fanout preserves exact compiler semantics", testWideModuleFanoutSemantics),
     ("resolver fact-rich modules preserve exact compiler semantics", testResolverFactRichSemantics),
     ("wide constructor scale cases preserve currying and field order", testWideConstructorApplicationSemantics),
@@ -224,6 +224,14 @@ testCompilerScaleRegistry =
       ("sequential-polymorphic-bindings-0128", SequentialPolymorphicBindings, 128, Nothing),
       ("sequential-polymorphic-bindings-0256", SequentialPolymorphicBindings, 256, Nothing),
       ("sequential-polymorphic-bindings-0512", SequentialPolymorphicBindings, 512, Nothing),
+      ("repeated-pair-types-0010", RepeatedPairTypes, 10, Nothing),
+      ("repeated-pair-types-0012", RepeatedPairTypes, 12, Nothing),
+      ("repeated-pair-types-0014", RepeatedPairTypes, 14, Nothing),
+      ("repeated-pair-types-0016", RepeatedPairTypes, 16, Nothing),
+      ("constructor-alternatives-0128", ConstructorAlternatives, 128, Nothing),
+      ("constructor-alternatives-0256", ConstructorAlternatives, 256, Nothing),
+      ("constructor-alternatives-0512", ConstructorAlternatives, 512, Nothing),
+      ("constructor-alternatives-1024", ConstructorAlternatives, 1024, Nothing),
       ("wide-module-fanout-0008x0016", WideModuleFanout, 8, Just 16),
       ("wide-module-fanout-0016x0016", WideModuleFanout, 16, Just 16),
       ("wide-module-fanout-0032x0016", WideModuleFanout, 32, Just 16),
@@ -429,13 +437,21 @@ assertCommandError label expected arguments =
     Left message -> assertEqual label expected message
     Right _ -> failTest ("expected benchmark command rejection: " <> label)
 
-testSequentialPolymorphismSemantics :: IO ()
-testSequentialPolymorphismSemantics = do
-  programCase <- loadCompilerScaleCase "sequential-polymorphic-bindings-0064"
-  actualOutput <- runCompilerScaleCase defaultLibraryImplementations programCase
-  assertEqual "sequential polymorphism output" "(42, True)" actualOutput
-  prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
-  runPreparedBenchmark prepared
+testCompilationSemantics :: IO ()
+testCompilationSemantics =
+  mapM_
+    check
+    [ ("sequential-polymorphic-bindings-0064", "(42, True)"),
+      ("repeated-pair-types-0010", "1"),
+      ("constructor-alternatives-0128", "1")
+    ]
+  where
+    check (identifier, expected) = do
+      programCase <- loadCompilerScaleCase identifier
+      actual <- runCompilerScaleCase defaultLibraryImplementations programCase
+      assertEqual identifier expected actual
+      prepared <- prepareCompilerScaleBenchmark defaultLibraryImplementations CompilationBenchmark programCase
+      runPreparedBenchmark prepared
 
 testWideModuleFanoutSemantics :: IO ()
 testWideModuleFanoutSemantics = do
@@ -605,15 +621,14 @@ testAmbiguousCaseArmPipesParsing = do
       Nothing -> failTest "ambiguous case-arm pipe scale case is missing its entry source"
       Just value -> pure value
   surfaceProgram <-
-    case parseSourceUnit source of
+    case parseSourceUnit Nothing source of
       Left diagnostic -> failTest ("ambiguous case-arm pipe source did not parse: " <> Text.pack (show diagnostic))
       Right value -> pure value
   case parsedSourceBody surfaceProgram of
     [ SLet
         bindingNode
         bindingName
-        _
-        (ECase _ _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
+        (ECase _ (ELit _ (LInt scrutinee)) (MatchRow _ (PWildcard _ :| []) Nothing body :| []))
       ] -> do
         assertEqual "ambiguous case-arm pipe binding" "ambiguousPipe" (identifierText bindingName)
         assertEqual "ambiguous case-arm pipe binding span" (rangeSpan 1 1 1 14) bindingNode
@@ -657,7 +672,7 @@ assertExactTokenCount identifier = do
       Nothing -> failTest (identifier <> " is missing its entry source")
       Just value -> pure value
   tokens <-
-    case tokenize source of
+    case tokenize Nothing source of
       Left diagnostic -> failTest (identifier <> " did not tokenize: " <> Text.pack (show diagnostic))
       Right values -> pure (lexedTokens values)
   assertEqual

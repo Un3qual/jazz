@@ -4,6 +4,7 @@
 -- | First-order type unification and solver-state constraints.
 module Jazz.Compiler.TypeInference.Solver
   ( applySubstitution,
+    dereferenceType,
     diagnosticType,
     freshTypeVar,
     freshTypeVars,

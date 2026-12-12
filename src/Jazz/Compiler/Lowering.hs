@@ -5,9 +5,9 @@
 module Jazz.Compiler.Lowering
   ( LoweredScope,
     loweredScopeCode,
+    linkedDefinitions,
     loweredScopeBoundReferences,
-    loweredScopeDefinitionReferences,
-    loweredScopeActionReferences,
+    loweredScopeRequiredReferences,
     ProgramLoweringState,
     initialLoweringState,
     loweringAddresses,
@@ -40,7 +40,8 @@ import Jazz.Compiler.Diagnostics (SourceSpan (..))
 import Jazz.Compiler.DictionaryRecipe (DictionaryRecipe (..), traverseDictionaryRecipe)
 import Jazz.Compiler.Identity
 import Jazz.Compiler.Invariant (requireInvariant)
-import Jazz.Compiler.Literal (Literal (..), roundFloatTarget)
+import Jazz.Compiler.Literal (Literal (..))
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), renderModulePath, sourceUnitOwnerPath)
 import Jazz.Compiler.Name
 import Jazz.Compiler.Runtime.Callable (RuntimeCallableIdentity (ClosureCallable, MethodCallable))
@@ -54,19 +55,51 @@ import Jazz.Compiler.TypeInference.Evidence (EvidenceHoleId (..), EvidenceTerm)
 -- update, the materialized product returned by lowerScope.
 type LoweredScope = LoweredRecipe (Maybe Code)
 
-data LoweredRecipe terminal = LoweredScope (ScopeRecipe terminal) IntSet IntSet IntSet
+data LoweredRecipe terminal = LoweredScope (ScopeRecipe terminal) IntSet IntSet
 
 loweredScopeCode :: LoweredRecipe terminal -> ScopeRecipe terminal
-loweredScopeCode (LoweredScope code _ _ _) = code
+loweredScopeCode (LoweredScope code _ _) = code
 
 loweredScopeBoundReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeBoundReferences (LoweredScope _ references _ _) = references
+loweredScopeBoundReferences (LoweredScope _ references _) = references
 
-loweredScopeDefinitionReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeDefinitionReferences (LoweredScope _ _ references _) = references
+loweredScopeRequiredReferences :: LoweredRecipe terminal -> IntSet
+loweredScopeRequiredReferences (LoweredScope _ _ references) = references
 
-loweredScopeActionReferences :: LoweredRecipe terminal -> IntSet
-loweredScopeActionReferences (LoweredScope _ _ _ references) = references
+-- Entry work and all entry definitions survive intact. Dependency scopes
+-- have no work of their own in module mode. Follow captures from the entry,
+-- including private selections and methods of any reachable implementations.
+linkedDefinitions ::
+  [LoweredScope] ->
+  LoweredScope ->
+  ([(RuntimeAddress, BindingCode)], [DeclarationCode])
+linkedDefinitions dependencies entry
+  -- Standalone source can run a Prelude before the entry. Its initializers
+  -- and terminal expression are additional roots, so retain it intact.
+  | any hasWork earlier = (bindings <> scopeBindings mainScope, declarations <> scopeDeclarations mainScope)
+  | otherwise =
+      ( filter (live . fst) bindings <> scopeBindings mainScope,
+        filter (live . declarationAddress) declarations <> scopeDeclarations mainScope
+      )
+  where
+    mainScope = loweredScopeCode entry
+    earlier = map loweredScopeCode dependencies
+    hasWork part = not (null (scopeActions part) && null (scopeFinal part))
+    bindings = concatMap scopeBindings earlier
+    declarations = concatMap scopeDeclarations earlier
+    captures =
+      IntMap.fromList
+        ( [(address, bindingCaptures body) | (address, body) <- bindings]
+            <> [(declarationAddress item, declarationCaptures item) | item <- declarations]
+        )
+    live address = IntSet.member address reachable
+    reachable = visit IntSet.empty (IntSet.toList (loweredScopeRequiredReferences entry))
+    visit seen [] = seen
+    visit seen (address : pending)
+      | IntSet.member address seen = visit seen pending
+      | Just next <- IntMap.lookup address captures =
+          visit (IntSet.insert address seen) (IntSet.foldr (:) pending next)
+      | otherwise = visit seen pending
 
 data ProgramLoweringState = ProgramLoweringState
   { loweringAddresses :: Map ResolvedReference RuntimeAddress,
@@ -176,7 +209,7 @@ prepareSelection unavailable at reference proof proofs = do
     then do
       address <- lift $ State.state $ \(LocalLowering program bindings) ->
         let next = nextSelectedAddress program
-            binding = SelectionCode (Code at instruction) Nothing references
+            binding = BindingCode (Code at instruction) Selection references
             allocated = program {nextSelectedAddress = next - 1}
          in (next, LocalLowering allocated ((next, binding) : bindings))
       tell (IntSet.singleton address)
@@ -202,8 +235,7 @@ prepareExpression context unavailable origin stage expression =
     CheckedBlock statements -> do
       let terminal = prepareExpression context IntSet.empty origin stage (runIdentity (checkedResult statements))
       emitted <- liftAddress (prepareScope context [] statements (PrepareWork terminal))
-      let references = loweredScopeDefinitionReferences emitted <> loweredScopeActionReferences emitted
-      tell (references IntSet.\\ loweredScopeBoundReferences emitted)
+      tell (loweredScopeRequiredReferences emitted IntSet.\\ loweredScopeBoundReferences emitted)
       pure (Block (loweredScopeCode emitted))
   where
     prepare = prepareExpression context unavailable Nothing 1
@@ -229,8 +261,8 @@ lowerFunction context unavailable origin stage at parameters rows = case rows of
                 [] -> prepareExpression context unavailableHere origin (index + 1) body
                 next : remaining -> Code at <$> single unavailableHere (index + 1) (next NonEmpty.:| remaining)
           case patternValue of
-            CheckedWildcard -> continuation inside
-            CheckedVariable same | same == checkedParameterBinder parameter -> continuation inside
+            Ignore -> continuation inside
+            Bind same | same == checkedParameterBinder parameter -> continuation inside
             _ -> do
               scrutinee <- parameterReference at parameter
               arm <- lowerArm context inside patternValue Nothing continuation
@@ -279,7 +311,7 @@ lowerRow context unavailable origin stage (CheckedRow patterns guard body) =
   where
     combined = case NonEmpty.toList patterns of
       [one] -> one
-      values -> CheckedPatternTuple values
+      values -> MatchTuple values
 
 lowerArm ::
   CheckedEvidence ->
@@ -297,25 +329,13 @@ lowerArm context unavailable patternValue guard body = do
 prepareLiteral :: Literal -> PreparedLiteral
 prepareLiteral literal = case literal of
   LInt value -> IntegerConstant value
-  LFloat value _ width -> FloatConstant (roundFloatTarget width value)
+  LFloat value _ _ -> FloatConstant value
   LBool value -> BooleanConstant value
   LChar value -> CharacterConstant value
   LText value -> TextConstant value
 
 preparePattern :: CheckedPattern -> AddressPreparation (PatternCode, IntSet)
-preparePattern = runWriterT . prepare
-  where
-    prepare patternValue = case patternValue of
-      CheckedWildcard -> pure Ignore
-      CheckedVariable binder -> Bind <$> binding binder
-      CheckedPatternLiteral literal -> pure (MatchLiteral literal)
-      CheckedConstructor name fields -> MatchConstructor name <$> traverse prepare fields
-      CheckedPatternList fields -> MatchList <$> traverse prepare fields
-      CheckedCons item rest -> MatchCons <$> prepare item <*> prepare rest
-      CheckedPatternTuple fields -> MatchTuple <$> traverse prepare fields
-      CheckedAs binder nested -> BindAs <$> binding binder <*> prepare nested
-      CheckedOr alternatives -> Alternatives <$> traverse prepare alternatives
-    binding binder = useReference (prepareAddress (LexicalReference binder))
+preparePattern = runWriterT . traverse (useReference . prepareAddress . LexicalReference)
 
 data ScopeWork terminal = PrepareWork (Preparation terminal) | DefinitionsOnly terminal
 
@@ -335,7 +355,7 @@ prepareScope context nominal scope work = do
   let bindings = selected <> definitions
       bound = IntSet.fromList (map fst bindings <> map declarationAddress nominal)
       required = foldMap (bindingCaptures . snd) bindings <> foldMap declarationCaptures nominal
-  pure (LoweredScope (ScopeCode bindings nominal actions final) bound required workReferences)
+  pure (LoweredScope (ScopeCode bindings nominal actions final) bound (required <> workReferences))
   where
     prepareValue binding =
       (,) <$> prepareAddress (LexicalReference (checkedBinder binding)) <*> prepareBinding context binding
@@ -374,16 +394,14 @@ prepareBinding context binding = do
   ((executable, references), selected) <-
     prepareLocal (prepareExpression context IntSet.empty (Just label) 1 (checkedBindingBody binding))
   bindings <- traverse prepareParameter (zip [0 ..] (checkedIncomingEvidence binding))
-  let parameters = case bindings of
-        [] -> Nothing
-        _ -> Just bindings
-      parametersSet = foldMap (IntSet.fromList . map fst) parameters
+  let mode = maybe Ordinary WithDictionaries (NonEmpty.nonEmpty bindings)
+      parametersSet = IntSet.fromList (map fst bindings)
       selectedSet = IntSet.fromList (map fst selected)
       captures = (references <> foldMap (bindingCaptures . snd) selected) IntSet.\\ selectedSet
       retained = case selected of
         [] -> executable
         _ -> Code (codeLocation executable) (Block (ScopeCode selected [] [] executable))
-  pure (BindingCode retained parameters (captures IntSet.\\ parametersSet))
+  pure (BindingCode retained mode (captures IntSet.\\ parametersSet))
   where
     BinderId (owner, _) = checkedBinder binding
     label = renderName (runtimeDefinitionName owner (checkedBindingName binding))

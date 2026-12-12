@@ -11,16 +11,14 @@ module Jazz.Compiler.LexicalScope
     summarizeScope,
     checkInitializationCycles,
     reachableScopeBindingIds,
+    closeBindingUses,
   )
 where
 
 import Data.Foldable (find)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.IntMap.Strict (IntMap)
-import qualified Data.IntMap.Strict as IntMap
 import Data.IntSet (IntSet)
 import qualified Data.IntSet as IntSet
-import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Strict as Map
@@ -40,7 +38,6 @@ import Jazz.Compiler.Identity
     binderIdentity,
     selectedReference,
   )
-import Jazz.Compiler.Invariant (requireInvariant)
 import Jazz.Compiler.Name (Name (GeneratedName), identifierText)
 
 -- Captures/type dependencies include every lexical occurrence; reachable uses
@@ -80,26 +77,28 @@ withoutStrictReferences summary = summary {strictReferences = Set.empty}
 
 -- Only value bindings enter dependency analysis; actions already retain source order.
 summarizeScope ::
-  Set BinderId ->
   ReferenceSummary ->
   [(ReferenceSummary, ResolvedBinding)] ->
   [ScopeAction (Expr 'Resolved)] ->
   Maybe (Expr 'Resolved) ->
   (ReferenceSummary, ResolvedScope, Set BinderId, Maybe Diagnostic)
-summarizeScope allLocalBinders additional results actions terminal = (free, scope, reachable, definiteCycle)
+summarizeScope additional results actions terminal = (free, scope, reachable, definiteCycle)
   where
-    entries = IntMap.fromList [(bindingKey binding, binding) | (_, binding) <- results]
-    indices = Map.fromList [(bindingId binding, bindingKey binding) | (_, binding) <- results]
-    references select = IntMap.fromList [(bindingKey binding, select refs) | (refs, binding) <- results]
-    localDependencies = IntMap.map $ \binders ->
-      IntSet.fromList [key | binder <- Set.toList binders, Just key <- [Map.lookup binder indices]]
-    group (recursive, keys) =
-      BindingGroup recursive $
-        NonEmpty.fromList
-          [requireInvariant "missing scope binding" (IntMap.lookup key entries) | key <- keys]
+    -- Only binders in this scope are vertices. Imported and enclosing references add no local edges.
+    components _ [] = []
+    components select [(refs, binding)]
+      | Set.member (bindingId binding) (select refs) = [NECyclicSCC (binding :| [])]
+      | otherwise = [AcyclicSCC binding]
+    components select entries =
+      stronglyConnComp
+        [ (binding, bindingId binding, Set.toList (select refs))
+        | (refs, binding) <- entries
+        ]
+    group (AcyclicSCC binding) = BindingGroup False (binding :| [])
+    group (NECyclicSCC bindings) = BindingGroup True (NonEmpty.sortWith bindingKey bindings)
     scope =
       ResolvedScope
-        { scopeGroups = map group (dependencySCCs (localDependencies (references lexicalReferences))),
+        { scopeGroups = map group (components lexicalReferences results),
           scopeSteps = actions,
           scopeResult = terminal,
           scopeBindingUses = remainingUses,
@@ -117,24 +116,27 @@ summarizeScope allLocalBinders additional results actions terminal = (free, scop
     reachable
       | Set.null closed = closed
       | otherwise = remainingUses `seq` closed
-    free =
-      (withoutCaptureBinders allLocalBinders (additional <> foldMap fst results))
-        { reachableReferences = reachable Set.\\ Map.keysSet indices
-        }
-    strictDependencies = localDependencies (references strictReferences)
-    strictComponents = [keys | (True, keys) <- dependencySCCs strictDependencies]
-    cycles = IntSet.fromList [first | first : _ <- strictComponents]
+    -- Only value bindings can be declared in a nested scope. Keep lexical
+    -- capture independent of demand for the late warning graph.
+    localBinders = Set.fromList (map (bindingId . snd) results)
+    free = withoutCaptureBinders localBinders ((additional <> foldMap fst results) {reachableReferences = reachable})
+    -- A vertex with no outgoing strict edge cannot belong to a strict cycle.
+    strictEntries = filter (not . Set.null . strictReferences . fst) results
+    strictComponents =
+      [ NonEmpty.sortWith bindingKey members
+      | NECyclicSCC members <- components strictReferences strictEntries
+      ]
+    cycleKey = bindingKey . NonEmpty.head
+    cycles = IntSet.fromList (map cycleKey strictComponents)
     -- Cycles of unsigned expressions with only internal references and
     -- constructors such as lists/tuples cannot acquire dictionary parameters.
-    definiteCycle =
-      case IntSet.lookupMin cycles of
-        Just earliest
-          | keys : _ <- [keys | keys@(first : _) <- strictComponents, first == earliest],
-            let local = Set.fromList (map (bindingId . bindingAt) keys),
-            all (isUnconstrained local . bindingAt) keys ->
-              Just (initializationCycleDiagnostic (bindingAt earliest))
-        _ -> Nothing
-    bindingAt key = requireInvariant "missing cycle binding" (IntMap.lookup key entries)
+    definiteCycle = do
+      earliest <- IntSet.lookupMin cycles
+      members@(first :| _) <- find ((== earliest) . cycleKey) strictComponents
+      let local = Set.fromList (map bindingId (NonEmpty.toList members))
+      if all (isUnconstrained local) members
+        then Just (initializationCycleDiagnostic first)
+        else Nothing
     isUnconstrained local binding =
       isNothing (resolvedBindingSignature binding) && needsNoEvidence local (resolvedBindingExpression binding)
     needsNoEvidence local expression = case expression of
@@ -204,17 +206,6 @@ bindingKey = (\(NodeId key) -> key) . workIdentity . resolvedBindingSite
 
 bindingId :: ResolvedBinding -> BinderId
 bindingId = binderIdentity . resolvedBindingBinder
-
--- The SCC library orders dependencies before their users. Independent checking
--- order has no language meaning; source execution order is retained separately.
-dependencySCCs :: IntMap IntSet -> [(Bool, [Int])]
-dependencySCCs dependencies =
-  map
-    members
-    (stronglyConnComp [(index, index, IntSet.toList deps) | (index, deps) <- IntMap.toList dependencies])
-  where
-    members (AcyclicSCC index) = (False, [index])
-    members (CyclicSCC indices) = (True, sort indices)
 
 -- The base is closed; only unvisited bindings remain for late roots.
 reachableScopeBindingIds :: Set BinderId -> ResolvedScope -> Set BinderId

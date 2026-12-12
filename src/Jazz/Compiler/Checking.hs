@@ -15,7 +15,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Sequence as Seq
 import qualified Data.Text as Text
-import Data.Void (Void, absurd)
+import Data.Void (Void)
 import Jazz.Compiler.AST
   ( BindingGroup (..),
     ResolvedNominal,
@@ -30,6 +30,7 @@ import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     isErrorDiagnostic,
+    sortWarnings,
   )
 import Jazz.Compiler.Diagnostics.Warnings (applyWarningPolicy)
 import Jazz.Compiler.Identity
@@ -37,6 +38,7 @@ import Jazz.Compiler.Identity
     ResolvedReference (CapabilityMethodReference),
   )
 import Jazz.Compiler.Invariant (invariantFailure)
+import Jazz.Compiler.LexicalScope (closeBindingUses)
 import Jazz.Compiler.Modules.Identity
   ( ModulePath,
     SourceUnitOwner,
@@ -52,15 +54,21 @@ import Jazz.Compiler.Modules.Interface
 import Jazz.Compiler.Modules.Resolved
   ( ResolvedModule,
     resolvedModuleDeclarations,
-    resolvedModuleExportedBindings,
     resolvedModuleNames,
     resolvedModuleNamesContext,
     resolvedModuleOwner,
+    resolvedModuleReachableUses,
     resolvedModuleRoot,
     resolvedModuleScope,
   )
-import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSourceOwner))
-import Jazz.Compiler.SemanticDeclarations (DeclarationEnvironment (..), ScopeCapabilityFacts, SemanticBinding (MethodTypeBinding))
+import Jazz.Compiler.Modules.Resolver.NameScope (NameResolution (nameResolutionSourceOwner), patternConstructors)
+import Jazz.Compiler.SemanticDeclarations
+  ( DeclarationEnvironment (..),
+    DeclarationFacts,
+    ModuleEnvironment,
+    ScopeCapabilityFacts,
+    SemanticBinding (MethodTypeBinding),
+  )
 import Jazz.Compiler.SemanticFacts
   ( SemanticFactInvariantFailure (MissingExportScheme),
   )
@@ -84,10 +92,9 @@ import Jazz.Compiler.TypeInference.Terms (inferModuleScope)
 import Jazz.Compiler.TypeInference.Types
   ( TypeEnv,
   )
-import Jazz.Compiler.TypeRepresentation (InferenceVariable)
 import Jazz.Compiler.Validation (firstValidationError)
-import Jazz.Compiler.Validation.BindingWarnings (bindingWarnings)
-import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings)
+import Jazz.Compiler.Validation.BindingWarnings (eligibleBindingWarnings)
+import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings, withPatternConstructors)
 
 -- The constructor stays private; projections cannot forge or update a completed unit.
 data CheckedModule = CheckedModule !(CheckedScope Maybe) ![CheckedDeclaration] !CheckedEvidence !ModuleInterface
@@ -105,9 +112,11 @@ checkedModuleInterface :: CheckedModule -> ModuleInterface
 checkedModuleInterface (CheckedModule _ _ _ interface) = interface
 
 checkResolvedModule ::
-  CompileInputs -> Bool -> DeclarationEnvironment Void -> ResolvedModule -> CheckResult CheckedModule
+  CompileInputs -> Bool -> ModuleEnvironment -> ResolvedModule -> CheckResult CheckedModule
 checkResolvedModule inputs hidden imported resolved =
-  case forceScopeStructure scope `seq` inferModuleWork imported names (resolvedModuleDeclarations resolved) scope of
+  -- Select enabled warnings before inference can retain their use graph.
+  -- Force only the list spine. Sorting and promotion require a successful check.
+  case length warnings `seq` forceScopeStructure scope `seq` inference of
     -- Header checks run before runCheck; close their diagnostics here as well.
     Left diagnostic -> rnf diagnostic `seq` CheckRejected [diagnostic]
     Right ((body, nominal, environment), declarations, finalState)
@@ -120,8 +129,7 @@ checkResolvedModule inputs hidden imported resolved =
       | otherwise ->
           let reports =
                 {-# SCC "jazz-stage:validation" #-}
-                map (applyWarningPolicy settings) $
-                  bindingWarnings settings externalUses hiddenRoot node scope
+                map (applyWarningPolicy settings) (sortWarnings warnings)
            in rnf reports `seq`
                 if any isErrorDiagnostic reports
                   then CheckRejected reports
@@ -144,6 +152,7 @@ checkResolvedModule inputs hidden imported resolved =
                         completed = rnf completedEvidence `seq` CheckedModule body nominal completedEvidence interface
                      in completed `seq` CheckComplete reports completed
   where
+    inference = inferModuleWork imported names (resolvedModuleDeclarations resolved) scope
     node = resolvedModuleRoot resolved
     scope = resolvedModuleScope resolved
     facts = resolvedModuleNames resolved
@@ -151,16 +160,17 @@ checkResolvedModule inputs hidden imported resolved =
     owner = resolvedModuleOwner resolved
     settings = compileInputWarningSettings inputs
     hiddenRoot = if hidden then Just node else Nothing
-    externalUses = compileInputExternalUses inputs <> resolvedModuleExportedBindings resolved
+    warnings = eligibleBindingWarnings settings rootUses hiddenRoot node scope
+    rootUses =
+      closeBindingUses (scopeBindingUses scope) (resolvedModuleReachableUses resolved)
+        <$> compileInputExternalUses inputs
 
--- Close owned scope views, without walking shared constructor inventories or bodies.
+-- Force the semantic scope independently of the optional warning graph.
 forceScopeStructure :: ResolvedScope -> ()
 forceScopeStructure scope =
   foldr forceGroup () (scopeGroups scope) `seq`
     foldr seq () (scopeSteps scope) `seq`
-      foldr seq () (scopeResult scope) `seq`
-        rnf (scopeBindingUses scope, scopeReachableUses scope) `seq`
-          foldr seq () (scopeWarnings scope)
+      foldr seq () (scopeResult scope)
   where
     forceGroup (BindingGroup _ members) rest = foldr seq rest members
 
@@ -172,29 +182,23 @@ checkedSemanticFacts owner result = case result of
   Right value -> value
 
 inferModuleWork ::
-  DeclarationEnvironment Void ->
+  ModuleEnvironment ->
   NameResolution ->
   [ResolvedNominal] ->
   ResolvedScope ->
   Either
     Diagnostic
-    ((CheckedScope Maybe, [CheckedDeclaration], TypeEnv), DeclarationEnvironment InferenceVariable, CheckState)
+    ((CheckedScope Maybe, [CheckedDeclaration], TypeEnv), DeclarationFacts, CheckState)
 inferModuleWork inputs names nominal scope =
   {-# SCC "jazz-stage:type-inference" #-}
   do
-    prepared <-
-      prepareModuleDeclarations
-        names
-        nominal
-        (fmap absurd inputs)
-    let preparedEnvironment = declarationValues prepared
-        declarations = prepared {declarationValues = Map.empty}
-        context =
+    (preparedEnvironment, declarations) <- prepareModuleDeclarations names nominal inputs
+    let context =
           CheckContext
             (nameResolutionSourceOwner names)
             names
             declarations
-            (constructorInventoryFromBindings preparedEnvironment)
+            (withPatternConstructors (patternConstructors names) (constructorInventoryFromBindings preparedEnvironment))
             Nothing
         action = inferModuleScope preparedEnvironment nominal scope
     (value, wanted, final) <- runCheck context initialCheckState action

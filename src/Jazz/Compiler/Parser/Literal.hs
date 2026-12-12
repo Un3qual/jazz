@@ -16,9 +16,7 @@ literal = parseTokenValue fromToken "literal"
   where
     fromToken kind = case kind of
       TInt value -> Just (LInt value)
-      TFloat source width ->
-        let exact = fractionalLiteralToRational source
-         in Just (mkFloatLiteral (fromRational exact) exact width)
+      TFloat source width -> Just (mkFloatLiteral (fractionalLiteralToRational source) width)
       TChar value -> Just (LChar value)
       TText value -> Just (LText value)
       _ -> Nothing

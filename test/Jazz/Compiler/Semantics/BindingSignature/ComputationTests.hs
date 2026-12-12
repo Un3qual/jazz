@@ -4,9 +4,7 @@ module Jazz.Compiler.Semantics.BindingSignature.ComputationTests (computationTes
 
 import Control.Monad (unless, void)
 import Control.Monad.Trans.Except (runExceptT)
-import Control.Monad.Trans.Reader (runReaderT)
-import qualified Control.Monad.Trans.State.Strict as State
-import Control.Monad.Trans.Writer.Strict (runWriterT)
+import Control.Monad.Trans.RWS.Strict (runRWS)
 import qualified Data.Sequence as Seq
 import Jazz.Compiler.Diagnostics (diagnosticTypeError, mkTypeErrorDiagnostic, pointSpan)
 import Jazz.Compiler.Diagnostics.Cause (TypeErrorCause (..), UnificationFailure (IncompatibleTypes))
@@ -91,8 +89,7 @@ checkRelationFailure = do
           (Just (ListElementTypeMismatch variable SemanticBool))
           (SemanticTuple [variable, SemanticBool])
           (SemanticTuple [SemanticText, SemanticText])
-      ((result, wanted), final) =
-        State.runState (runReaderT (runWriterT (runExceptT action)) inputs) initial
+      (result, final, wanted) = runRWS (runExceptT action) inputs initial
   unless
     ( resolveType (checkSolver final) variable == variable
         && solverNextTypeVar (checkSolver final) == solverNextTypeVar solver
@@ -100,7 +97,7 @@ checkRelationFailure = do
     )
     (fail "failed relation committed partial work")
   case result of
-    Left diagnostic -> case diagnosticTypeError diagnostic of
+    Left (diagnostic, _) -> case diagnosticTypeError diagnostic of
       Just (UnificationError (Just ListElementTypeMismatch {}) (IncompatibleTypes SemanticBool SemanticText)) ->
         pure ()
       _ -> fail "failed relation lost its reason or precise leaf failure"

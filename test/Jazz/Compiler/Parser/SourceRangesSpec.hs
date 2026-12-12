@@ -26,15 +26,14 @@ import Jazz.Compiler.AST
 import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics (SourceSpan (..), diagnosticPrimarySpan, qualifySourceSpan, sourceSpanEnd, sourceSpanStart)
 import Jazz.Compiler.Diagnostics.Render (renderDiagnostic)
-import Jazz.Compiler.Diagnostics.Warnings (defaultWarningSettings)
 import Jazz.Compiler.Driver (CompilerOptions (..), compileErrors, compileSource, defaultCompilerOptions)
 import Jazz.Compiler.Identity (selectedName)
 import Jazz.Compiler.Lowering (initialLoweringState, loweredScopeCode)
-import Jazz.Compiler.Modules.Compiler (CompiledModule (..), compileResolvedModule)
-import Jazz.Compiler.Modules.Identity (mkSourceFile, moduleIdentity, standaloneModulePath)
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
+import Jazz.Compiler.Modules.Identity (mkSourceFile, standaloneModulePath)
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
-import Jazz.Compiler.Modules.Interface (emptyCompileInputs)
 import Jazz.Compiler.Modules.Resolved (importedModule, resolvedModuleDeclarations, resolvedModuleScope)
+import Jazz.Compiler.Modules.Resolver (resolveStandaloneModule)
 import Jazz.Compiler.Modules.Resolver.Imports (validateImportBindings)
 import Jazz.Compiler.Name (renderName)
 import Jazz.Compiler.Parser (parseSourceUnit)
@@ -43,8 +42,13 @@ import Jazz.Compiler.Parser.TestSupport (parsePatternTokens, tokenize)
 import Jazz.Compiler.Prelude (PreludeSource (..))
 import qualified Jazz.Compiler.Runtime.Executable as Code
 import Jazz.Compiler.SourceSpan (mkSourcePath, pointSpan, rangeSpan, sourcePathFilePath, sourceSpanSortKey)
-import Jazz.Compiler.SourceUnit (prepareSourceUnit, sourceUnitImports)
-import Jazz.TestCore (SourceEntry (..), resolveFixture, resolveParsedModule, resolveSourceFixture, sourceEntries)
+import Jazz.Compiler.SourceUnit (SourceInput (StandaloneInput), prepareSource, prepareStandaloneUnit, sourceUnitImports)
+import Jazz.TestCore
+  ( SourceEntry (..),
+    resolveFixture,
+    resolveSourceFixture,
+    sourceEntries,
+  )
 import Jazz.TestHarness (assertContains, assertEqual, assertRight, failTest, firstSecondarySpan, noPreludeOptions, runTestSuite)
 
 main :: IO ()
@@ -79,22 +83,23 @@ lexemeExtent = assertRight "tokenize" (tokenize "αβ \"😀\\n\"\n\t42") $ \tok
 
 tokenColumns :: IO ()
 tokenColumns =
-  assertRight "tokenize columns" (tokenizeDetailed "𐐀x\t+\t\"a\t😀\" 1.25f32\r\n\t'\t'::变量x # tail\r\n\t") $ \source -> do
-    assertEqual
-      "exclusive token endpoints"
-      [ rangeSpan 1 1 1 3,
-        rangeSpan 1 9 1 10,
-        rangeSpan 1 17 1 28,
-        rangeSpan 1 29 1 36,
-        rangeSpan 2 9 2 18,
-        rangeSpan 2 18 2 20,
-        rangeSpan 2 20 2 25
-      ]
-      (map tokenSpan (lexedTokens source))
-    assertEqual "EOF after ignored CRLF and tab" (pointSpan 3 9) (lexedEnd source)
+  let text = "𐐀x\t+\t\"a\t😀\" 1.25f32\r\n\t'\t'::变量x # tail\r\n\t"
+   in assertRight "tokenize columns" (tokenizeDetailed Nothing text) $ \source -> do
+        assertEqual
+          "exclusive token endpoints"
+          [ rangeSpan 1 1 1 3,
+            rangeSpan 1 9 1 10,
+            rangeSpan 1 17 1 28,
+            rangeSpan 1 29 1 36,
+            rangeSpan 2 9 2 18,
+            rangeSpan 2 18 2 20,
+            rangeSpan 2 20 2 25
+          ]
+          (map tokenSpan (lexedTokens source))
+        assertEqual "EOF after ignored CRLF and tab" (pointSpan 3 9) (lexedEnd source)
 
 expression :: Text -> (Expr 'Parsed -> IO ()) -> IO ()
-expression source check = assertRight "parse" (parseSourceUnit source) $ \program ->
+expression source check = assertRight "parse" (parseSourceUnit Nothing source) $ \program ->
   case parsedSourceBody program of
     [SExpr _ value] -> check value
     _ -> failTest ("expected single expression for " <> source <> ": " <> Text.pack (show program))
@@ -132,7 +137,7 @@ applicationExtents = do
         (map expressionNode [two, three])
       assertRight
         "parse closed operator source"
-        (parseSourceUnit "add = __kernel_addInt64. multiply = __kernel_multiplyInt64.\n1 + 2 * 3.")
+        (parseSourceUnit Nothing "add = __kernel_addInt64. multiply = __kernel_multiplyInt64.\n1 + 2 * 3.")
         $ \closed -> case sourceEntries (resolvedModuleScope (resolveFixture closed)) of
           [_, _, SourceExpression (EApply _ (EApply _ (EVar _ symbol) _) productExpr)]
             | renderName (selectedName symbol) == "add" ->
@@ -151,7 +156,7 @@ applicationExtents = do
     _ -> failTest "expected grouped infix"
   assertRight
     "parse a grouped infix operand"
-    (parseSourceUnit "add = __kernel_addInt64. multiply = __kernel_multiplyInt64.\n1 + (2) * 3.")
+    (parseSourceUnit Nothing "add = __kernel_addInt64. multiply = __kernel_multiplyInt64.\n1 + (2) * 3.")
     $ \closed -> case sourceEntries (resolvedModuleScope (resolveFixture closed)) of
       [_, _, SourceExpression (EApply _ _ (EApply productAt (EApply _ _ literal) _))] -> do
         assertEqual "associated application includes grouping" (rangeSpan 2 5 2 12) productAt
@@ -186,7 +191,7 @@ qualifiedPatternExtents = do
       ("Pair Alias::None x -> body", rangeSpan 1 1 1 19, [rangeSpan 1 13 1 17, rangeSpan 1 18 1 19])
     ]
   expression "case pair of { | Alias::Pair a b -> a. }." $ \case
-    ECase _ _ _ (MatchRow _ (value@PConstructor {} :| []) _ _ :| []) ->
+    ECase _ _ (MatchRow _ (value@PConstructor {} :| []) _ _ :| []) ->
       assertEqual
         "qualified constructor range after lowering"
         (rangeSpan 1 25 1 33)
@@ -211,14 +216,14 @@ patternRangePropagation = do
       expected = map (qualifySourceSpan "<standalone>") [rangeSpan 3 4 4 11, rangeSpan 3 4 3 10, rangeSpan 4 4 4 11]
       spans core = case (resolvedModuleDeclarations core, sourceEntries (resolvedModuleScope core)) of
         ( [(_, NominalData {})],
-          [SourceExpression (ECase _ _ _ (MatchRow _ (patternValue :| []) _ _ :| []))]
+          [SourceExpression (ECase _ _ (MatchRow _ (patternValue :| []) _ _ :| []))]
           ) -> case patternValue of
             POr node alternatives -> node : map patternNode alternatives
             _ -> []
         _ -> []
   assertRight "resolve alternative ranges" (resolveSourceFixture source) $ \resolved -> do
     assertEqual "resolved pattern ranges" expected (spans resolved)
-    case evalState (compileResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved) initialLoweringState of
+    case evalState (compileResolvedModule mempty resolved) initialLoweringState of
       CheckComplete _ _ -> pure ()
       CheckRejected diagnostics -> fail (show diagnostics)
   let unreachable =
@@ -242,8 +247,9 @@ patternExtents = assertRight "lex pattern" (tokenize "Pair (a, b) [x] -> body") 
       _ -> failTest "expected constructor pattern"
 
 lowerAndAnalyze :: IO ()
-lowerAndAnalyze = assertRight "parse" (parseSourceUnit "[1,\n 2].") $ \surface -> do
-  let expected = [rangeSpan 1 1 2 4, rangeSpan 1 2 1 3, rangeSpan 2 2 2 3]
+lowerAndAnalyze = do
+  let source = "[1,\n 2]."
+      expected = [rangeSpan 1 1 2 4, rangeSpan 1 2 1 3, rangeSpan 2 2 2 3]
       spans core = case sourceEntries (resolvedModuleScope core) of
         [SourceExpression (EList node [ELit firstNode _, ELit secondNode _])] ->
           [node, firstNode, secondNode]
@@ -253,13 +259,12 @@ lowerAndAnalyze = assertRight "parse" (parseSourceUnit "[1,\n 2].") $ \surface -
         _ -> []
       check locations resolved = do
         assertEqual "resolved ranges" locations (spans resolved)
-        case evalState (compileResolvedModule (emptyCompileInputs defaultWarningSettings) False mempty resolved) initialLoweringState of
+        case evalState (compileResolvedModule mempty resolved) initialLoweringState of
           CheckComplete _ artifact -> assertEqual "executable ranges" locations (executableSpans artifact)
           CheckRejected diagnostics -> fail (show diagnostics)
-  check expected (resolveFixture surface)
-  let identity = moduleIdentity standaloneModulePath (mkSourceFile "Main.jz")
-  assertRight "resolve qualified module" (resolveParsedModule identity surface) $ \resolved ->
-    check (map (qualifySourceSpan "Main.jz") expected) resolved
+  assertRight "parse" (parseSourceUnit Nothing source) (check expected . resolveFixture)
+  let qualified = prepareSource (StandaloneInput (mkSourceFile "Main.jz")) source >>= resolveStandaloneModule mempty
+  assertRight "resolve qualified module" qualified (check (map (qualifySourceSpan "Main.jz") expected))
 
 qualifyRanges :: IO ()
 qualifyRanges = do
@@ -297,23 +302,23 @@ sharedSourcePaths = do
 lambdaExtents :: IO ()
 lambdaExtents = do
   expression "\\() -> 1." $ \value -> case value of
-    EFunction _ () () (MatchRow _ (unit :| []) Nothing body :| []) -> do
+    EFunction _ () (MatchRow _ (unit :| []) Nothing body :| []) -> do
       assertEqual "lambda" (rangeSpan 1 1 1 9) (expressionNode value)
       assertEqual "unit parameter" (rangeSpan 1 2 1 4) (patternNode unit)
       assertEqual "body" (rangeSpan 1 8 1 9) (expressionNode body)
     _ -> failTest "expected unit lambda"
   expression "\\{ | (True) -> (1). | (False) -> 2. }." $ \value -> case value of
-    EFunction _ () () (MatchRow firstSpan _ _ _ :| [MatchRow secondSpan _ _ _]) -> do
+    EFunction _ () (MatchRow firstSpan _ _ _ :| [MatchRow secondSpan _ _ _]) -> do
       assertEqual "pattern lambda" (rangeSpan 1 1 1 38) (expressionNode value)
       assertEqual "clause extents" [rangeSpan 1 4 1 20, rangeSpan 1 21 1 36] [firstSpan, secondSpan]
     _ -> failTest "expected pattern lambda"
 
 parserDiagnosticRange :: IO ()
 parserDiagnosticRange = do
-  case parseSourceUnit "[1,\n ] ." of
+  case parseSourceUnit Nothing "[1,\n ] ." of
     Left diagnostic -> assertEqual "offending delimiter" (Just (rangeSpan 2 2 2 3)) (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected missing list element diagnostic"
-  case parseSourceUnit "case 0.5 of {\n  | 0.5 -> 1.\n}.\n10." of
+  case parseSourceUnit Nothing "case 0.5 of {\n  | 0.5 -> 1.\n}.\n10." of
     Left diagnostic -> do
       assertEqual "fractional pattern range" (Just (rangeSpan 2 5 2 8)) (diagnosticPrimarySpan diagnostic)
       assertContains "fractional pattern reason" "fractional literal patterns are not supported" (renderDiagnostic diagnostic)
@@ -337,7 +342,7 @@ typeApplicationExtent = expression "f @Bool." $ \value -> do
     _ -> failTest "expected explicit type application"
   assertRight
     "parse closed type application"
-    (parseSourceUnit "f = \\(item) -> item.\nf @Bool.")
+    (parseSourceUnit Nothing "f = \\(item) -> item.\nf @Bool.")
     $ \closed -> case sourceEntries (resolvedModuleScope (resolveFixture closed)) of
       [_, SourceExpression (ETypeApplication _ _ argument _)] ->
         assertEqual "resolved type argument range" (rangeSpan 2 3 2 8) argument
@@ -351,23 +356,27 @@ preludeDiagnosticRanges = do
     _ -> failTest "expected duplicate constructor diagnostic"
 
 importDiagnosticRanges :: IO ()
-importDiagnosticRanges =
-  assertRight "parse imports" (parseSourceUnit "import Lib::One as Same.\nimport Lib::Two as Same.") $ \surface ->
-    assertRight "prepare imports" (prepareSourceUnit (moduleIdentity standaloneModulePath (mkSourceFile "Main.jz")) surface) $ \coreModule ->
-      case validateImportBindings
-        "Main.jz"
-        standaloneModulePath
-        (sourceUnitImports coreModule)
-        (Map.fromList [(importedModule declaration, mempty) | declaration <- sourceUnitImports coreModule]) of
-        Left diagnostic -> do
-          assertEqual "import primary" (Just ((qualifySourceSpan "Main.jz" (rangeSpan 2 1 2 7)))) (diagnosticPrimarySpan diagnostic)
-          assertEqual "import related" (Just ((qualifySourceSpan "Main.jz" (rangeSpan 1 1 1 7)))) (firstSecondarySpan diagnostic)
-        Right _ -> failTest "expected duplicate import alias diagnostic"
+importDiagnosticRanges = do
+  let source = "import Lib::One as Same.\nimport Lib::Two as Same."
+      unit = parseSourceUnit (Just "Main.jz") source >>= prepareStandaloneUnit
+      at line = Just (qualifySourceSpan "Main.jz" (rangeSpan line 1 line 7))
+  assertRight "prepare imports" unit $ \coreModule -> do
+    let imports = sourceUnitImports coreModule
+        dependencies = Map.fromList [(importedModule declaration, mempty) | declaration <- imports]
+    case validateImportBindings "Main.jz" standaloneModulePath imports dependencies of
+      Left diagnostic -> do
+        assertEqual "import primary" (at 2) (diagnosticPrimarySpan diagnostic)
+        assertEqual "import related" (at 1) (firstSecondarySpan diagnostic)
+      Right _ -> failTest "expected duplicate import alias diagnostic"
 
 failureLocations :: IO ()
 failureLocations = do
-  case parseSourceUnit "x = [1,\n# trailing comment\n\t" of
-    Left diagnostic -> assertEqual "EOF includes ignored source" (Just (pointSpan 3 9)) (diagnosticPrimarySpan diagnostic)
+  case parseSourceUnit (Just "Main.jz") "x = [1,\n# trailing comment\n\t" of
+    Left diagnostic ->
+      assertEqual
+        "EOF includes ignored source"
+        (Just (qualifySourceSpan "Main.jz" (pointSpan 3 9)))
+        (diagnosticPrimarySpan diagnostic)
     Right _ -> failTest "expected EOF error"
   result <- compileSource SourceIdentity.standaloneSourceFile noPreludeOptions "x = [99999.0f16]."
   case compileErrors result of

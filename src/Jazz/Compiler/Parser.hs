@@ -20,11 +20,11 @@ import Jazz.Compiler.Parser.Failure (ParserFailure (..), parserFailureDiagnostic
 import Jazz.Compiler.Parser.Lexer (LexedSource (..), tokenize)
 import Jazz.Compiler.Parser.ModuleDeclaration (parseImport, parseModule)
 import Jazz.Compiler.Parser.TokenParser (runTokenParserDetailed, withConsumedSpan)
-import Jazz.Compiler.SourceSpan (pointSpan)
+import Jazz.Compiler.SourceSpan (SourcePath, SourceSpan (spanSourcePath), pointSpan)
 import qualified Text.Megaparsec as MP
 
-parseSourceUnit :: Text -> Either Diagnostic ParsedSource
-parseSourceUnit source = tokenize source >>= parseSourceUnitTokens
+parseSourceUnit :: Maybe SourcePath -> Text -> Either Diagnostic ParsedSource
+parseSourceUnit path source = tokenize path source >>= parseSourceUnitTokens
 
 parseSourceUnitTokens :: LexedSource -> Either Diagnostic ParsedSource
 parseSourceUnitTokens = first parserFailureDiagnostic . parseSourceUnitTokensDetailed
@@ -41,7 +41,9 @@ parseSourceUnitTokensDetailed source =
       withConsumedSpan (\at unit -> unit {parsedSourceSpan = at}) $
         build <$> (withHeader <|> ((Nothing,) <$> body))
     withHeader = first Just <$> parseModule body
-    build (header, (imports, statements)) = ParsedSource (pointSpan 1 1) header imports statements
+    -- A file containing only trivia has no first token to supply the path.
+    start = (pointSpan 1 1) {spanSourcePath = spanSourcePath (lexedEnd source)}
+    build (header, (imports, statements)) = ParsedSource start header imports statements
     body = (,) <$> MP.many parseImport <*> block
     expression = parseExpressionParser block
     statement = parseStatementParser expression

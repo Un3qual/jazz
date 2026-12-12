@@ -50,7 +50,7 @@ import qualified Text.Megaparsec as MP
 import Text.Megaparsec.Error (ErrorFancy (ErrorCustom), ErrorItem (..), ParseError (..))
 
 data LocatedSyntax = LocatedSyntax SourceSpan ParserFailureReason
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord)
 
 type Parser = Parsec LocatedSyntax TokenStream
 

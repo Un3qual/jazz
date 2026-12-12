@@ -5,7 +5,7 @@
 module Jazz.Compiler.Parser.Pattern (parsePattern, parsePatternHead) where
 
 import Control.Applicative (optional, (<|>))
-import Control.Lens.Setter (set)
+import Data.Functor.Identity (Identity (..))
 import Jazz.Compiler.AST
 import Jazz.Compiler.Name (identifierText)
 import Jazz.Compiler.Parser.Failure (ParserFailureReason (FractionalLiteralPattern))
@@ -79,13 +79,8 @@ literalPattern at value = case value of
   LAtom atom -> pure (PLiteral at (Right atom))
 
 locatePatternRange :: SourceSpan -> Pattern 'Parsed -> Pattern 'Parsed
-locatePatternRange spanValue patternValue =
-  set
-    patternNodeL
-    ( if (spanLine spanValue, spanColumn spanValue) == (spanLine original, spanColumn original)
-        then spanValue
-        else spanThrough original spanValue
-    )
-    patternValue
+locatePatternRange spanValue = runIdentity . patternNodeL (Identity . extend)
   where
-    original = patternNode patternValue
+    extend original
+      | (spanLine spanValue, spanColumn spanValue) == (spanLine original, spanColumn original) = spanValue
+      | otherwise = spanThrough original spanValue

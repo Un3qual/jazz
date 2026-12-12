@@ -31,6 +31,7 @@ import Jazz.Compiler.Identity
   )
 import Jazz.Compiler.Invariant (invariantFailure)
 import Jazz.Compiler.Literal (patternLiteralValue)
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
 import Jazz.Compiler.Name (renderName, renderResolvedNameIn)
 import Jazz.Compiler.SemanticDeclarations
   ( SemanticBinding (..),
@@ -103,31 +104,31 @@ inferPatternShape :: TypeEnv -> ExpressionType -> Pattern 'Resolved -> PatternCh
 inferPatternShape env scrutineeType pattern = case pattern of
   PVariable _ binder -> do
     bindPattern scrutineeType binder
-    pure (CheckedVariable (binderIdentity binder), CoverageWildcard)
-  PWildcard _ -> pure (CheckedWildcard, CoverageWildcard)
+    pure (Bind (binderIdentity binder), CoverageWildcard)
+  PWildcard _ -> pure (Ignore, CoverageWildcard)
   PLiteral _ literal -> lift $ do
     literalType <- step (literalExpressionType spanValue (patternLiteralValue literal))
     checkRelation (Just (PatternTypeMismatch literalType scrutineeType)) scrutineeType literalType
-    pure (CheckedPatternLiteral literal, coverageLiteral literal)
+    pure (MatchLiteral literal, coverageLiteral literal)
   PConstructor _ selected patterns ->
     let name = declarationName selected
      in shaped
-          (CheckedConstructor name)
+          (MatchConstructor name)
           (CoverageConstructor (CoverageData (NominalConstructor name True)))
           $ do
             arguments <- lift (constructorPatternArguments env scrutineeType selected (length patterns))
             zipWithM (inferPatternType env) arguments patterns
-  PList _ patterns -> shaped CheckedPatternList coverageList $ do
+  PList _ patterns -> shaped MatchList coverageList $ do
     element <- lift (listPatternElement scrutineeType)
     traverse (inferPatternType env element) patterns
   PConsList _ headPattern tailPattern -> do
     element <- lift (listPatternElement scrutineeType)
     (headTree, headCoverage) <- inferPatternType env element headPattern
     (tailTree, tailCoverage) <- inferPatternType env (SemanticList element) tailPattern
-    pure (CheckedCons headTree tailTree, CoverageConstructor CoverageListCons [headCoverage, tailCoverage])
+    pure (MatchCons headTree tailTree, CoverageConstructor CoverageListCons [headCoverage, tailCoverage])
   PTuple _ patterns ->
     shaped
-      CheckedPatternTuple
+      MatchTuple
       (CoverageConstructor (if null patterns then CoverageUnit else CoverageTuple (length patterns)))
       $ do
         arguments <- lift (tuplePatternElements scrutineeType (length patterns))
@@ -135,10 +136,10 @@ inferPatternShape env scrutineeType pattern = case pattern of
   PAs _ binder nested -> do
     tree <- inferPatternType env scrutineeType nested
     bindPattern scrutineeType binder
-    pure (first (CheckedAs (binderIdentity binder)) tree)
+    pure (first (BindAs (binderIdentity binder)) tree)
   POr _ [] -> lift (typeError (mkTypeErrorDiagnostic EmptyOrPattern))
   POr _ alternatives ->
-    shaped CheckedOr CoverageOr (traverse (inferPatternType env scrutineeType) alternatives)
+    shaped Alternatives CoverageOr (traverse (inferPatternType env scrutineeType) alternatives)
   where
     spanValue = patternNode pattern
     shaped syntax coverage = fmap (checkedPatternShape syntax coverage)

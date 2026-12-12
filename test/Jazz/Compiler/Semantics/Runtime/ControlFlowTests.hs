@@ -17,6 +17,7 @@ import Jazz.Compiler.Driver
     runSource,
   )
 import Jazz.Compiler.Literal (LiteralAtom (..))
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
 import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Runtime.Executable
 import Jazz.Compiler.Runtime.Host (disabledRuntimeHost)

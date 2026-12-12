@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | Visible-name lookup, lexical declaration preparation, and resolved identities.
 module Jazz.Compiler.Modules.Resolver.NameScope
@@ -34,15 +35,17 @@ import Control.Monad (foldM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, state)
 import Control.Monad.Trans.Writer.Strict (WriterT)
+import Data.Either (lefts)
+import Data.Foldable (asum)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map.Lazy as LazyMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Jazz.Compiler.AST
 import Jazz.Compiler.BuiltinCatalog (lookupKernelBuiltinSymbol)
 import Jazz.Compiler.Diagnostics
@@ -50,6 +53,7 @@ import Jazz.Compiler.Diagnostics
     DiagnosticLabelRole (PreviousDeclaration, PreviousSignature),
     SourceSpan,
     appendDiagnosticSecondaryLabel,
+    diagnosticHelp,
     mkDeclarationDiagnostic,
     mkModuleError,
     mkSyntaxError,
@@ -119,7 +123,7 @@ import Jazz.Compiler.Modules.ImportScope
 import Jazz.Compiler.Modules.Interface (ModuleEntry (..), moduleEntryName, moduleEntryReference)
 import Jazz.Compiler.Name
   ( Identifier,
-    IdentifierLike (identifierText),
+    IdentifierLike (identifierEffectMarker, identifierText),
     Name (..),
     NameNamespace
       ( CapabilityNamespace,
@@ -130,11 +134,12 @@ import Jazz.Compiler.Name
     ResolvedName,
     ResolvedUserName (ResolvedUserName),
     isOperatorIdentifier,
+    mkIdentifier,
     resolveDeclarationOwner,
     resolvedLocalName,
     sourceUnitOwnerOrigin,
   )
-import Jazz.Compiler.SourceSpan (SourcePath, pointSpan, qualifySourceSpan)
+import Jazz.Compiler.SourceSpan (pointSpan)
 
 data ResolutionContext = ResolutionContext
   { resolutionSourceOwner :: SourceUnitOwner,
@@ -145,24 +150,14 @@ data ResolutionContext = ResolutionContext
 freshIdentity :: NamePreparation NodeId
 freshIdentity = state $ \(NodeId next) -> (NodeId next, NodeId (next + 1))
 
-freshWorkSite :: NameResolution -> SourceSpan -> NamePreparation WorkSite
-freshWorkSite context at = do
-  identity <- freshIdentity
-  pure
-    ( WorkSite
-        identity
-        (maybe id qualifySourceSpan (nameResolutionPath context) at)
-    )
+freshWorkSite :: SourceSpan -> NamePreparation WorkSite
+freshWorkSite at = (`WorkSite` at) <$> freshIdentity
 
 checkResolution :: Either Diagnostic value -> Resolution value
 checkResolution = lift . lift
 
 -- Reserved declaration sites share the parsed body rather than copying it.
-data ScopeEntry = ScopeEntry
-  { entryNode :: WorkSite,
-    entrySource :: Statement,
-    entryMembers :: [ValueDeclaration]
-  }
+data ScopeEntry = ScopeEntry WorkSite Statement [ValueDeclaration]
 
 -- Each visible value has one chosen namespace, identity and declaration site.
 -- The same entry supplies occurrence lookup and shadowing provenance.
@@ -191,7 +186,6 @@ type Resolution = WriterT ReferenceSummary NamePreparation
 
 data NameResolution = NameResolution
   { nameResolutionSpan :: SourceSpan,
-    nameResolutionPath :: Maybe SourcePath,
     nameResolutionImportScope :: ValidatedImportScope,
     nameResolutionSourceOwner :: SourceUnitOwner,
     ambientEntries :: ExportTable ModuleEntry,
@@ -206,7 +200,6 @@ prepareNameResolution inputs = context
     context =
       NameResolution
         { nameResolutionSpan = pointSpan 1 1,
-          nameResolutionPath = Nothing,
           nameResolutionImportScope = resolutionImportScope inputs,
           nameResolutionSourceOwner = resolutionSourceOwner inputs,
           ambientEntries = resolutionAmbientEntries inputs,
@@ -251,9 +244,53 @@ resolveOccurrence context bound namespaces source = do
   selected <- selectName context bound namespaces source
   case selected of
     Just (TermSelection occurrence) -> pure occurrence
-    _ -> Left $ setDiagnosticPrimarySpan at $ mkDeclarationDiagnostic (UnboundName (identifierText source))
+    _ -> Left (unboundOccurrence context bound namespaces source)
+
+-- Only inspect the visible scope after lookup failed. Recheck the spelling
+-- with normal lookup so a hidden import or shadowed method cannot leak out.
+unboundOccurrence :: NameResolution -> BoundNames -> NonEmpty NameNamespace -> SurfaceName -> Diagnostic
+unboundOccurrence context bound namespaces source
+  | null (namePrefix source),
+    not (isOperatorIdentifier (nameMember source)),
+    Text.compareLength name 4 /= LT,
+    [candidate] <- Set.toList matches =
+      diagnostic {diagnosticHelp = Just ("did you mean '" <> candidate <> "'?")}
+  | otherwise = diagnostic
   where
-    at = maybe id qualifySourceSpan (nameResolutionPath context) (nameLocation source)
+    name = identifierText source
+    diagnostic = setDiagnosticPrimarySpan (nameLocation source) (mkDeclarationDiagnostic (UnboundName name))
+    spellings =
+      lefts (Map.keys bound)
+        <> concatMap (\space -> Map.keys (visibleBindings space context)) namespaces
+        <> [ member
+           | ModuleExport space member <- Map.keys (exportTargets (ambientEntries context)),
+             space `elem` namespaces
+           ]
+    matches =
+      Set.fromList
+        [ candidate
+        | candidate <- spellings,
+          oneEditApart name candidate,
+          let spelling = mkIdentifier candidate,
+          identifierEffectMarker source == identifierEffectMarker spelling,
+          Right (Just (TermSelection _)) <- [selectName context bound namespaces (source {nameMember = spelling})]
+        ]
+
+oneEditApart :: Text -> Text -> Bool
+oneEditApart a b =
+  case (Text.uncons left, Text.uncons right) of
+    (Just (x, xs), Just (y, ys)) ->
+      xs == right || left == ys || xs == ys || swapped x xs y ys
+    (Nothing, Just (_, ys)) -> Text.null ys
+    (Just (_, xs), Nothing) -> Text.null xs
+    _ -> False
+  where
+    (left, right) = case Text.commonPrefixes a b of
+      Just (_, xs, ys) -> (xs, ys)
+      Nothing -> (a, b)
+    swapped x xs y ys = case (Text.uncons xs, Text.uncons ys) of
+      (Just (x', rest), Just (y', rest')) -> x == y' && y == x' && rest == rest'
+      _ -> False
 
 resolveConstructorPattern :: NameResolution -> SurfaceName -> Either Diagnostic Declaration
 resolveConstructorPattern context source
@@ -268,9 +305,8 @@ selectName ::
   NameResolution -> BoundNames -> NonEmpty NameNamespace -> SurfaceName -> Either Diagnostic (Maybe NameSelection)
 selectName context bound namespaces source = case namePrefix source of
   [] -> resolveUnqualified (context {nameResolutionSpan = memberAt}) bound namespaces member
-  (qualifier, rawAt) : rest ->
+  (qualifier, qualifierAt) : rest ->
     let qualifierText = identifierText qualifier
-        qualifierAt = locate rawAt
      in case Map.lookup qualifierText (visibleAliases context) of
           Just dependency -> fromModule dependency qualifierText rest
           Nothing
@@ -287,8 +323,7 @@ selectName context bound namespaces source = case namePrefix source of
             | otherwise -> unknownAlias context qualifierAt qualifierText (identifierText member)
   where
     member = nameMember source
-    memberAt = locate (nameLocation source)
-    locate = maybe id qualifySourceSpan (nameResolutionPath context)
+    memberAt = nameLocation source
     owner = nameResolutionSourceOwner context
     namespace = NonEmpty.head namespaces
     fromModule dependency alias [] =
@@ -296,7 +331,7 @@ selectName context bound namespaces source = case namePrefix source of
     fromModule dependency alias [(className, classAt)] | namespace == ValueNamespace = do
       capability <-
         selectionName
-          <$> qualifiedBinding context dependency alias (locate classAt) CapabilityNamespace className
+          <$> qualifiedBinding context dependency alias classAt CapabilityNamespace className
       requiredMethod (Just dependency) capability
     fromModule _ alias _ = unknownAlias context memberAt alias (identifierText member)
     requiredMethod dependency capability =
@@ -314,17 +349,16 @@ selectMethod context bound imported capability member =
       Just binding
         | moduleEntryReference binding == Just expected ->
             Just (entrySelection binding)
-      _ -> unknown
+      _ -> Nothing
     Nothing -> case Map.lookup (Right key) bound of
       Just entry -> Just (TermSelection (localOccurrence entry))
       Nothing
         | Just declaration <- Map.lookup key (visibleMethods context) ->
             Just (TermSelection (SelectedOccurrence declaration Nothing Nothing))
-      _ -> unknown
+      _ -> Nothing
   where
     key = (CapabilityId capability, member)
     expected = CapabilityMethodReference (CapabilityId capability) member
-    unknown = Nothing
 
 visibleClass :: NameResolution -> Text -> Bool
 visibleClass context name =
@@ -378,21 +412,14 @@ resolveUnqualified context bound choices identifier
   | Just entry <- Map.lookup (Left nameText) bound,
     valueNamespace entry `elem` namespaces =
       pure (Just (TermSelection (localOccurrence entry)))
-  | Just namespace <- firstNamespace (\space -> localName context space nameText) =
+  | Just namespace <- find (\space -> localName context space nameText) namespaces =
       pure $
         if namespace `elem` [ValueNamespace, ConstructorNamespace]
           then Nothing
           else Just (NominalSelection (resolvedLocalName namespace identifier))
-  | Just binding <-
-      listToMaybe
-        [binding | namespace <- namespaces, Just binding <- [Map.lookup nameText (visibleBindings namespace context)]] =
+  | Just binding <- asum [Map.lookup nameText (visibleBindings space context) | space <- namespaces] =
       pure (Just (entrySelection (importedBindingEntry binding)))
-  | Just entry <-
-      listToMaybe
-        [ entry
-        | namespace <- namespaces,
-          Just entry <- [Map.lookup (ModuleExport namespace nameText) (exportTargets (ambientEntries context))]
-        ] =
+  | Just entry <- asum [Map.lookup (ModuleExport space nameText) ambient | space <- namespaces] =
       pure (Just (entrySelection entry))
   | ValueNamespace `elem` namespaces,
     Just symbol <- lookupKernelBuiltinSymbol nameText =
@@ -411,14 +438,13 @@ resolveUnqualified context bound choices identifier
       Nothing -> pure Nothing
   where
     namespaces = NonEmpty.toList choices
-    firstNamespace predicate = find predicate namespaces
+    ambient = exportTargets (ambientEntries context)
     nameText = identifierText identifier
     at = nameResolutionSpan context
     hidden =
-      listToMaybe
-        [ origin
-        | space <- if ValueNamespace `elem` namespaces then [ValueNamespace, ConstructorNamespace] else namespaces,
-          Just origin <- [Map.lookup (space, nameText) (importScopeHiddenNames (nameResolutionImportScope context))]
+      asum
+        [ Map.lookup (space, nameText) (importScopeHiddenNames (nameResolutionImportScope context))
+        | space <- if ValueNamespace `elem` namespaces then [ValueNamespace, ConstructorNamespace] else namespaces
         ]
 
 localName :: NameResolution -> NameNamespace -> Text -> Bool
@@ -467,27 +493,22 @@ newValueDeclaration context prior scope kind namespace node source =
 data PreparedDeclarations = PreparedDeclarations
   { preparedEntries :: [ScopeEntry],
     preparedBindings :: BoundNames,
+    preparedSignatures :: Map Identifier (SourceSpan, SourceSignature),
     preparedNames :: ExportTable ModuleEntry,
     preparedEndsInExpression :: !Bool
   }
 
--- One scope owner attaches signatures, reserves identities and publishes names.
--- Bodies remain parsed until the entire lexical environment is available.
+-- Reserve all names and validate signatures before resolving any body.
 prepareDeclarations ::
   Bool -> NameResolution -> BoundNames -> NodeId -> [Statement] -> NamePreparation PreparedDeclarations
 prepareDeclarations topLevel context outer scope statements = do
-  (prepared, signatures, _) <-
-    foldM collect (PreparedDeclarations [] outer mempty False, Map.empty, Set.empty) statements
-  lift $ mapM_ (\(name, (at, _)) -> requireBinding prepared (name, at)) (Map.toList signatures)
-  let attach entry = case entrySource entry of
-        SLet at name signature body ->
-          entry {entrySource = SLet at name (Map.lookup name signatures <|> signature) body}
-        _ -> entry
-  pure prepared {preparedEntries = map attach (reverse (preparedEntries prepared))}
+  (prepared, _) <- foldM collect (PreparedDeclarations [] outer Map.empty mempty False, Set.empty) statements
+  lift $ mapM_ (requireBinding (preparedBindings prepared)) (Map.toList (preparedSignatures prepared))
+  pure prepared {preparedEntries = reverse (preparedEntries prepared)}
   where
-    collect (prepared, signatures, operators) statement = case statement of
-      SSignature rawAt name payload -> do
-        let at = locate rawAt
+    collect (prepared, operators) statement = case statement of
+      SSignature at name payload -> do
+        let signatures = preparedSignatures prepared
         lift $ do
           when (isOperatorIdentifier name && Set.notMember name operators) $
             Left (setDiagnosticPrimarySpan at (mkSyntaxError (OperatorBindingBeforeDeclaration (identifierText name))))
@@ -498,11 +519,12 @@ prepareDeclarations topLevel context outer scope statements = do
                   setDiagnosticPrimarySpan at $
                     mkDeclarationDiagnostic (DuplicateDeclaration DuplicateSignature (identifierText name))
             Nothing -> pure ()
-        pure (prepared {preparedEndsInExpression = False}, Map.insert name (at, payload) signatures, operators)
+        let signed = Map.insert name (at, payload) signatures
+        pure (prepared {preparedEndsInExpression = False, preparedSignatures = signed}, operators)
       _ -> do
-        node <- freshWorkSite context (statementNode statement)
+        node <- freshWorkSite (statementNode statement)
         (next, members) <- case statement of
-          SLet _ name _ _ -> do
+          SLet _ name _ -> do
             (inserted, entry) <- register ValueDeclaration Nothing node name prepared
             pure (inserted, [entry])
           SNominal _ (NominalData name _ constructors) -> do
@@ -526,11 +548,10 @@ prepareDeclarations topLevel context outer scope statements = do
               _ -> False
         pure
           ( next {preparedEntries = entry : preparedEntries next, preparedEndsInExpression = terminal},
-            signatures,
             declaredOperators
           )
 
-    requireBinding prepared (name, at) = case Map.lookup (Left (identifierText name)) (preparedBindings prepared) of
+    requireBinding bindings (name, (at, _)) = case Map.lookup (Left (identifierText name)) bindings of
       Just entry
         | declarationScope (valueSite entry) == scope,
           declarationKind (valueSite entry) == ValueDeclaration ->
@@ -551,7 +572,7 @@ prepareDeclarations topLevel context outer scope statements = do
       pure (next, reverse reversed)
       where
         reserve (current, entries) (at, name) = do
-          node <- freshWorkSite context at
+          node <- freshWorkSite at
           (next, entry) <- register kind capability node name current
           pure (next, entry : entries)
 
@@ -602,7 +623,6 @@ prepareDeclarations topLevel context outer scope statements = do
       pure (prepared {preparedBindings = visible, preparedNames = names}, entry)
 
     owner = nameResolutionSourceOwner context
-    locate = maybe id qualifySourceSpan (nameResolutionPath context)
 
 -- Reserve local constructor spellings once, before any body or pattern lookup.
 withLocalDeclarations :: ExportTable ModuleEntry -> NameResolution -> NameResolution
