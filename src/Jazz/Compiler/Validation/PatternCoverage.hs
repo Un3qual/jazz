@@ -65,7 +65,11 @@ analyzePatternCoverage ::
   SourceSpan ->
   [CoverageArm] ->
   [(SourceSpan, PatternCoverageFailure)]
-analyzePatternCoverage inventory expressionType caseSpan = analyze 1 []
+analyzePatternCoverage inventory expressionType caseSpan arms
+  | _ : _ : _ : _ <- arms,
+    completeEnumeration domain arms =
+      []
+  | otherwise = analyze 1 [] arms
   where
     domain = constructorDomain inventory expressionType
     analyze !index previousRows (CoverageArm patternValue guarded at : rest)
@@ -81,6 +85,24 @@ analyzePatternCoverage inventory expressionType caseSpan = analyze 1 []
         Nothing -> []
         Just [missing] -> [(caseSpan, NonExhaustivePattern missing)]
         Just _ -> coverageInvariant "exhaustiveness witness arity"
+
+-- Distinct, unguarded alternatives need no pairwise specialization. Leave
+-- witnesses, overlaps and every diagnostic to the ordered matrix below.
+completeEnumeration :: ConstructorDomain -> [CoverageArm] -> Bool
+completeEnumeration domain = collect Set.empty
+  where
+    collect seen (CoverageArm (CoverageConstructor tag []) False _ : rest)
+      | Set.notMember tag seen = collect (Set.insert tag seen) rest
+    collect seen []
+      | FiniteDomain shapes _ <- domain =
+          all (null . shapeFieldDomains) shapes
+            && seen == Set.fromList (map shapeConstructor shapes)
+    collect seen [CoverageArm CoverageWildcard False _]
+      | OpenDomain <- domain =
+          all isLiteral seen
+    collect _ _ = False
+    isLiteral CoverageLiteral {} = True
+    isLiteral _ = False
 
 type PatternMatrix = [[CoveragePattern]]
 
