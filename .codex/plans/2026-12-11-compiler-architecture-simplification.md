@@ -15,14 +15,14 @@ test and package changes, the net saving is **146 lines and 5,874 bytes** across
 files. The report is excluded from the totals. The working compiler is unchanged.
 The website and Jazz standard library implementation are outside this review.
 
-| Priority | Change | Production lines saved | Net lines saved | Main tradeoff |
-| ---: | --- | ---: | ---: | --- |
-| 1 | Give binding groups one checking operation | 16 | 16 | One callback across the expression recursion boundary |
-| 2 | Keep witness visibility at module scope | 18 | 15 | Constructor lookup lifetime and AST caller changes |
-| 3 | Locate tokens at their source | 60 | 62 | Raw and file-aware parsing need a clear boundary |
-| 4 | Describe each builtin once | 35 | 35 | Runtime allocation depends on specialization |
-| 5 | Build dependency graphs on binder identities | 18 | 18 | Key comparison cost and diagnostic order |
-| 6 | Share checked and executable pattern structure | 3 | 0 | A shared module and coupled constructor vocabulary |
+| Priority | Change                                         | Production lines saved | Net lines saved | Main tradeoff                                         |
+| -------: | ---------------------------------------------- | ---------------------: | --------------: | ----------------------------------------------------- |
+|        1 | Give binding groups one checking operation     |                     16 |              16 | One callback across the expression recursion boundary |
+|        2 | Keep witness visibility at module scope        |                     18 |              15 | Constructor lookup lifetime and AST caller changes    |
+|        3 | Locate tokens at their source                  |                     60 |              62 | Raw and file-aware parsing need a clear boundary      |
+|        4 | Describe each builtin once                     |                     35 |              35 | Runtime allocation depends on specialization          |
+|        5 | Build dependency graphs on binder identities   |                     18 |              18 | Key comparison cost and diagnostic order              |
+|        6 | Share checked and executable pattern structure |                      3 |               0 | A shared module and coupled constructor vocabulary    |
 
 Line counts are physical lines after formatting. For overlapping edits I counted the
 source-path change before visibility, then the binding-group change. The last measured proposal
@@ -32,14 +32,14 @@ pays for itself only in maintenance. The larger designs below have no claimed sa
 
 Paths below are relative to `src/Jazz/Compiler/` unless rooted at another source directory.
 
-| Boundary | Owner and consumer | What must survive |
-| --- | --- | --- |
-| Invocation | `app/Main.hs` → `src/Jazz/CLI/Main.hs:483` → `Driver.hs:161–204` | Diagnostics-only builds and runnable builds share the frontend. Only runnable builds need lowered scopes. |
-| Source and imports | `Modules/Compiler.hs:140–189,260–307` → `SourceUnit.hs:66` and `Modules/Resolver.hs:163` | Source identity, dependency order, validated imports and original declaration identities on re-export |
-| Name resolution | `Modules/Resolver/NameScope.hs:458` → `Modules/Resolver/Names.hs:294` → `LexicalScope.hs:90` | Forward references, sequential fixities, dependency groups, source execution order and use facts |
-| Checking | `Checking.hs:108,172` → `TypeInference/DeclarationHeaders.hs:237` and `TypeInference/Terms.hs:326` | Closed public schemes, checked code, validation facts and evidence for selected occurrences |
-| Publication | `Modules/Interface.hs:86` → `Modules/ImportScope.hs:107` | Importers receive selected values and types plus the implementation support needed for coherence |
-| Execution | `Lowering.hs:104,182` → `Modules/Runtime.hs:30` → `Runtime/Engine/Machine.hs:203` | Addresses, closure captures, dictionary recipes, source locations and execution order |
+| Boundary           | Owner and consumer                                                                                 | What must survive                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Invocation         | `app/Main.hs` → `src/Jazz/CLI/Main.hs:483` → `Driver.hs:161–204`                                   | Diagnostics-only builds and runnable builds share the frontend. Only runnable builds need lowered scopes. |
+| Source and imports | `Modules/Compiler.hs:140–189,260–307` → `SourceUnit.hs:66` and `Modules/Resolver.hs:163`           | Source identity, dependency order, validated imports and original declaration identities on re-export     |
+| Name resolution    | `Modules/Resolver/NameScope.hs:458` → `Modules/Resolver/Names.hs:294` → `LexicalScope.hs:90`       | Forward references, sequential fixities, dependency groups, source execution order and use facts          |
+| Checking           | `Checking.hs:108,172` → `TypeInference/DeclarationHeaders.hs:237` and `TypeInference/Terms.hs:326` | Closed public schemes, checked code, validation facts and evidence for selected occurrences               |
+| Publication        | `Modules/Interface.hs:86` → `Modules/ImportScope.hs:107`                                           | Importers receive selected values and types plus the implementation support needed for coherence          |
+| Execution          | `Lowering.hs:104,182` → `Modules/Runtime.hs:30` → `Runtime/Engine/Machine.hs:203`                  | Addresses, closure captures, dictionary recipes, source locations and execution order                     |
 
 For example, one measured input declares `Same(a)`, implements it for `Int`, gives
 `test` the signature `@{Same(a)}: a -> Bool`, then calls `test n` from a recursive
@@ -302,17 +302,17 @@ and optional runtime statistics before stopping. Those transcripts matched byte 
 byte in every pair. Allocations are RTS bytes, CPU is process time and peak RSS is
 whole-process resident memory. Inputs used no Prelude except the ordinary case.
 
-| Input | Allocated | CPU | Peak RSS |
-| --- | ---: | ---: | ---: |
-| Identity application with bundled Prelude | +0.10% | −1.98% | +0.30% |
-| 2,048 constructor alternatives | +0.29% | −0.62% | −4.68% |
-| 2,048 independent identities\* | −1.38% | −0.75% | −0.36% |
-| 1,024 functions matching a two-constructor type\* | −0.24% | −1.81% | −2.55% |
-| 512 mutually recursive bindings\* | −0.91% | −0.71% | **+3.84%** |
-| 256 imported modules\* | −0.67% | −0.81% | **+5.22%** |
-| Type error under 1,024 nested bindings | −0.48% | −2.04% | −0.22% |
-| 30,000 calls through a constrained function | <0.01% lower | −0.67% | +0.08% |
-| Same calls with runtime statistics | <0.01% lower | −0.09% | 0.00% |
+| Input                                             |    Allocated |    CPU |   Peak RSS |
+| ------------------------------------------------- | -----------: | -----: | ---------: |
+| Identity application with bundled Prelude         |       +0.10% | −1.98% |     +0.30% |
+| 2,048 constructor alternatives                    |       +0.29% | −0.62% |     −4.68% |
+| 2,048 independent identities\*                    |       −1.38% | −0.75% |     −0.36% |
+| 1,024 functions matching a two-constructor type\* |       −0.24% | −1.81% |     −2.55% |
+| 512 mutually recursive bindings\*                 |       −0.91% | −0.71% | **+3.84%** |
+| 256 imported modules\*                            |       −0.67% | −0.81% | **+5.22%** |
+| Type error under 1,024 nested bindings            |       −0.48% | −2.04% |     −0.22% |
+| 30,000 calls through a constrained function       | <0.01% lower | −0.67% |     +0.08% |
+| Same calls with runtime statistics                | <0.01% lower | −0.09% |      0.00% |
 
 **The memory increases repeated.** The module graph used about 0.97 MiB more peak
 RSS and the recursive case about 0.91 MiB more. The first run's CPU increases

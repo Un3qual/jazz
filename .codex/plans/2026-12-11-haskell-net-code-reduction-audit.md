@@ -2,6 +2,9 @@
 
 11 December 2026 · Reviewed `0c93ed2d960b2a1c63249824f14b29d4a42d4a5a` · Audit only
 
+This report describes the compiler at the reviewed commit. Source links point to that
+revision. Later commits on this branch address findings below.
+
 **The best first cut is 631 lines.** Four suite-local test builders remove 568 lines from
 three suites. Replacing one-use diagnostic functions with existing typed causes removes
 another 63 lines and lets four modules drop a dependency on the inference effect stack.
@@ -13,11 +16,11 @@ below are net of definitions, exports, imports, affected callers, test adaptatio
 formatting. No added packages, generated code, copied fixtures, build changes or
 suppressed warnings are needed. This document is separate from the code totals.
 
-| Haskell in scope | Before | Prototype | Lines saved | Bytes saved |
-| --- | ---: | ---: | ---: | ---: |
-| Compiler, runtime and CLI | 19,057 | 18,808 | 249 | 7,861 |
-| Compiler and CLI tests, shared test support | 32,849 | 31,837 | 1,012 | 63,525 |
-| **Total** | **51,906** | **50,645** | **1,261** | **71,386** |
+| Haskell in scope                            |     Before |  Prototype | Lines saved | Bytes saved |
+| ------------------------------------------- | ---------: | ---------: | ----------: | ----------: |
+| Compiler, runtime and CLI                   |     19,057 |     18,808 |         249 |       7,861 |
+| Compiler and CLI tests, shared test support |     32,849 |     31,837 |       1,012 |      63,525 |
+| **Total**                                   | **51,906** | **50,645** |   **1,261** |  **71,386** |
 
 The reductions are 2.43% by physical lines and 3.34% by bytes. Excluding blank lines and
 lines beginning with `--` after indentation, the net reduction is 1,122 lines. That last
@@ -26,23 +29,23 @@ implementation. Use the savings to prioritize review.
 
 ## Ranked changes
 
-| Order | Scope | Net lines saved | Recommendation |
-| ---: | --- | ---: | --- |
-| 1 | [Pattern and lambda tests](#cases) | 568 | Start here |
-| 2 | [Located type diagnostics](#located) | 63 | First production change |
-| 3 | [Module resolution fixtures](#resolver-tests) | 116 | Reuse existing loaders |
-| 4 | [Module execution fixtures](#loader-tests) | 236 | Group by subject, limit churn |
-| 5 | [CLI test inputs](#cli-tests) | 63 | Keep read-order probes explicit |
-| 6 | [Single-diagnostic assertions](#one) | 29 | One cardinality check |
-| 7 | [CLI execution mode](#cli) | 35 | Match the validated mode |
-| 8 | [Type error rendering](#render) | 26 | Reuse identical wording |
-| 9 | [Runtime observation](#observe) | 24 | Keep the guards and event order |
-| 10 | [Phase types and block instances](#ast) | 16 | Narrow change only |
-| 11 | [Warning codes and directives](#warnings) | 10 | Local cleanup |
-| 12 | [Lowering and linking](#link) | 34 | Separate change with graph checks |
-| 13 | [Name reservation and lookup](#names) | 11 | Small allocation tradeoff |
-| 14 | [Dictionary application](#dict) | 10 | Optional, higher review cost |
-| 15 | [Module diagnostic rendering](#modules) | 20 | Skip as a standalone change |
+| Order | Scope                                                                                                            | Net lines saved | Recommendation                    |
+| ----: | ---------------------------------------------------------------------------------------------------------------- | --------------: | --------------------------------- |
+|     1 | [Pattern and lambda tests](#1-put-each-simple-test-name-beside-its-source-and-expectation)                       |             568 | Start here                        |
+|     2 | [Located type diagnostics](#2-put-location-handling-in-diagnostics-and-cause-selection-at-the-failing-operation) |              63 | First production change           |
+|     3 | [Module resolution fixtures](#3-reuse-the-resolution-suites-own-fixture-helpers)                                 |             116 | Reuse existing loaders            |
+|     4 | [Module execution fixtures](#4-share-only-the-successful-no-prelude-module-run)                                  |             236 | Group by subject, limit churn     |
+|     5 | [CLI test inputs](#5-fix-the-empty-environment-in-one-cli-fixture)                                               |              63 | Keep read-order probes explicit   |
+|     6 | [Single-diagnostic assertions](#6-assert-exactly-one-diagnostic-once)                                            |              29 | One cardinality check             |
+|     7 | [CLI execution mode](#7-consume-the-validated-cli-mode-directly)                                                 |              35 | Match the validated mode          |
+|     8 | [Type error rendering](#8-let-identical-type-error-phrases-have-one-spelling)                                    |              26 | Reuse identical wording           |
+|     9 | [Runtime observation](#9-keep-observation-updates-with-the-operation-that-owns-them)                             |              24 | Keep the guards and event order   |
+|    10 | [Phase types and block instances](#10-share-one-phase-switch-and-derive-block-equality-and-display)              |              16 | Narrow change only                |
+|    11 | [Warning codes and directives](#11-encode-warning-constants-directly-and-reuse-the-reset-value)                  |              10 | Local cleanup                     |
+|    12 | [Lowering and linking](#12-give-lowering-sole-ownership-of-which-work-is-emitted)                                |              34 | Separate change with graph checks |
+|    13 | [Name reservation and lookup](#13-use-existing-traversal-combinators-for-ordered-lookup-and-reservation)         |              11 | Small allocation tradeoff         |
+|    14 | [Dictionary application](#14-preserve-nonempty-dictionary-arguments-through-method-dispatch)                     |              10 | Optional, higher review cost      |
+|    15 | [Module diagnostic rendering](#15-skip-the-module-message-rewrite-on-its-own)                                    |              20 | Skip as a standalone change       |
 
 Ranking weighs clarity, size, change surface and semantics. The first eleven save
 **1,186 lines**, including **174 in production**. The last four are options to evaluate
@@ -50,20 +53,19 @@ separately. None of these is a demonstrated language bug.
 
 ## Removing repeated test machinery
 
-<a id="cases"></a>
 ### 1. Put each simple test name beside its source and expectation
 
-[AdtPatternTypeSpec.hs](../../test/Jazz/Compiler/Semantics/AdtPatternTypeSpec.hs#L35)
+[AdtPatternTypeSpec.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Semantics/AdtPatternTypeSpec.hs#L35)
 registers a long function name, repeats it in a signature and definition, then calls
-the same compiler and assertion pair. The fixture at [line 225](../../test/Jazz/Compiler/Semantics/AdtPatternTypeSpec.hs#L225)
-is typical. The same structure occurs in [AdtPatternRuntimeSpec.hs](../../test/Jazz/Compiler/Semantics/AdtPatternRuntimeSpec.hs#L64)
-and [LambdaSemanticsSpec.hs](../../test/Jazz/Compiler/Semantics/LambdaSemanticsSpec.hs#L294).
+the same compiler and assertion pair. The fixture at [line 225](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Semantics/AdtPatternTypeSpec.hs#L225)
+is typical. The same structure occurs in [AdtPatternRuntimeSpec.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Semantics/AdtPatternRuntimeSpec.hs#L64)
+and [LambdaSemanticsSpec.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Semantics/LambdaSemanticsSpec.hs#L294).
 
-| Suite | Cases converted | Before → after | Savings |
-| --- | ---: | ---: | ---: |
-| ADT pattern typing | 16 successful, 34 rejected | 903 → 502 | 401 |
-| ADT pattern execution | 27 successful | 267 → 220 | 47 |
-| Lambda execution | 23 successful | 650 → 530 | 120 |
+| Suite                 |            Cases converted | Before → after | Savings |
+| --------------------- | -------------------------: | -------------: | ------: |
+| ADT pattern typing    | 16 successful, 34 rejected |      903 → 502 |     401 |
+| ADT pattern execution |              27 successful |      267 → 220 |      47 |
+| Lambda execution      |              23 successful |      650 → 530 |     120 |
 
 Make a suite-local function return the existing `NamedTest` pair. For example, the
 typing suite can put this entry directly in its list.
@@ -82,28 +84,26 @@ execution suites have different checks. Keep the lambda suite's empty-warning
 assertion. Keep custom Prelude settings, multiple runs, structure and source-location
 assertions in their existing functions. No shared expectation language is needed.
 
-<a id="resolver-tests"></a>
 ### 3. Reuse the resolution suite's own fixture helpers
 
-[ModuleResolutionSpec.hs](../../test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L106)
-already has `buildTestModules`, and [testResolverConfig](../../test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L2041)
+[ModuleResolutionSpec.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L106)
+already has `buildTestModules`, and [testResolverConfig](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L2041)
 sets the same root and extension as 36 local records. Sixteen copies of the map-backed
 source lookup have the same missing-file behavior. Replace them with calls to the existing
 functions. Two small specializations pin the common `["App", "Main"]` entry for ordinary
 builds and load assertions. The suite goes from 2,343 to 2,227 lines.
 
 Keep custom roots, injected failures and recorded source reads. In particular,
-[assertLoadedModules](../../test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L133)
+[assertLoadedModules](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/ModuleResolutionSpec.hs#L133)
 independently checks expected paths and exactly-once reads. Retain the expected
 module set supplied by each case. Deriving it from the input map would hide missing
 dependencies.
 
-<a id="loader-tests"></a>
 ### 4. Share only the successful no-Prelude module run
 
-See [VisibilityTests.hs](../../test/Jazz/Compiler/Modules/Loader/VisibilityTests.hs#L115),
-[CapabilitiesTests.hs](../../test/Jazz/Compiler/Modules/Loader/CapabilitiesTests.hs#L326)
-and [Shared.hs](../../test/Jazz/Compiler/Modules/Loader/Shared.hs#L65). The same five
+See [VisibilityTests.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/Loader/VisibilityTests.hs#L115),
+[CapabilitiesTests.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/Loader/CapabilitiesTests.hs#L326)
+and [Shared.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Modules/Loader/Shared.hs#L65). The same five
 operations surround 54 literal file sets. A six-line addition to the already shared
 loader test module takes care of them.
 
@@ -122,20 +122,18 @@ savings are 126 in capabilities, 86 in visibility, 24 in basics and 6 in operato
 less 6 in shared support. Keep custom Prelude, warning, rejection and observation
 cases separate. Review by suite because moving literals creates a large diff.
 
-<a id="cli-tests"></a>
 ### 5. Fix the empty environment in one CLI fixture
 
-[CLISpec.hs](../../test/Jazz/CLI/CLISpec.hs#L980) repeats two local lookups returning
+[CLISpec.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/CLI/CLISpec.hs#L980) repeats two local lookups returning
 `Nothing` and `SourceMissing`. Partially apply `runCliWith` to those effects in
-`runWithStdin args`, leaving the stdin action injectable. Three [invalid-input cases](../../test/Jazz/CLI/CLISpec.hs#L1680)
+`runWithStdin args`, leaving the stdin action injectable. Three [invalid-input cases](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/CLI/CLISpec.hs#L1680)
 can also share an assertion for exit 2, the expected diagnostic fragment, empty stdout
 and no stdin read. Keep a fresh read sentinel per invocation. Preserve real config,
 file, host and environment lookups wherever a case varies them. 2,018 → 1,955 lines.
 
-<a id="one"></a>
 ### 6. Assert exactly one diagnostic once
 
-[TestHarness.hs](../../test/Jazz/TestHarness.hs#L137) copies the same list match,
+[TestHarness.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/TestHarness.hs#L137) copies the same list match,
 count and failure rendering across five assertions. A private
 `withSingleDiagnostic label diagnostics check` can run the supplied assertion in
 the singleton case. Keep the existing functions at call sites. Only the payload
@@ -144,10 +142,9 @@ fixtures. 220 → 191 lines, with no change to public test helper names.
 
 ## Compiler changes
 
-<a id="located"></a>
 ### 2. Put location handling in Diagnostics and cause selection at the failing operation
 
-[Computation.hs](../../src/Jazz/Compiler/TypeInference/Computation.hs#L249) exposes
+[Computation.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/Computation.hs#L249) exposes
 functions for individual header, signature, method and constraint failures. Four
 consumers import this checking module only for those functions. The checker already
 has typed causes and a constructor that fills in the subject, code and help.
@@ -157,30 +154,29 @@ typeErrorAt :: SourceSpan -> TypeErrorCause DiagnosticType -> Diagnostic
 typeErrorAt at = setDiagnosticPrimarySpan at . mkTypeErrorDiagnostic
 ```
 
-Put this function beside [mkTypeErrorDiagnostic](../../src/Jazz/Compiler/Diagnostics.hs#L239).
-Use it in [class headers](../../src/Jazz/Compiler/TypeInference/ClassDeclarations.hs#L94),
-[implementation headers](../../src/Jazz/Compiler/TypeInference/DeclarationHeaders.hs#L133),
-[declaration coherence](../../src/Jazz/Compiler/TypeInference/Capabilities/Declarations.hs#L127)
-and [type elaboration](../../src/Jazz/Compiler/TypeInference/TypeElaboration.hs#L144).
+Put this function beside [mkTypeErrorDiagnostic](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics.hs#L239).
+Use it in [class headers](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/ClassDeclarations.hs#L94),
+[implementation headers](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/DeclarationHeaders.hs#L133),
+[declaration coherence](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/Capabilities/Declarations.hs#L127)
+and [type elaboration](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/TypeElaboration.hs#L144).
 In the last module, a private `signatureError context label` extracts the same owner and
-span for both signature failures. [Missing explicit evidence](../../src/Jazz/Compiler/TypeInference/Capabilities.hs#L265)
+span for both signature failures. [Missing explicit evidence](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/Capabilities.hs#L265)
 can use the capability name already computed in that function.
 
 The footprint is 67 lines removed across six inference files, 4 added to Diagnostics.
 Leave the solver-aware `diagnosticType state target` projection at the failing lookup.
 Preserve owner qualification, the special wording for unknown constructor payloads,
 the selected primary span, and the higher-level handling of unification context.
-Keep the more substantial builders exercised by [structured diagnostics](../../test/Jazz/Compiler/Diagnostics/StructuredErrorDiagnosticsSpec.hs#L307).
+Keep the more substantial builders exercised by [structured diagnostics](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Diagnostics/StructuredErrorDiagnosticsSpec.hs#L307).
 This reduces the number of places to touch when adding a diagnostic.
 
-<a id="cli"></a>
 ### 7. Consume the validated CLI mode directly
 
-[Main.hs](../../src/Jazz/CLI/Main.hs#L420) describes the same four remaining arguments
+[Main.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/CLI/Main.hs#L420) describes the same four remaining arguments
 and result for four injected CLI runners. A private `CliRunner` alias can name that
-shared tail while leaving the host and profile writer explicit. At [dispatch](../../src/Jazz/CLI/Main.hs#L492),
+shared tail while leaving the host and profile writer explicit. At [dispatch](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/CLI/Main.hs#L492),
 match `CliCompile` or `CliRun format path` and pass the latter two values through to
-rendering. [Three projections](../../src/Jazz/CLI/Main.hs#L736) disappear. The runtime
+rendering. [Three projections](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/CLI/Main.hs#L736) disappear. The runtime
 request can match the validated options directly. Keep parsing and validation separate.
 
 Two adjacent cleanups contribute to the same 35 lines. Use `first cliArgumentDiagnostic`
@@ -189,10 +185,9 @@ flags when the argument differs from `"-"`, then share the multiple-source check
 assignment with ordinary paths. Keep help priority, duplicate stdin rejection, lazy
 source loading, profile write errors and host stderr handling in the CLI suite.
 
-<a id="render"></a>
 ### 8. Let identical type-error phrases have one spelling
 
-[Diagnostics/Cause.hs](../../src/Jazz/Compiler/Diagnostics/Cause.hs#L127) repeats the
+[Diagnostics/Cause.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics/Cause.hs#L127) repeats the
 declared-versus-inferred template for methods and bindings, the matching-types template
 for lists, branches and arms, and the quoted formatted constraint in three places.
 Three local functions over the existing `render` callback save 26 lines. Keep the
@@ -201,26 +196,24 @@ every type position so variable names are still allocated across the whole cause
 Do not change the cause constructors or turn the expected strings in tests into
 calls to the new formatters.
 
-<a id="observe"></a>
 ### 9. Keep observation updates with the operation that owns them
 
-[Machine.hs](../../src/Jazz/Compiler/Runtime/Engine/Machine.hs#L714) has one caller of
+[Machine.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Runtime/Engine/Machine.hs#L714) has one caller of
 both host-operation helpers. Place the statistics increment and profile open immediately
 before the existing `liftIO`, and the close immediately after. That removes 14 lines
 and makes the order apparent. An exception still leaves cleanup to the enclosing
 machine. No change to masking, checkpoints or the host itself is required.
 
-In [Observation.hs](../../src/Jazz/Compiler/Runtime/Observation.hs#L213) use the existing
+In [Observation.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Runtime/Observation.hs#L213) use the existing
 `updateRuntimeStatistics` inside the enabled transition branch and place the single-use
 construction and deferred-cache case splits inside their respective updates. That
 removes another 10 lines. Keep transition counting in profile-only mode and the separate
 guard for statistics. Do not replace strict counters with a map or inspect values
 for disabled observations.
 
-<a id="ast"></a>
 ### 10. Share one phase switch and derive Block equality and display
 
-[AST.hs](../../src/Jazz/Compiler/AST.hs#L109) defines seven closed families with
+[AST.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/AST.hs#L109) defines seven closed families with
 the same two equations. Keep the domain names and select each pair with a private
 family using extensions already enabled in this module.
 
@@ -233,7 +226,7 @@ type ConstructorAt phase = At phase SurfaceName Declaration
 type BinderAt phase = At phase Identifier ResolvedBinder
 ```
 
-Replace the handwritten [Block instances](../../src/Jazz/Compiler/AST.hs#L286)
+Replace the handwritten [Block instances](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/AST.hs#L286)
 for `Eq` and `Show` with standalone stock deriving. Keep the manual deep evaluation,
 roles and concrete phase distinctions. The combined saving is 16 lines. There is
 a tradeoff in type errors, where GHC may print the expanded family.
@@ -241,41 +234,39 @@ a tradeoff in type errors, where GHC may print the expanded family.
 **Rejected larger version.** I also tried deriving `Eq`, `Show` and `NFData` directly
 on the seven syntax declarations. GHC 9.14.1 reported GHC-39999 on the unresolved
 phase-family constraints, including a separate attempt on `MatchRow`. Keep the
-[explicit instance contexts](../../src/Jazz/Compiler/AST.hs#L358). Generating them
+[explicit instance contexts](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/AST.hs#L358). Generating them
 with Template Haskell would add another source of complexity.
 
-<a id="warnings"></a>
 ### 11. Encode warning constants directly and reuse the reset value
 
-[Catalog.hs](../../src/Jazz/Compiler/Diagnostics/Catalog.hs#L119) converts two fixed
+[Catalog.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics/Catalog.hs#L119) converts two fixed
 codes to numbers, pads them and adds their only prefix. Map the two constructors
 directly to `"W0002"` and `"W0003"`. Keep the mapping exhaustive and independent of
-constructor order. In [Warnings.hs](../../src/Jazz/Compiler/Diagnostics/Warnings.hs#L151),
+constructor order. In [Warnings.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics/Warnings.hs#L151),
 reuse `defaultWarningSettings` for `DisableAllCategories` and use `Text.stripPrefix`
 where the parser currently checks a prefix then drops its length. Keep the different
 CLI, environment and file grammars and the order of precedence. Each file saves five lines.
 
 ## Changes to evaluate separately
 
-<a id="link"></a>
 ### 12. Give lowering sole ownership of which work is emitted
 
-The most useful architectural opportunity spans [Modules/Compiler.hs](../../src/Jazz/Compiler/Modules/Compiler.hs#L143)
-and [Lowering.hs](../../src/Jazz/Compiler/Lowering.hs#L102). The current paths have
+The most useful architectural opportunity spans [Modules/Compiler.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Modules/Compiler.hs#L143)
+and [Lowering.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Lowering.hs#L102). The current paths have
 four different combinations.
 
-| Input | Prelude | Dependencies | Entry |
-| --- | --- | --- | --- |
-| Standalone run | Full scope if present | None | Full scope |
-| Module graph run | Definitions only if present | Definitions only | Full scope |
-| Standalone check | Checked interface only | None | Checked interface only |
-| Graph check | Checked interface only | Checked interface only | Checked interface only |
+| Input            | Prelude                     | Dependencies           | Entry                  |
+| ---------------- | --------------------------- | ---------------------- | ---------------------- |
+| Standalone run   | Full scope if present       | None                   | Full scope             |
+| Module graph run | Definitions only if present | Definitions only       | Full scope             |
+| Standalone check | Checked interface only      | None                   | Checked interface only |
+| Graph check      | Checked interface only      | Checked interface only | Checked interface only |
 
 For example, consider a custom Prelude ending in an action, a library module with
 a terminal expression and a main module calling an exported function. In graph mode
-[prepareScope](../../src/Jazz/Compiler/Lowering.hs#L322) already emits empty actions,
+[prepareScope](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Lowering.hs#L322) already emits empty actions,
 no result and an empty work-reference set for the two non-entry units. The linker
-[selects the active Prelude again](../../src/Jazz/Compiler/Modules/Compiler.hs#L375)
+[selects the active Prelude again](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Modules/Compiler.hs#L375)
 and reconstructs the same reference choice. In standalone mode it must execute
 the Prelude's terminal as an action before entry actions.
 
@@ -287,7 +278,7 @@ The prototype makes three coordinated changes.
    `builtPrelude` fields. An empty emitted list at successful execution is an
    invariant violation.
 2. Combine the two required-reference sets where the lowered scope is built.
-   Both [nested blocks](../../src/Jazz/Compiler/Lowering.hs#L204) and final linking
+   Both [nested blocks](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Lowering.hs#L204) and final linking
    consume their union. Keep bound references separate for subtraction.
 3. Take the last emitted scope as the entry. Run the earlier scopes' emitted work in
    forward order, converting earlier terminals to actions. Only the entry's terminal
@@ -302,29 +293,27 @@ dependency work, shared diamonds and missing-link failures. Inspect the profilin
 marker boundary before adopting this change. No graph traversal or inference pass
 can be deleted on this evidence.
 
-<a id="names"></a>
 ### 13. Use existing traversal combinators for ordered lookup and reservation
 
-[NameScope.hs](../../src/Jazz/Compiler/Modules/Resolver/NameScope.hs#L375) constructs
+[NameScope.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Modules/Resolver/NameScope.hs#L375) constructs
 lists of successful lookups only to take the first. `asum` over the ordered
 `Maybe` lookups expresses the existing left bias. Keep separate local, import,
 ambient, builtin and hidden-name branches. A single search over namespace and origin
 could give an ambient value priority over an imported constructor.
 
-The [member reservation loop](../../src/Jazz/Compiler/Modules/Resolver/NameScope.hs#L549)
+The [member reservation loop](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Modules/Resolver/NameScope.hs#L549)
 also duplicates the order-preserving operation of `mapAccumM`. Its step can allocate
 the node and return `register`'s pair of updated declarations and member directly.
 This keeps left-to-right identifiers and first-error selection. The combined saving
 is 11 lines. The large-constructor probe is a reason to benchmark the reservation
 change separately if this path matters.
 
-<a id="dict"></a>
 ### 14. Preserve nonempty dictionary arguments through method dispatch
 
-[applyDictionaryArguments](../../src/Jazz/Compiler/Runtime/Dictionaries.hs#L75)
-and [applyDictionaries](../../src/Jazz/Compiler/Runtime/Dictionaries.hs#L91) both
+[applyDictionaryArguments](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Runtime/Dictionaries.hs#L75)
+and [applyDictionaries](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Runtime/Dictionaries.hs#L91) both
 handle values, deferred cells and annotated entries. The outer path receives
-nonempty references, converts to a list and later needs an [empty receiver failure](../../src/Jazz/Compiler/Runtime/Dictionaries.hs#L155).
+nonempty references, converts to a list and later needs an [empty receiver failure](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Runtime/Dictionaries.hs#L155).
 The inner path is also used when invoking a selected method.
 
 One alternative passes an `ExceptT Diagnostic IO (NonEmpty RuntimeDictionary)`
@@ -335,14 +324,13 @@ and recurse with `pure` of the ready arguments. A small private lookup helper ha
 absent parameters, superclass slots and method slots with the same diagnostic.
 
 This saves 10 lines and rules out an empty method receiver. It also makes demand
-less obvious in the type of a hot helper. Eager traversal would break [the missing-evidence controls](../../test/Jazz/Compiler/Semantics/Runtime/CapabilitiesTests.hs#L254).
+less obvious in the type of a hot helper. Eager traversal would break [the missing-evidence controls](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/test/Jazz/Compiler/Semantics/Runtime/CapabilitiesTests.hs#L254).
 Keep slot order, memo ownership, cross-allocator rejection and shared cells intact.
 I would only take this alongside work on dictionary application.
 
-<a id="modules"></a>
 ### 15. Skip the module-message rewrite on its own
 
-[Diagnostics/Modules.hs](../../src/Jazz/Compiler/Diagnostics/Modules.hs#L81)
+[Diagnostics/Modules.hs](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics/Modules.hs#L81)
 has repeated quoted names, missing-export wording and collision messages. Extracting
 four local formatting helpers removes 20 lines after Ormolu but **adds 53 bytes**
 and spreads each message across multiple fragments. The repeated wording is easier
@@ -351,11 +339,11 @@ honest total and would leave it out of an implementation.
 
 ## Boundaries worth retaining
 
-- The [lowered scope projections](../../src/Jazz/Compiler/Lowering.hs#L50) and
-  [diagnostic projections](../../src/Jazz/Compiler/Diagnostics.hs#L204) protect
+- The [lowered scope projections](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Lowering.hs#L50) and
+  [diagnostic projections](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/Diagnostics.hs#L204) protect
   private construction. Replacing them with exported record field selectors can
   reopen record updates. Reducing the number of facts is safer.
-- Keep separate [solver substitution](../../src/Jazz/Compiler/TypeInference/TypeOps.hs#L21)
+- Keep separate [solver substitution](https://github.com/Un3qual/jazz/blob/0c93ed2d960b2a1c63249824f14b29d4a42d4a5a/src/Jazz/Compiler/TypeInference/TypeOps.hs#L21)
   and head-only substitution. They differ in how much of the type tree they demand.
   Keep constructor-specific instantiation for pattern fields. Rebuilding a function
   type just to split it again moves work into both callers.
@@ -405,14 +393,14 @@ observation report. CPU is process time for that operation. Allocation comes fro
 RTS counters around the operation and peak RSS covers the process. Each number is a
 change in medians, relative to the baseline. Every paired output matched exactly.
 
-| Input | Allocated | CPU | Peak RSS |
-| --- | ---: | ---: | ---: |
-| Bundled Prelude, identity applied to 1 | +0.003% | +2.19% | +0.15% |
-| Main importing 256 small libraries | −0.15% | −3.36% | −5.11% |
-| One type with 2,048 nullary constructors | +0.29% | +2.63% | +0.28% |
+| Input                                             |      Allocated |    CPU |      Peak RSS |
+| ------------------------------------------------- | -------------: | -----: | ------------: |
+| Bundled Prelude, identity applied to 1            |        +0.003% | +2.19% |        +0.15% |
+| Main importing 256 small libraries                |         −0.15% | −3.36% |        −5.11% |
+| One type with 2,048 nullary constructors          |         +0.29% | +2.63% |        +0.28% |
 | 30,000 recursive calls using a constrained helper | <0.001% change | −2.15% | <0.01% change |
-| Same recursion with runtime statistics | <0.001% change | −2.73% | <0.01% change |
-| Type error inside 1,024 nested bindings | +0.03% | −3.64% | <0.01% change |
+| Same recursion with runtime statistics            | <0.001% change | −2.73% | <0.01% change |
+| Type error inside 1,024 nested bindings           |         +0.03% | −3.64% | <0.01% change |
 
 The constructor case allocated 114,496 more bytes. The graph case allocated
 74,112 fewer. These changes concern the whole stack of edits. The short CPU
