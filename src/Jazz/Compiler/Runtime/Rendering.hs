@@ -63,7 +63,11 @@ renderTasks tasks = case tasks of
     _ -> "<function>" : renderTasks rest
 
 needsEscape :: Char -> Bool
-needsEscape c = c == '\\' || c == '\'' || c == '"' || isControl c
+needsEscape c = c == '\\' || c == '\'' || c == '"' || isControlChar c
+
+-- Ordinary ASCII dominates the text scan. Avoid the Unicode lookup for it.
+isControlChar :: Char -> Bool
+isControlChar c = c < ' ' || (c >= '\DEL' && isControl c)
 
 -- Start at an escape and share the following ordinary run. When escapes
 -- are adjacent or separated by one character, batch them to avoid building
@@ -92,7 +96,7 @@ renderQuotedScalar value =
     '\t' -> "\\t"
     '\0' -> "\\0"
     _
-      | isControl value ->
+      | isControlChar value ->
           "\\u{" <> Text.pack (map toUpper (showHex (ord value) "")) <> "}"
     _ -> Text.singleton value
 

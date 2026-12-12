@@ -35,6 +35,7 @@ import Control.Monad (foldM, when)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, state)
 import Control.Monad.Trans.Writer.Strict (WriterT)
+import Data.Either (lefts)
 import Data.Foldable (asum)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -259,7 +260,7 @@ unboundOccurrence context bound namespaces source
     name = identifierText source
     diagnostic = setDiagnosticPrimarySpan (nameLocation source) (mkDeclarationDiagnostic (UnboundName name))
     spellings =
-      [local | Left local <- Map.keys bound]
+      lefts (Map.keys bound)
         <> concatMap (\space -> Map.keys (visibleBindings space context)) namespaces
         <> [ member
            | ModuleExport space member <- Map.keys (exportTargets (ambientEntries context)),
