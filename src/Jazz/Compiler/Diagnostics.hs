@@ -205,7 +205,7 @@ data Diagnostic = Diagnostic
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
 
--- Only construction and warning promotion may update the diagnostic classification.
+-- Construction, parse contextualization and warning promotion set the classification.
 diagnosticSeverity :: Diagnostic -> DiagnosticSeverity
 diagnosticSeverity = storedSeverity
 

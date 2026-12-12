@@ -39,6 +39,8 @@ operatorTests =
     ("operator imports retain fixity, visibility and generic aliases", testOperatorImportCases),
     ("operator imports reject conflicting declarations and visibility", testOperatorImportFailures),
     ("facades transport all operator forms and defining fixity", testFacadeOperators),
+    -- The wrapper exports only its callers, so retaining add depends on the
+    -- operator reference inventory, including first-class values and sections.
     runsWithoutPrelude
       "operator notation retains imported function dependencies"
       "(5, 5, 5, 5)"
@@ -272,8 +274,6 @@ testRunModuleGraphIgnoresHiddenOperatorBindingCollisions = do
           )
         ]
 
--- The wrapper exports only its callers, so retaining add depends on the
--- operator reference inventory, including first-class values and sections.
 testFacadeOperators :: IO ()
 testFacadeOperators = do
   result <- runModuleSources (defaultCompilerOptions {compilerPrelude = PreludeExplicit (SourceIdentity.mkSourceFile "<explicit-prelude>") bundledPreludeSource}) sources

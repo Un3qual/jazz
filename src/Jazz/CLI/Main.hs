@@ -9,6 +9,7 @@ module Jazz.CLI.Main
     CliOptions,
     CliOutput (..),
     CliPreludeSelection (..),
+    CliRunner,
     RuntimeProfileWriter,
     RuntimeStatisticsFormat (..),
     cliExecutionMode,
@@ -412,6 +413,7 @@ validatedExecutionMode options
       CliRun (rawCliRuntimeStatisticsFormat options) (rawCliRuntimeProfilePath options)
   | otherwise = CliCompile
 
+-- | Run the CLI with arguments, environment lookup, file loading and standard input.
 type CliRunner =
   [String] ->
   (String -> IO (Maybe String)) ->

@@ -57,6 +57,7 @@ facadeVisibility =
     ("empty facades carry instances and method facades retain lexical defaults", testFacadeEvidence),
     ("facade groups use the original type and class view", testFacadeGroupShadowing),
     ("facade diamonds retain nominal classes and constructors", testFacadeNominal),
+    -- A facade must publish the original value even without a body reference.
     runsWithoutPrelude
       "explicit facade re-exports preserve values"
       "42"
@@ -1471,7 +1472,6 @@ testFutureConstructorBinding = do
   assertSingleDiagnosticCode "future constructor collides with recursive binding" "E1007" (runCompileErrors result)
   assertEqual "invalid declaration has no output" Nothing (runOutput result)
 
--- A facade must publish the original value even without a body reference.
 testFacadeNominal :: IO ()
 testFacadeNominal =
   mapM_

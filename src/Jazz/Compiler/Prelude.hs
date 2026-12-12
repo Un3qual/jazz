@@ -13,7 +13,8 @@ import Jazz.Compiler.Diagnostics
   ( Diagnostic,
   )
 import Jazz.Compiler.Modules.Identity
-  ( SourceFile,
+  ( ModuleIdentity,
+    SourceFile,
     SourceUnitOwner (..),
     moduleIdentity,
     preludeModulePath,
@@ -38,17 +39,20 @@ preparePrelude :: PreludeSource -> Either Diagnostic ResolvedPrelude
 preparePrelude preludeSource = case preludeSource of
   PreludeAbsent -> Right NoResolvedPrelude
   PreludeBundled source
-    | source == bundledPreludeSource -> defaultBundled
-    | otherwise -> prepare bundledPreludeIdentity True source
-  PreludeExplicit file source -> prepare (moduleIdentity preludeModulePath file) False source
-  where
-    -- Only resolution is independent of this build's uses, warnings and addresses.
-    defaultBundled = prepare bundledPreludeIdentity True bundledPreludeSource
-    prepare identity bundled source = do
-      unit <- prepareSource (PreludeInput identity) source
-      let context =
-            ResolutionContext
-              (PreludeSourceUnit preludeModulePath)
-              mempty
-              emptyImportScope
-      ResolvedPrelude bundled <$> resolveUnit context unit
+    | source == bundledPreludeSource -> defaultBundledPrelude
+    | otherwise -> preparePreludeModule bundledPreludeIdentity True source
+  PreludeExplicit file source -> preparePreludeModule (moduleIdentity preludeModulePath file) False source
+
+-- Only resolution is independent of this build's uses, warnings and addresses.
+defaultBundledPrelude :: Either Diagnostic ResolvedPrelude
+defaultBundledPrelude = preparePreludeModule bundledPreludeIdentity True bundledPreludeSource
+
+preparePreludeModule :: ModuleIdentity -> Bool -> Text -> Either Diagnostic ResolvedPrelude
+preparePreludeModule identity bundled source = do
+  unit <- prepareSource (PreludeInput identity) source
+  let context =
+        ResolutionContext
+          (PreludeSourceUnit preludeModulePath)
+          mempty
+          emptyImportScope
+  ResolvedPrelude bundled <$> resolveUnit context unit
