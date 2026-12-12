@@ -11,6 +11,7 @@ module Jazz.Compiler.TypeInference.BindingGroups
   )
 where
 
+import Control.DeepSeq (deepseq)
 import Data.Containers.ListUtils (nubIntOn)
 import qualified Data.Foldable as Foldable
 import Data.Graph (flattenSCC, stronglyConnComp)
@@ -60,6 +61,7 @@ import Jazz.Compiler.SemanticDeclarations
     SchemeConstraint (TypeSchemeConstraint),
     ScopeCapabilityFacts (scopeSuperclassRoutes),
     SemanticBinding (RecursiveTypeBinding, SchemeTypeBinding),
+    SemanticScheme (schemeBinders),
     abstractScheme,
     normalizeConstraints,
     schemeConstraintIdentity,
@@ -208,16 +210,13 @@ completeComponent preparedEnv boundary members = do
           ]
   residual <- traverse (uncurry (solveComponentBinding recursive outside)) completed
   emit (Foldable.fold residual)
-  let published =
-        foldl'
-          ( \env (member, binding) ->
-              publishComponentBinding
-                (checkedBindingPlan member)
-                (SchemeTypeBinding (generalizedScheme binding))
-                env
-          )
-          preparedEnv
-          completed
+  -- Quantifier kinds and the variable list can retain the component's solver.
+  -- Finish just the binders here, leaving the scheme body lazy.
+  let publish env (member, binding) =
+        let scheme = generalizedScheme binding
+         in schemeBinders scheme `deepseq`
+              publishComponentBinding (checkedBindingPlan member) (SchemeTypeBinding scheme) env
+      published = foldl' publish preparedEnv completed
   pure (published, checkedComponentBindings completed)
 
 inferBindingSignature ::

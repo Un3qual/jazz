@@ -116,9 +116,9 @@ checkedVariable node occurrence evidence =
   CheckedExpr node (CheckedReference (selectedReference occurrence) evidence)
 
 checkedBinding :: ResolvedBinder -> [Int] -> CheckedExpr -> CheckedBinding
-checkedBinding binder incoming body =
+checkedBinding (ResolvedBinder declaration _) incoming body =
   incoming `deepseq`
-    CheckedBinding (binderIdentity binder) (declarationName (binderDeclaration binder)) incoming body
+    CheckedBinding (declarationBinder declaration) (declarationName declaration) incoming body
 
 runCheck :: CheckContext -> CheckState -> Check a -> Either Diagnostic (a, Requirements, CheckState)
 runCheck inputs initial action =

@@ -1,6 +1,6 @@
 -- | Build binding warning facts during resolution and finish late use eligibility.
 module Jazz.Compiler.Validation.BindingWarnings
-  ( bindingWarnings,
+  ( eligibleBindingWarnings,
     shadowingWarnings,
     unusedBindingWarnings,
     PendingUnused,
@@ -27,15 +27,15 @@ import Jazz.Compiler.Identity
 import Jazz.Compiler.LexicalScope (closeBindingUses)
 import Jazz.Compiler.Name (ResolvedName, resolvedNameMemberText)
 
-bindingWarnings ::
+eligibleBindingWarnings ::
   WarningSettings ->
   Maybe (Set BinderId) ->
   Maybe NodeId ->
   NodeId ->
   ResolvedScope ->
   [Diagnostic]
-bindingWarnings settings rootUses hiddenRoot root scope
-  | unused || shadowing = sortWarnings (mapMaybe finish (scopeWarnings scope))
+eligibleBindingWarnings settings rootUses hiddenRoot root scope
+  | unused || shadowing = mapMaybe finish (scopeWarnings scope)
   | otherwise = []
   where
     unused = isWarningEnabled settings UnusedBinding

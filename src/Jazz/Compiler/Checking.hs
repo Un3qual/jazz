@@ -30,6 +30,7 @@ import Jazz.Compiler.Checking.Result (CheckResult (..))
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
     isErrorDiagnostic,
+    sortWarnings,
   )
 import Jazz.Compiler.Diagnostics.Warnings (applyWarningPolicy)
 import Jazz.Compiler.Identity
@@ -92,7 +93,7 @@ import Jazz.Compiler.TypeInference.Types
   ( TypeEnv,
   )
 import Jazz.Compiler.Validation (firstValidationError)
-import Jazz.Compiler.Validation.BindingWarnings (bindingWarnings)
+import Jazz.Compiler.Validation.BindingWarnings (eligibleBindingWarnings)
 import Jazz.Compiler.Validation.PatternCoverage (constructorInventoryFromBindings, withPatternConstructors)
 
 -- The constructor stays private; projections cannot forge or update a completed unit.
@@ -113,7 +114,9 @@ checkedModuleInterface (CheckedModule _ _ _ interface) = interface
 checkResolvedModule ::
   CompileInputs -> Bool -> ModuleEnvironment -> ResolvedModule -> CheckResult CheckedModule
 checkResolvedModule inputs hidden imported resolved =
-  case forceScopeStructure scope `seq` inferModuleWork imported names (resolvedModuleDeclarations resolved) scope of
+  -- Select enabled warnings before inference can retain their use graph.
+  -- Force only the list spine. Sorting and promotion require a successful check.
+  case length warnings `seq` forceScopeStructure scope `seq` inference of
     -- Header checks run before runCheck; close their diagnostics here as well.
     Left diagnostic -> rnf diagnostic `seq` CheckRejected [diagnostic]
     Right ((body, nominal, environment), declarations, finalState)
@@ -126,8 +129,7 @@ checkResolvedModule inputs hidden imported resolved =
       | otherwise ->
           let reports =
                 {-# SCC "jazz-stage:validation" #-}
-                map (applyWarningPolicy settings) $
-                  bindingWarnings settings rootUses hiddenRoot node scope
+                map (applyWarningPolicy settings) (sortWarnings warnings)
            in rnf reports `seq`
                 if any isErrorDiagnostic reports
                   then CheckRejected reports
@@ -150,6 +152,7 @@ checkResolvedModule inputs hidden imported resolved =
                         completed = rnf completedEvidence `seq` CheckedModule body nominal completedEvidence interface
                      in completed `seq` CheckComplete reports completed
   where
+    inference = inferModuleWork imported names (resolvedModuleDeclarations resolved) scope
     node = resolvedModuleRoot resolved
     scope = resolvedModuleScope resolved
     facts = resolvedModuleNames resolved
@@ -157,11 +160,12 @@ checkResolvedModule inputs hidden imported resolved =
     owner = resolvedModuleOwner resolved
     settings = compileInputWarningSettings inputs
     hiddenRoot = if hidden then Just node else Nothing
+    warnings = eligibleBindingWarnings settings rootUses hiddenRoot node scope
     rootUses =
       closeBindingUses (scopeBindingUses scope) (resolvedModuleReachableUses resolved)
         <$> compileInputExternalUses inputs
 
--- Close the semantic scope. Only warning validation needs the late use graph and warning candidates.
+-- Force the semantic scope independently of the optional warning graph.
 forceScopeStructure :: ResolvedScope -> ()
 forceScopeStructure scope =
   foldr forceGroup () (scopeGroups scope) `seq`
