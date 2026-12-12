@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DerivingStrategies #-}
 
 module Jazz.Compiler.Runtime.Observation
@@ -78,8 +79,8 @@ data RuntimeDeferredCacheKind
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 data RuntimeProfileEvent
-  = RuntimeProfileOpen Int Word64
-  | RuntimeProfileClose Int Word64
+  = RuntimeProfileOpen Int !Word64
+  | RuntimeProfileClose Int !Word64
   deriving (Eq, Ord, Show)
 
 data RuntimeSemanticProfile = RuntimeSemanticProfile
@@ -336,20 +337,24 @@ updateRuntimeProfile update observationState =
 openProfileFrame :: RuntimeCallableIdentity -> Word64 -> RuntimeProfileState -> RuntimeProfileState
 openProfileFrame callableIdentity logicalTime profileState =
   profileWithFrame
-    { profileEventsReversed = RuntimeProfileOpen frameIndex logicalTime : profileEventsReversed profileWithFrame,
+    { profileEventsReversed = event : profileEventsReversed profileWithFrame,
       profileOpenFrames = frameIndex : profileOpenFrames profileWithFrame
     }
   where
-    (frameIndex, profileWithFrame) = internProfileFrame callableIdentity profileState
+    -- Force the frame lookup now so the history cannot retain earlier frame maps.
+    !event = RuntimeProfileOpen frameIndex logicalTime
+    (!frameIndex, profileWithFrame) = internProfileFrame callableIdentity profileState
 
 closeProfileFrame :: Word64 -> RuntimeProfileState -> RuntimeProfileState
 closeProfileFrame logicalTime profileState =
   case profileOpenFrames profileState of
     frameIndex : remaining@(_ : _) ->
       profileState
-        { profileEventsReversed = RuntimeProfileClose frameIndex logicalTime : profileEventsReversed profileState,
+        { profileEventsReversed = event : profileEventsReversed profileState,
           profileOpenFrames = remaining
         }
+      where
+        !event = RuntimeProfileClose frameIndex logicalTime
     _ -> profileState
 
 finishRuntimeObservationResult ::
@@ -434,7 +439,7 @@ finalizeRuntimeProfile termination statistics profileState =
       runtimeSemanticProfileEndValue = logicalTime,
       runtimeSemanticProfileFrames = Foldable.toList (profileFrames profileState),
       runtimeSemanticProfileEvents =
-        foldl
+        Foldable.foldl'
           (flip (:))
           (map (`RuntimeProfileClose` logicalTime) (profileOpenFrames profileState))
           (profileEventsReversed profileState)
