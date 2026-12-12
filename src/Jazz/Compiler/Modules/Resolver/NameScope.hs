@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ExplicitNamespaces #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 -- | Visible-name lookup, lexical declaration preparation, and resolved identities.
 module Jazz.Compiler.Modules.Resolver.NameScope
@@ -43,6 +44,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Jazz.Compiler.AST
 import Jazz.Compiler.BuiltinCatalog (lookupKernelBuiltinSymbol)
 import Jazz.Compiler.Diagnostics
@@ -50,6 +52,7 @@ import Jazz.Compiler.Diagnostics
     DiagnosticLabelRole (PreviousDeclaration, PreviousSignature),
     SourceSpan,
     appendDiagnosticSecondaryLabel,
+    diagnosticHelp,
     mkDeclarationDiagnostic,
     mkModuleError,
     mkSyntaxError,
@@ -119,7 +122,7 @@ import Jazz.Compiler.Modules.ImportScope
 import Jazz.Compiler.Modules.Interface (ModuleEntry (..), moduleEntryName, moduleEntryReference)
 import Jazz.Compiler.Name
   ( Identifier,
-    IdentifierLike (identifierText),
+    IdentifierLike (identifierEffectMarker, identifierText),
     Name (..),
     NameNamespace
       ( CapabilityNamespace,
@@ -130,6 +133,7 @@ import Jazz.Compiler.Name
     ResolvedName,
     ResolvedUserName (ResolvedUserName),
     isOperatorIdentifier,
+    mkIdentifier,
     resolveDeclarationOwner,
     resolvedLocalName,
     sourceUnitOwnerOrigin,
@@ -239,9 +243,53 @@ resolveOccurrence context bound namespaces source = do
   selected <- selectName context bound namespaces source
   case selected of
     Just (TermSelection occurrence) -> pure occurrence
-    _ -> Left $ setDiagnosticPrimarySpan at $ mkDeclarationDiagnostic (UnboundName (identifierText source))
+    _ -> Left (unboundOccurrence context bound namespaces source)
+
+-- Only inspect the visible scope after lookup failed. Recheck the spelling
+-- with normal lookup so a hidden import or shadowed method cannot leak out.
+unboundOccurrence :: NameResolution -> BoundNames -> NonEmpty NameNamespace -> SurfaceName -> Diagnostic
+unboundOccurrence context bound namespaces source
+  | null (namePrefix source),
+    not (isOperatorIdentifier (nameMember source)),
+    Text.compareLength name 4 /= LT,
+    [candidate] <- Set.toList matches =
+      diagnostic {diagnosticHelp = Just ("did you mean '" <> candidate <> "'?")}
+  | otherwise = diagnostic
   where
-    at = nameLocation source
+    name = identifierText source
+    diagnostic = setDiagnosticPrimarySpan (nameLocation source) (mkDeclarationDiagnostic (UnboundName name))
+    spellings =
+      [local | Left local <- Map.keys bound]
+        <> concatMap (\space -> Map.keys (visibleBindings space context)) namespaces
+        <> [ member
+           | ModuleExport space member <- Map.keys (exportTargets (ambientEntries context)),
+             space `elem` namespaces
+           ]
+    matches =
+      Set.fromList
+        [ candidate
+        | candidate <- spellings,
+          oneEditApart name candidate,
+          let spelling = mkIdentifier candidate,
+          identifierEffectMarker source == identifierEffectMarker spelling,
+          Right (Just (TermSelection _)) <- [resolveUnqualified context bound namespaces spelling]
+        ]
+
+oneEditApart :: Text -> Text -> Bool
+oneEditApart a b =
+  case (Text.uncons left, Text.uncons right) of
+    (Just (x, xs), Just (y, ys)) ->
+      xs == right || left == ys || xs == ys || swapped x xs y ys
+    (Nothing, Just (_, ys)) -> Text.null ys
+    (Just (_, xs), Nothing) -> Text.null xs
+    _ -> False
+  where
+    (left, right) = case Text.commonPrefixes a b of
+      Just (_, xs, ys) -> (xs, ys)
+      Nothing -> (a, b)
+    swapped x xs y ys = case (Text.uncons xs, Text.uncons ys) of
+      (Just (x', rest), Just (y', rest')) -> x == y' && y == x' && rest == rest'
+      _ -> False
 
 resolveConstructorPattern :: NameResolution -> SurfaceName -> Either Diagnostic Declaration
 resolveConstructorPattern context source

@@ -52,8 +52,9 @@ import Jazz.Compiler.Diagnostics.Modules (ParseContext (StandaloneParse))
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.Driver (compileErrors, compileSource)
 import Jazz.Compiler.Identity (CapabilityId (..))
-import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath)
+import Jazz.Compiler.Modules.Identity (SourceUnitOwner (..), mkModulePath, standaloneModulePath, standaloneSourceFile)
 import Jazz.Compiler.Name (NameNamespace (CapabilityNamespace, TypeNamespace, ValueNamespace), mkIdentifier, renderName, resolvedImportedName, resolvedLocalName)
 import Jazz.Compiler.SemanticDeclarations (linkNominalGroup)
 import Jazz.Compiler.SourceSpan (SourceSpan, pointSpan, qualifySourceSpan, rangeSpan)
@@ -66,6 +67,7 @@ import Jazz.Compiler.Validation.PatternCoverage (CoveragePattern (CoverageWildca
 import Jazz.TestHarness
   ( NamedTest,
     assertEqual,
+    noPreludeOptions,
     runTestSuite,
   )
 
@@ -74,7 +76,8 @@ main = runTestSuite "StructuredErrorDiagnostics" tests
 
 tests :: [NamedTest]
 tests =
-  [ ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
+  [ ("unbound names suggest only one visible spelling with the same effect marker", testSpelling),
+    ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
     ("type errors name variables independently of allocation offsets", testStableTypeVariableNames),
     ("large repeated pairs preserve variable identity in summaries", testRepeatedPairs),
     ("hidden type-error details participate in variable naming order", testHiddenTypeVariableNames),
@@ -89,6 +92,24 @@ tests =
     ("renderer preserves warning identity through promotion", testRenderWarningAndPromotion),
     ("rendered diagnostics include source-qualified spans", testRenderDiagnosticWithSourceQualifiedSpans)
   ]
+
+testSpelling :: IO ()
+testSpelling = do
+  let suggestion = Just "did you mean 'total'?"
+  check "total = 42. totla." suggestion
+  check "f = \\(total) -> totl." suggestion
+  check "total = 42. totalx." suggestion
+  check "total = 42. tozal." suggestion
+  check "total = 42. tonal = 43. tozal." Nothing
+  check "total = 42. total!." Nothing
+  check "f = \\(total) -> total. totla." Nothing
+  where
+    check source expected = do
+      result <- compileSource standaloneSourceFile noPreludeOptions source
+      assertEqual
+        source
+        [("E1001", expected)]
+        [(diagnosticCodeText (diagnosticCode d), diagnosticHelp d) | d <- compileErrors result]
 
 testStructuredNativeError :: IO ()
 testStructuredNativeError = do

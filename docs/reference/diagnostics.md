@@ -25,6 +25,11 @@ failure location in stable order, together with the offending token or end of
 input. The primary label covers the offending token's full source range; end of
 input points after trailing whitespace and comments.
 
+For an unbound, unqualified name (`E1001`) of at least four characters, Jazz
+can suggest a single visible spelling one edit away. For example, `totla`
+can suggest `total`. Suggestions preserve the trailing `!` effect marker and
+never change which name the compiler resolves.
+
 Inference errors can include enclosing operations such as “while checking
 binding,” “while checking method,” and “while satisfying constraint.”
 Contexts are ordered from the innermost operation outwards, with duplicate
