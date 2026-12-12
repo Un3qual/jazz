@@ -1032,6 +1032,9 @@ testGroupedConstructorSelectionExecutes = do
 testAnalyzedDependencyTerminalExpressionIsSkipped :: IO ()
 testAnalyzedDependencyTerminalExpressionIsSkipped = do
   checkedArtifact <- buildFixtureProgram dependencyExpressionSources
+  let scope = Code.executableScope (compiledExecutable checkedArtifact)
+  assertEqual "keep the result and its private dependency" 2 (length (Code.scopeBindings scope))
+  assertEqual "discard unused constructors" 0 (length (Code.scopeDeclarations scope))
   runtime <- executeFixtureProgram checkedArtifact
   assertEqual
     "entry output"
@@ -1295,7 +1298,10 @@ dependencyExpressionSources :: Map.Map FilePath Text
 dependencyExpressionSources =
   Map.fromList
     [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-      ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
+      ( "src/Lib/Value.jz",
+        "module Lib::Value (result) { data Hidden = Tag. unused = Tag. "
+          <> "secret = 1. result = secret. __kernel_divideInt64 1 0. }"
+      )
     ]
 
 testAnalyzedInterfacesExposeOnlyDeclaredExports :: IO ()
@@ -1314,16 +1320,10 @@ testAnalyzedInterfacesExposeOnlyDeclaredExports = do
 
 testDependencyExpressionContract :: IO ()
 testDependencyExpressionContract = do
-  result <- runGraph localDependencyExpressionSources
+  result <- runGraph dependencyExpressionSources
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "entry output" (Just "1") (runOutput result)
-  where
-    localDependencyExpressionSources =
-      Map.fromList
-        [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-          ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
-        ]
 
 testAliasIsolationContract :: IO ()
 testAliasIsolationContract = do

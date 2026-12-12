@@ -5,6 +5,7 @@
 module Jazz.Compiler.Lowering
   ( LoweredScope,
     loweredScopeCode,
+    linkedDefinitions,
     loweredScopeBoundReferences,
     loweredScopeRequiredReferences,
     ProgramLoweringState,
@@ -64,6 +65,41 @@ loweredScopeBoundReferences (LoweredScope _ references _) = references
 
 loweredScopeRequiredReferences :: LoweredRecipe terminal -> IntSet
 loweredScopeRequiredReferences (LoweredScope _ _ references) = references
+
+-- Entry work and all entry definitions survive intact. Dependency scopes
+-- have no work of their own in module mode. Follow captures from the entry,
+-- including private selections and methods of any reachable implementations.
+linkedDefinitions ::
+  [LoweredScope] ->
+  LoweredScope ->
+  ([(RuntimeAddress, BindingCode)], [DeclarationCode])
+linkedDefinitions dependencies entry
+  -- Standalone source can run a Prelude before the entry. Its initializers
+  -- and terminal expression are additional roots, so retain it intact.
+  | any hasWork earlier = (bindings <> scopeBindings mainScope, declarations <> scopeDeclarations mainScope)
+  | otherwise =
+      ( filter (live . fst) bindings <> scopeBindings mainScope,
+        filter (live . declarationAddress) declarations <> scopeDeclarations mainScope
+      )
+  where
+    mainScope = loweredScopeCode entry
+    earlier = map loweredScopeCode dependencies
+    hasWork part = not (null (scopeActions part) && null (scopeFinal part))
+    bindings = concatMap scopeBindings earlier
+    declarations = concatMap scopeDeclarations earlier
+    captures =
+      IntMap.fromList
+        ( [(address, bindingCaptures body) | (address, body) <- bindings]
+            <> [(declarationAddress item, declarationCaptures item) | item <- declarations]
+        )
+    live address = IntSet.member address reachable
+    reachable = visit IntSet.empty (IntSet.toList (loweredScopeRequiredReferences entry))
+    visit seen [] = seen
+    visit seen (address : pending)
+      | IntSet.member address seen = visit seen pending
+      | Just next <- IntMap.lookup address captures =
+          visit (IntSet.insert address seen) (IntSet.foldr (:) pending next)
+      | otherwise = visit seen pending
 
 data ProgramLoweringState = ProgramLoweringState
   { loweringAddresses :: Map ResolvedReference RuntimeAddress,

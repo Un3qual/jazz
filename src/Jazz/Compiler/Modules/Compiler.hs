@@ -364,11 +364,11 @@ assembleProgram ::
   ExecutableProgram
 assembleProgram addresses earlier entry =
   let scopes = earlier <> [entry]
-      code = map loweredScopeCode scopes
+      (bindings, declarations) = linkedDefinitions earlier entry
       entryCode = loweredScopeCode entry
       actions = concatMap (scopeWork . loweredScopeCode) earlier <> scopeActions entryCode
       final = scopeFinal entryCode
-      scope = ScopeCode (concatMap scopeBindings code) (concatMap scopeDeclarations code) actions final
+      scope = ScopeCode bindings declarations actions final
       available = foldMap loweredScopeBoundReferences scopes
       required = foldMap loweredScopeRequiredReferences scopes
       missing = required IntSet.\\ available
