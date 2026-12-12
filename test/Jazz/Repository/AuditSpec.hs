@@ -333,8 +333,11 @@ testCheckedInPackagePolicy =
     packageInfo <- maybe (failTest "invalid Cabal package") (pure . flattenPackageDescription) (parseGenericPackageDescriptionMaybe source)
     assertEqual "package identity" "jazz" (prettyShow (pkgName (package packageInfo)))
     assertEqual "no public main library" True (isNothing (library packageInfo))
-    assertEqual "internal library" [LSubLibName (mkUnqualComponentName "jazz-internal")] (map libName (subLibraries packageInfo))
-    assertEqual "library visibility" [LibraryVisibilityPrivate] (map libVisibility (subLibraries packageInfo))
+    let private name = (LSubLibName (mkUnqualComponentName name), LibraryVisibilityPrivate)
+    assertEqual
+      "private compiler and test support libraries"
+      [private "jazz-internal", private "jazz-test-support"]
+      [(libName lib, libVisibility lib) | lib <- sortOn libName (subLibraries packageInfo)]
 
 testSourceDistributionInventory :: IO ()
 testSourceDistributionInventory =
