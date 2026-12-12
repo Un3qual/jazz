@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DerivingStrategies #-}
 
 module Jazz.Compiler.Runtime.Observation
@@ -78,8 +79,8 @@ data RuntimeDeferredCacheKind
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 data RuntimeProfileEvent
-  = RuntimeProfileOpen Int Word64
-  | RuntimeProfileClose Int Word64
+  = RuntimeProfileOpen Int !Word64
+  | RuntimeProfileClose Int !Word64
   deriving (Eq, Ord, Show)
 
 data RuntimeSemanticProfile = RuntimeSemanticProfile
@@ -211,20 +212,16 @@ runtimeObservationProfileEnabled :: RuntimeObservationState -> Bool
 runtimeObservationProfileEnabled = isJust . observationProfile
 
 recordRuntimeTransition :: Word64 -> RuntimeObservationState -> RuntimeObservationState
-recordRuntimeTransition continuationDepth observationState
-  | not (runtimeObservationEnabled observationState) = observationState
-  | otherwise =
-      observationState
-        { observationStatistics =
-            statistics
-              { runtimeEvaluatorTransitions = runtimeEvaluatorTransitions statistics + 1,
-                runtimeCurrentContinuationDepth = depth,
-                runtimeMaximumContinuationDepth = max depth (runtimeMaximumContinuationDepth statistics)
-              }
-        }
+recordRuntimeTransition depth state
+  | runtimeObservationEnabled state = updateRuntimeStatistics advance state
+  | otherwise = state
   where
-    statistics = observationStatistics observationState
-    depth = continuationDepth
+    advance statistics =
+      statistics
+        { runtimeEvaluatorTransitions = runtimeEvaluatorTransitions statistics + 1,
+          runtimeCurrentContinuationDepth = depth,
+          runtimeMaximumContinuationDepth = max depth (runtimeMaximumContinuationDepth statistics)
+        }
 
 recordRuntimeForcedValue :: RuntimeObservationState -> RuntimeObservationState
 recordRuntimeForcedValue =
@@ -258,7 +255,14 @@ recordRuntimeConstruction ::
   RuntimeObservationState ->
   RuntimeObservationState
 recordRuntimeConstruction constructionKind amount =
-  updateRuntimeStatistics (incrementConstruction constructionKind amount)
+  updateRuntimeStatistics $ \statistics ->
+    case constructionKind of
+      ListCellConstruction ->
+        statistics {runtimeListCellsConstructed = runtimeListCellsConstructed statistics + amount}
+      TupleConstruction ->
+        statistics {runtimeTuplesConstructed = runtimeTuplesConstructed statistics + amount}
+      SaturatedAdtConstruction ->
+        statistics {runtimeSaturatedAdtValuesConstructed = runtimeSaturatedAdtValuesConstructed statistics + amount}
 
 recordRuntimePatternAttempt :: RuntimeObservationState -> RuntimeObservationState
 recordRuntimePatternAttempt =
@@ -288,7 +292,17 @@ recordRuntimeDeferredCacheOutcome ::
   RuntimeObservationState ->
   RuntimeObservationState
 recordRuntimeDeferredCacheOutcome cacheKind =
-  updateRuntimeStatistics (incrementDeferredCacheKind cacheKind)
+  updateRuntimeStatistics $ \statistics ->
+    case cacheKind of
+      DeferredCacheHit ->
+        statistics {runtimeDeferredCacheHits = runtimeDeferredCacheHits statistics + 1}
+      DeferredCacheMiss ->
+        statistics {runtimeDeferredCacheMisses = runtimeDeferredCacheMisses statistics + 1}
+      DeferredCacheRecursiveEvaluation ->
+        statistics
+          { runtimeDeferredCacheRecursiveEvaluations =
+              runtimeDeferredCacheRecursiveEvaluations statistics + 1
+          }
 
 updateRuntimeStatistics ::
   (RuntimeStatistics -> RuntimeStatistics) ->
@@ -323,20 +337,24 @@ updateRuntimeProfile update observationState =
 openProfileFrame :: RuntimeCallableIdentity -> Word64 -> RuntimeProfileState -> RuntimeProfileState
 openProfileFrame callableIdentity logicalTime profileState =
   profileWithFrame
-    { profileEventsReversed = RuntimeProfileOpen frameIndex logicalTime : profileEventsReversed profileWithFrame,
+    { profileEventsReversed = event : profileEventsReversed profileWithFrame,
       profileOpenFrames = frameIndex : profileOpenFrames profileWithFrame
     }
   where
-    (frameIndex, profileWithFrame) = internProfileFrame callableIdentity profileState
+    -- Force the frame lookup now so the history cannot retain earlier frame maps.
+    !event = RuntimeProfileOpen frameIndex logicalTime
+    (!frameIndex, profileWithFrame) = internProfileFrame callableIdentity profileState
 
 closeProfileFrame :: Word64 -> RuntimeProfileState -> RuntimeProfileState
 closeProfileFrame logicalTime profileState =
   case profileOpenFrames profileState of
     frameIndex : remaining@(_ : _) ->
       profileState
-        { profileEventsReversed = RuntimeProfileClose frameIndex logicalTime : profileEventsReversed profileState,
+        { profileEventsReversed = event : profileEventsReversed profileState,
           profileOpenFrames = remaining
         }
+      where
+        !event = RuntimeProfileClose frameIndex logicalTime
     _ -> profileState
 
 finishRuntimeObservationResult ::
@@ -421,7 +439,7 @@ finalizeRuntimeProfile termination statistics profileState =
       runtimeSemanticProfileEndValue = logicalTime,
       runtimeSemanticProfileFrames = Foldable.toList (profileFrames profileState),
       runtimeSemanticProfileEvents =
-        foldl
+        Foldable.foldl'
           (flip (:))
           (map (`RuntimeProfileClose` logicalTime) (profileOpenFrames profileState))
           (profileEventsReversed profileState)
@@ -440,26 +458,3 @@ incrementApplicationKind applicationKind statistics =
       statistics {runtimeConstructorApplications = runtimeConstructorApplications statistics + 1}
     MethodApplication ->
       statistics {runtimeMethodApplications = runtimeMethodApplications statistics + 1}
-
-incrementConstruction :: RuntimeConstructionKind -> Word64 -> RuntimeStatistics -> RuntimeStatistics
-incrementConstruction constructionKind amount statistics =
-  case constructionKind of
-    ListCellConstruction ->
-      statistics {runtimeListCellsConstructed = runtimeListCellsConstructed statistics + amount}
-    TupleConstruction ->
-      statistics {runtimeTuplesConstructed = runtimeTuplesConstructed statistics + amount}
-    SaturatedAdtConstruction ->
-      statistics {runtimeSaturatedAdtValuesConstructed = runtimeSaturatedAdtValuesConstructed statistics + amount}
-
-incrementDeferredCacheKind :: RuntimeDeferredCacheKind -> RuntimeStatistics -> RuntimeStatistics
-incrementDeferredCacheKind cacheKind statistics =
-  case cacheKind of
-    DeferredCacheHit ->
-      statistics {runtimeDeferredCacheHits = runtimeDeferredCacheHits statistics + 1}
-    DeferredCacheMiss ->
-      statistics {runtimeDeferredCacheMisses = runtimeDeferredCacheMisses statistics + 1}
-    DeferredCacheRecursiveEvaluation ->
-      statistics
-        { runtimeDeferredCacheRecursiveEvaluations =
-            runtimeDeferredCacheRecursiveEvaluations statistics + 1
-        }

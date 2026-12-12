@@ -45,7 +45,7 @@ main =
     ]
 
 unresolved :: IO ()
-unresolved = assertRight "parse" (parseSourceUnit "a M :: %% b + (c * d).") $ \case
+unresolved = assertRight "parse" (parseSourceUnit Nothing "a M :: %% b + (c * d).") $ \case
   ParsedSource _ _ _ [SExpr _ (EChain _ _ ((first, _) :| [(second, grouped)]))] -> do
     assertEqual "symbols" ["M::%%", "+"] (map identifierText [first, second])
     assertEqual "member range" (rangeSpan 1 8 1 10) (nameLocation first)
@@ -57,7 +57,7 @@ unresolved = assertRight "parse" (parseSourceUnit "a M :: %% b + (c * d).") $ \c
 
 association :: IO ()
 association = forM_ cases $ \(declarations, source, expected) ->
-  assertRight "parse" (parseSourceUnit (declarations <> source <> ".")) $ \surface ->
+  assertRight "parse" (parseSourceUnit Nothing (declarations <> source <> ".")) $ \surface ->
     assertRight "elaborate" (normalizeSource surface) $ \(prepared, _) ->
       assertEqual source [expected] (expressionShapes (prepared))
   where
@@ -82,42 +82,44 @@ nonAssociative :: IO ()
 nonAssociative = do
   let declaration = "operator %% precedence 4 nonassoc. (%%) = \\(left, right) -> left.\n"
   forM_ ["a %% b %% c.", "a %% b + c.", "a + b %% c.", "a %% b * c %% d."] $ \source ->
-    assertRight "parse chain" (parseSourceUnit (declaration <> source)) $ \surface ->
+    assertRight "parse chain" (parseSourceUnit Nothing (declaration <> source)) $ \surface ->
       case normalizeSource surface of
         Left diagnostic -> case (diagnosticPrimarySpan diagnostic, firstSecondarySpan diagnostic) of
           (Just _, Just _) -> pure ()
           _ -> failTest "non-associative conflict lost its locations"
         Right _ -> failTest "non-associative chain was accepted"
   forM_ ["(a %% b) %% c.", "a %% (b %% c)."] $ \source ->
-    assertRight "grouped chain" (parseSourceUnit (declaration <> source)) $ \surface ->
+    assertRight "grouped chain" (parseSourceUnit Nothing (declaration <> source)) $ \surface ->
       assertRight "explicit grouping" (normalizeSource surface) (const (pure ()))
 
 visibility :: IO ()
 visibility = do
   let imported = OperatorInfo "%%" 4 AssocLeft
-  assertRight "early import" (parseSourceUnit "import Ops as M. a M::%% b.") $ \surface ->
+  assertRight "early import" (parseSourceUnit Nothing "import Ops as M. a M::%% b.") $ \surface ->
     assertRight "imported chain" (normalizeImported "%%" imported surface) (const (pure ()))
-  case parseSourceUnit "a M::%% b.\nimport Ops as M." of
+  case parseSourceUnit Nothing "a M::%% b.\nimport Ops as M." of
     Left _ -> pure ()
     Right _ -> failTest "a later import was accepted"
-  assertRight "later declaration" (parseSourceUnit "a %% b. operator %% tier 2.") $ \surface ->
+  assertRight "later declaration" (parseSourceUnit Nothing "a %% b. operator %% tier 2.") $ \surface ->
     case normalizeSource surface of
       Left _ -> pure ()
       Right _ -> failTest "a later declaration was visible too early"
 
 authoredFixities :: IO ()
 authoredFixities =
-  assertRight "parse" (parseSourceUnit "import Ops as M. operator %% tier 2. (%%) = \\(x, y) -> x. a M::^^ b %% c.") $ \surface ->
-    assertRight "elaborate" (normalizeImported "^^" (OperatorInfo "^^" 2 AssocRight) surface) $ \(_, authored) ->
-      assertEqual "authored fixities" [OperatorInfo "%%" 4 AssocLeft] authored
+  let source = "import Ops as M. operator %% tier 2. (%%) = \\(x, y) -> x. a M::^^ b %% c."
+   in assertRight "parse" (parseSourceUnit Nothing source) $ \surface ->
+        assertRight "elaborate" (normalizeImported "^^" (OperatorInfo "^^" 2 AssocRight) surface) $ \(_, authored) ->
+          assertEqual "authored fixities" [OperatorInfo "%%" 4 AssocLeft] authored
 
 longChain :: IO ()
 longChain =
-  assertRight "parse long chain" (parseSourceUnit (Text.intercalate " + " (replicate 5000 "x") <> ".")) $ \surface ->
-    assertRight "reduce long chain" (normalizeSource surface) $ \(prepared, _) ->
-      case prepared of
-        (sourceEntries -> [SourceExpression value]) -> assertEqual "operator count" 4999 (count value)
-        _ -> failTest "lost long expression"
+  let source = (Text.intercalate " + " (replicate 5000 "x") <> ".")
+   in assertRight "parse long chain" (parseSourceUnit Nothing source) $ \surface ->
+        assertRight "reduce long chain" (normalizeSource surface) $ \(prepared, _) ->
+          case prepared of
+            (sourceEntries -> [SourceExpression value]) -> assertEqual "operator count" 4999 (count value)
+            _ -> failTest "lost long expression"
   where
     count (EApply _ (EApply _ (EVar _ _) left) right) = 1 + count left + count right
     count _ = 0 :: Int
@@ -145,7 +147,7 @@ operatorSpelling symbol =
 
 normalizeSource :: ParsedSource -> Either Diagnostic (ResolvedScope, [OperatorInfo])
 normalizeSource surface = do
-  unit <- prepareStandaloneUnit SourceIdentity.standaloneSourceFile surface
+  unit <- prepareStandaloneUnit surface
   ambient <- fixtureAmbient
   let context = ResolutionContext (StandaloneSourceUnit standaloneModulePath) ambient emptyImportScope
   (_, body, _, local, _) <- resolveSourceUnitBody context Seq.empty unit
@@ -153,7 +155,7 @@ normalizeSource surface = do
 
 normalizeImported :: Identifier -> OperatorInfo -> ParsedSource -> Either Diagnostic (ResolvedScope, [OperatorInfo])
 normalizeImported symbol info surface = do
-  unit <- prepareStandaloneUnit SourceIdentity.standaloneSourceFile surface
+  unit <- prepareStandaloneUnit surface
   ambient <- fixtureAmbient
   let path = SourceIdentity.mkModulePath ("Ops" :| [])
       selected = resolvedImportedName path ValueNamespace symbol
@@ -180,7 +182,8 @@ fixtureAmbient =
 
 conflictBeforeOperand :: IO ()
 conflictBeforeOperand =
-  assertRight "parse" (parseSourceUnit "operator %% precedence 4 nonassoc. (%%) = \\(left, right) -> left. a %% b %% (x ^^ y).") $ \surface ->
-    case normalizeSource surface of
-      Left diagnostic -> assertContains "first error" "non-associative" (diagnosticSummary diagnostic)
-      Right _ -> failTest "invalid chain was accepted"
+  let source = "operator %% precedence 4 nonassoc. (%%) = \\(left, right) -> left. a %% b %% (x ^^ y)."
+   in assertRight "parse" (parseSourceUnit Nothing source) $ \surface ->
+        case normalizeSource surface of
+          Left diagnostic -> assertContains "first error" "non-associative" (diagnosticSummary diagnostic)
+          Right _ -> failTest "invalid chain was accepted"

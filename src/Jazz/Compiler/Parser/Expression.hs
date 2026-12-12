@@ -6,7 +6,6 @@
 module Jazz.Compiler.Parser.Expression (parseExpressionParser) where
 
 import Control.Applicative (optional, (<|>))
-import Control.Lens.Setter (set)
 import qualified Control.Monad.Combinators.NonEmpty as NE
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NonEmpty
@@ -84,7 +83,7 @@ parsePrimary block expression guardExpression tailExpression parenthesized =
                  )
           )
       <|> ( parseToken (TKeyword KeywordCase)
-              *> ( (\scrutinee rows at -> ECase at () scrutinee rows)
+              *> ( (\scrutinee rows at -> ECase at scrutinee rows)
                      <$> expression
                      <* parseToken (TKeyword KeywordOf)
                      <*> braces (NE.some caseArm)
@@ -102,12 +101,12 @@ parsePrimary block expression guardExpression tailExpression parenthesized =
       body <- parseToken TArrow *> expression <* dot
       pure (MatchRow (patternNode patternValue) (patternValue :| []) guard body)
     lambda =
-      ((\rows at -> EFunction at () () rows) <$> braces (NE.some clause))
+      ((\rows at -> EFunction at () rows) <$> braces (NE.some clause))
         <|> ( do
                 patterns <- parameters
                 body <- parseToken TArrow *> tailExpression
                 let row = MatchRow (spanThrough (patternNode (NonEmpty.head patterns)) (expressionNode body)) patterns Nothing body
-                pure (\at -> EFunction at () () (row :| []))
+                pure (\at -> EFunction at () (row :| []))
             )
     clause = withConsumedSpan (\at row -> row {rowNode = at}) $ do
       Token _ _ start <- parseToken (TOperator "|")
@@ -162,4 +161,6 @@ chain first rest = case NonEmpty.nonEmpty rest of
       pairs
 
 ranged :: Parser (SourceSpan -> Expr 'Parsed) -> Parser (Expr 'Parsed)
-ranged = withConsumedSpan (set exprNodeL) . fmap ($ pointSpan 1 1)
+ranged parser = do
+  (at, build) <- withParsedSpan (pointSpan 1 1) parser
+  pure (build at)

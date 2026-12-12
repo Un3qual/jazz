@@ -3,8 +3,7 @@ module Jazz.Compiler.Runtime.Engine (evaluateScope) where
 
 import Control.Exception (allowInterrupt, evaluate, mask, onException)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
-import Control.Monad.Trans.State.Strict (StateT (..))
+import Control.Monad.Trans.Except (except)
 import Data.Bifunctor (first)
 import Jazz.Compiler.Runtime.Engine.Machine
 import Jazz.Compiler.Runtime.Executable (ScopeCode, scopeActions, scopeFinal)
@@ -33,9 +32,8 @@ evaluateScope ::
   IO (Either RuntimeControl (Maybe RuntimeValue), RuntimeObservationState)
 evaluateScope allocator initialObservation host initial scope = do
   environment <- allocateScope allocator initial scope
-  runStateT
-    (runExceptT (runEvaluationMachine allocator host (scopeMachine environment (scopeActions scope) (scopeFinal scope))))
-    initialObservation
+  let machine = scopeMachine environment (scopeActions scope) (scopeFinal scope)
+  runEvaluationMachine allocator host initialObservation machine
 
 -- The sole execution loop owns pending cell completion and interruption cleanup.
 -- Cell transitions are masked so every started cell is present in a cleanup
@@ -45,9 +43,10 @@ evaluateScope allocator initialObservation host initial scope = do
 runEvaluationMachine ::
   MemoAllocator ->
   RuntimeHost ->
+  RuntimeObservationState ->
   EvaluationMachine ->
-  ExceptT RuntimeControl (StateT RuntimeObservationState IO) (Maybe RuntimeValue)
-runEvaluationMachine allocator host initialMachine = ExceptT $ StateT $ \observationState -> mask $ \restore -> do
+  IO (Either RuntimeControl (Maybe RuntimeValue), RuntimeObservationState)
+runEvaluationMachine allocator host observationState initialMachine = mask $ \restore -> do
   let context =
         EvaluationContext
           { evaluationAllocator = allocator,

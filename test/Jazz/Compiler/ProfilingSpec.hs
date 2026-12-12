@@ -163,12 +163,14 @@ testDeepModuleInterfaceForcing =
     [ ( "value type",
         "nested expression type was forced",
         withEnvironment
-          mempty
-            { declarationValues =
-                Map.singleton
+          ( DeclarationEnvironment
+              ( Map.singleton
                   (LexicalReference (BinderId (StandaloneSourceUnit standaloneModulePath, NodeId 1)))
                   (SchemeTypeBinding (monomorphicScheme (SemanticList deferredExpressionType)))
-            }
+              )
+              mempty
+              mempty
+          )
       ),
       ( "data type",
         "nested expression type was forced",

@@ -9,7 +9,6 @@
 module Jazz.Compiler.Modules.Exports
   ( LocatedModuleExportName (..),
     locatedModuleExportName,
-    qualifyLocatedModuleExportName,
     ModuleTypeConstructorSelector (..),
     ModuleExportSelector (..),
     moduleExportSelectorName,
@@ -18,7 +17,6 @@ module Jazz.Compiler.Modules.Exports
     moduleExportSelectorKey,
     moduleExportSelectorIdentifier,
     unqualifiedModuleExportSelector,
-    qualifyModuleExportSelectorSpans,
     ModuleExport (..),
     ExportTable,
     adjustExportTarget,
@@ -65,7 +63,7 @@ import Jazz.Compiler.Name
     identifierText,
     isOperatorIdentifier,
   )
-import Jazz.Compiler.SourceSpan (SourcePath, SourceSpan, qualifySourceSpan)
+import Jazz.Compiler.SourceSpan (SourceSpan)
 
 data LocatedModuleExportName = LocatedModuleExportName
   { locatedModuleExportIdentifier :: QualifiedIdentifier,
@@ -73,10 +71,6 @@ data LocatedModuleExportName = LocatedModuleExportName
   }
   deriving stock (Eq, Generic, Ord, Show)
   deriving anyclass (NFData)
-
-qualifyLocatedModuleExportName :: SourcePath -> LocatedModuleExportName -> LocatedModuleExportName
-qualifyLocatedModuleExportName path name =
-  name {locatedModuleExportSpan = qualifySourceSpan path (locatedModuleExportSpan name)}
 
 data ModuleTypeConstructorSelector
   = AbstractType
@@ -137,25 +131,6 @@ unqualifiedModuleExportSelector selector =
         { locatedModuleExportIdentifier =
             (locatedModuleExportIdentifier name) {namePrefix = []}
         }
-
-qualifyModuleExportSelectorSpans :: SourcePath -> ModuleExportSelector -> ModuleExportSelector
-qualifyModuleExportSelectorSpans sourcePath selector =
-  case selector of
-    ModuleExportSelector namespace name -> ModuleExportSelector namespace (qualifyLocatedName name)
-    ModuleTypeExportSelector typeName constructorSelector ->
-      ModuleTypeExportSelector
-        (qualifyLocatedName typeName)
-        (qualifyConstructorSelectorSpans constructorSelector)
-  where
-    qualifyConstructorSelectorSpans constructorSelector =
-      case constructorSelector of
-        AbstractType -> AbstractType
-        AllTypeConstructors allSpan ->
-          AllTypeConstructors (qualifySourceSpan sourcePath allSpan)
-        SelectedTypeConstructors constructors ->
-          SelectedTypeConstructors (fmap qualifyLocatedName constructors)
-
-    qualifyLocatedName = qualifyLocatedModuleExportName sourcePath
 
 data ModuleExport = ModuleExport
   { moduleExportNamespace :: NameNamespace,

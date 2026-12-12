@@ -11,6 +11,7 @@ import Jazz.Compiler.Diagnostics
 import Jazz.Compiler.Diagnostics.Render
   ( renderDiagnostic,
   )
+import Jazz.Compiler.FractionalLiteral (mkFractionalLiteralSource)
 import Jazz.Compiler.Keywords (Keyword (..))
 import Jazz.Compiler.Parser.Failure
   ( ParserEncountered (..),
@@ -43,6 +44,7 @@ import Jazz.Compiler.Parser.TokenStream
     tokenStreamFromList,
   )
 import Jazz.Compiler.SourceSpan (SourceSpan (..), pointSpan, rangeSpan)
+import Jazz.Compiler.TypeRepresentation (NumericType (NumericFloat32))
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
@@ -322,6 +324,14 @@ testPreservesDerivedAndZeroPaddedLexemes = do
   assertEqual "decimal has arbitrary precision" [TInt 123456789012345678901234567890] (map tokenKind large)
   assertEqual "decimal preserves all leading zeros" ["000123456789012345678901234567890"] (map tokenLexeme large)
 
+  let wide = "1" <> Text.replicate 255 "0" <> "7"
+      value = 10 ^ (256 :: Int) + 7
+  exact <- lexSource (wide <> " 0.000" <> wide <> "f32")
+  assertEqual
+    "long decimal chunks preserve internal zeros and the original fractional scale"
+    [TInt value, TFloat (mkFractionalLiteralSource 0 value 260) NumericFloat32]
+    (map tokenKind exact)
+
 testPreservesQuotedLiteralLexemesAndSpans :: IO ()
 testPreservesQuotedLiteralLexemesAndSpans = do
   tokens <- lexSource "'\\u{41}' \"a\\n\""
@@ -337,7 +347,7 @@ testQuotedChunkBoundaries = do
       -- λ occupies one source column; 漢 and 🎷 occupy two each.
       endColumn = 9 + 2 * 256 * 5 + Text.length "\"\\n\\u{1F3B7}\\t\""
       source = "\t" <> raw <> " '🎷' next"
-  case tokenizeDetailed source of
+  case tokenizeDetailed Nothing source of
     Left failure -> failTest (Text.pack (show failure))
     Right lexed -> do
       assertEqual

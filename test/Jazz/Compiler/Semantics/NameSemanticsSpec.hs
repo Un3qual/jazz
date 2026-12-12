@@ -40,11 +40,13 @@ import qualified Jazz.Compiler.Modules.Identity as SourceIdentity
 import Jazz.Compiler.Modules.Resolved
   ( ResolvedModule,
     resolvedModuleDeclarations,
+    resolvedModuleNamesContext,
     resolvedModuleRoot,
     resolvedModuleScope,
   )
 import Jazz.Compiler.Modules.Resolver (resolveUnit)
 import Jazz.Compiler.Modules.Resolver.Imports (emptyImportScope)
+import Jazz.Compiler.Modules.Resolver.NameScope (patternConstructors)
 import Jazz.Compiler.Modules.Resolver.Names (ResolutionContext (..))
 import Jazz.Compiler.Name
   ( GeneratedNameKind (..),
@@ -157,7 +159,7 @@ testKernelBuiltinShadowing = mapM_ check ["f", "__kernel_listPrependRaw"]
 
 testDeclarationTargets :: IO ()
 testDeclarationTargets =
-  assertRight "lower forward references and shadowing" (parseSourceUnit source) $ \lowered ->
+  assertRight "lower forward references and shadowing" (parseSourceUnit Nothing source) $ \lowered ->
     mapM_ (check lowered) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
   where
     source = "x = 1. { saved = x. x = 2. f = \\(x) -> x. saved. }. x."
@@ -178,7 +180,6 @@ testDeclarationTargets =
                           _
                           _
                           ( EFunction
-                              _
                               _
                               _
                               (MatchRow _ (PVariable _ parameter :| []) _ (EVar _ parameterUse) :| [])
@@ -227,7 +228,7 @@ testDeclarationTargets =
 
 testMethodDeclarationTargets :: IO ()
 testMethodDeclarationTargets =
-  assertRight "lower class method shadowing" (parseSourceUnit source) $ \lowered ->
+  assertRight "lower class method shadowing" (parseSourceUnit Nothing source) $ \lowered ->
     mapM_ (check lowered) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
   where
     source =
@@ -277,26 +278,30 @@ testMethodDeclarationTargets =
 
 testPatternConstructorViews :: IO ()
 testPatternConstructorViews =
-  assertRight "lower constructor visibility scopes" (parseSourceUnit source) $ \lowered ->
+  assertRight "lower constructor visibility scopes" (parseSourceUnit Nothing source) $ \lowered ->
     case parsedSourceBody lowered of
-      [ SLet bindingNode bindingName signature (EFunction function slots constructors (MatchRow row (PVariable parameter _ :| []) Nothing valueBody :| [])),
+      [ SLet
+          bindingNode
+          bindingName
+          (EFunction function slots (row@MatchRow {rowPatterns = PVariable parameter _ :| []} :| [])),
         block,
         SExpr
           statement
-          (ECase node caseConstructors value (MatchRow arm (PAs alias _ nested :| []) guard body :| [])),
+          (ECase node value (MatchRow arm (PAs alias _ nested :| []) guard body :| [])),
         declared,
         final
         ] ->
           -- Value binders can shadow constructor expressions while constructor
           -- patterns retain their own namespace.
           let shadow = mkIdentifier "A"
-              binding = SLet bindingNode bindingName signature (EFunction function slots constructors (MatchRow row (PVariable parameter shadow :| []) Nothing valueBody :| []))
-              armMatching = ECase node caseConstructors value (MatchRow arm (PAs alias shadow nested :| []) guard body :| [])
+              shadowed = row {rowPatterns = PVariable parameter shadow :| []}
+              binding = SLet bindingNode bindingName (EFunction function slots (shadowed :| []))
+              armMatching = ECase node value (MatchRow arm (PAs alias shadow nested :| []) guard body :| [])
               scoped = lowered {parsedSourceBody = [binding, block, SExpr statement armMatching, declared, final]}
            in mapM_ (check scoped) [StandaloneSourceUnit path, NamedSourceUnit path, PreludeSourceUnit path]
       _ -> fail ("unexpected lowered visibility scopes: " <> show lowered)
   where
-    matching = "case A of { | (_) -> 1. }"
+    matching = "case A of { | (A) -> 1. }"
     source =
       "f = \\(a) -> "
         <> matching
@@ -317,23 +322,27 @@ testPatternConstructorViews =
        in assertRight "resolve constructor visibility scopes" (resolveWith context lowered) $ \resolved ->
             case (resolvedModuleDeclarations resolved, sourceEntries (resolvedModuleScope resolved)) of
               ( [(_, NominalData _ _ [DataConstructor _ (first, _), DataConstructor _ (second, _)])],
-                [ SourceBinding (ResolvedBinding _ _ _ (EFunction _ _ _ (MatchRow _ _ _ lambdaView :| []))),
+                [ SourceBinding (ResolvedBinding _ _ _ (EFunction _ _ (MatchRow _ _ _ lambdaView :| []))),
                   SourceExpression
                     (EBlock _ (ResolvedBlock (sourceEntries -> [SourceBinding {}, SourceExpression blockView]))),
                   SourceExpression
-                    armView@(ECase _ _ _ (MatchRow _ (selectedPattern :| []) (Just guardView) bodyView :| [])),
+                    (ECase _ _ (MatchRow _ (selectedPattern :| []) (Just guardView) bodyView :| [])),
                   SourceExpression finalView
                   ]
                 ) -> do
                   let reference = declarationReference
                       both = Set.fromList [reference first, reference second]
-                      views = map constructorView
-                      constructorView (ECase _ visible _ _) = visible
-                      constructorView _ = error "expected resolved case"
+                      selected (ECase _ _ (MatchRow _ (PConstructor _ constructor [] :| []) _ _ :| [])) =
+                        Just (reference constructor)
+                      selected _ = Nothing
+                  assertEqual
+                    "coverage sees both constructors in the unit"
+                    both
+                    (patternConstructors (resolvedModuleNamesContext resolved))
                   assertEqual
                     "constructor namespace is stable throughout the unit"
-                    (replicate 6 both)
-                    (views [lambdaView, blockView, armView, guardView, bodyView, finalView])
+                    (replicate 5 (Just (reference first)))
+                    (map selected [lambdaView, blockView, guardView, bodyView, finalView])
                   case selectedPattern of
                     PAs _ _ (PConstructor _ occurrence []) ->
                       assertEqual

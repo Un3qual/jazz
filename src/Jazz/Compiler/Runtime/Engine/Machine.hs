@@ -27,7 +27,6 @@ import Control.Monad.Trans.State.Strict (StateT, modify', runStateT)
 import Data.Bifunctor (first)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.Sequence as Seq
-import Data.Text (Text)
 import Data.Word (Word64)
 import Jazz.Compiler.BuiltinCatalog
   ( BuiltinSymbol (..),
@@ -483,7 +482,14 @@ resumeEvaluationFrame context machine frame runtimeValue =
         profiledMachine <-
           beginCallable True context machine ClosureApplication (functionIdentity (runtimeClosureFunction closure))
         enterClosure profiledMachine closure runtimeValue
-      _ -> continueWith (ApplyCallable functionValue runtimeValue) machine
+      -- Supplying the first argument cannot run an unsaturated primitive.
+      -- Observed calls still need the method and builtin application boundaries.
+      _
+        | not (observationTransitionsEnabled context),
+          Just symbol <- unappliedBuiltin functionValue,
+          builtinSymbolArity symbol > 1 ->
+            continueWith (ReturnRuntimeValue (VBuiltin symbol [runtimeValue])) machine
+        | otherwise -> continueWith (ApplyCallable functionValue runtimeValue) machine
     EvaluateSequence kind env reversedElements remainingElements ->
       resumeSequence context machine kind env reversedElements remainingElements runtimeValue
     ResumeScope env actions final -> case actions of
@@ -531,6 +537,9 @@ resumeEvaluationFrame context machine frame runtimeValue =
     ForceReturnedValue -> continueWith (ForceEntry (ValueEntry runtimeValue)) machine
   where
     observeStatistics = observationStatisticsEnabled context
+    unappliedBuiltin (VAnnotated _ (VBuiltin symbol [])) = Just symbol
+    unappliedBuiltin (VBuiltin symbol []) = Just symbol
+    unappliedBuiltin _ = Nothing
 
 resumeSequence ::
   EvaluationContext ->
@@ -712,24 +721,11 @@ executeBuiltin context builtinFunction arguments =
       observeWhen (observationStatisticsEnabled context) (recordRuntimeConstruction TupleConstruction 1)
       pure (rawHostOutcome render outcome)
     observeHostOperation operation action = do
-      beginHostOperation context operation
+      observeWhen (observationStatisticsEnabled context) recordRuntimeHostOperation
+      observeWhen (observationProfileEnabled context) (recordRuntimeProfileOpen (HostCallable operation))
       outcome <- liftIO action
-      endHostOperation context
+      observeWhen (observationProfileEnabled context) recordRuntimeProfileClose
       pure outcome
-
-beginHostOperation ::
-  EvaluationContext ->
-  Text ->
-  Evaluation ()
-beginHostOperation context operationName = do
-  observeWhen
-    (observationStatisticsEnabled context)
-    recordRuntimeHostOperation
-  observeWhen (observationProfileEnabled context) (recordRuntimeProfileOpen (HostCallable operationName))
-
-endHostOperation :: EvaluationContext -> Evaluation ()
-endHostOperation context =
-  observeWhen (observationProfileEnabled context) recordRuntimeProfileClose
 
 rawHostOutcome :: (success -> RuntimeValue) -> Either HostIOCategory success -> RuntimeValue
 rawHostOutcome renderSuccess outcome =

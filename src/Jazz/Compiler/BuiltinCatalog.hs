@@ -14,6 +14,7 @@ module Jazz.Compiler.BuiltinCatalog
     builtinSymbolArity,
     builtinSymbolName,
     builtinSymbolKernelName,
+    float16MaxFinite,
     numericTypeFloatMax,
     numericTypeFromName,
     builtinType,
@@ -100,52 +101,7 @@ allBuiltinSymbols =
 
 -- | Render the name of a compiler-owned builtin.
 builtinSymbolName :: BuiltinSymbol -> Text
-builtinSymbolName builtinSymbol =
-  case builtinSymbol of
-    BuiltinAdd target -> "add" <> renderNumericTypeName target
-    BuiltinSubtract target -> "subtract" <> renderNumericTypeName target
-    BuiltinMultiply target -> "multiply" <> renderNumericTypeName target
-    BuiltinDivide target -> "divide" <> renderNumericTypeName target
-    BuiltinEquals target ->
-      "equals" <> case target of
-        ScalarNumeric numeric -> renderNumericTypeName numeric
-        ScalarBool -> "Bool"
-        ScalarChar -> "Char"
-        ScalarText -> "Text"
-    BuiltinLessThan target -> "lessThan" <> renderNumericTypeName target
-    BuiltinGreaterThan target -> "greaterThan" <> renderNumericTypeName target
-    BuiltinMap -> "map"
-    BuiltinFilter -> "filter"
-    BuiltinHd -> "hd"
-    BuiltinTl -> "tl"
-    BuiltinConvert source target -> "convert" <> renderNumericTypeName source <> "To" <> renderNumericTypeName target
-    BuiltinListPrependRaw -> "listPrependRaw"
-    BuiltinListReverseRaw -> "listReverseRaw"
-    BuiltinCharToUInt32 -> "charToUInt32"
-    BuiltinCharFromUInt32Raw -> "charFromUInt32Raw"
-    BuiltinCharIsAlpha -> "charIsAlpha"
-    BuiltinCharIsAlphaNum -> "charIsAlphaNum"
-    BuiltinCharIsDigit -> "charIsDigit"
-    BuiltinCharIsSpace -> "charIsSpace"
-    BuiltinCharIsHexDigit -> "charIsHexDigit"
-    BuiltinCharIsLower -> "charIsLower"
-    BuiltinCharIsUpper -> "charIsUpper"
-    BuiltinCharToLower -> "charToLower"
-    BuiltinCharToUpper -> "charToUpper"
-    BuiltinTextLength -> "textLength"
-    BuiltinTextUnconsRaw -> "textUnconsRaw"
-    BuiltinTextAppend -> "textAppend"
-    BuiltinTextAppendChar -> "textAppendChar"
-    BuiltinTextFromChars -> "textFromChars"
-    BuiltinTextConcat -> "textConcat"
-    BuiltinRenderValue -> "renderValue"
-    BuiltinReadTextRaw -> "readTextRaw!"
-    BuiltinWriteTextRaw -> "writeTextRaw!"
-    BuiltinReadStdinRaw -> "readStdinRaw!"
-    BuiltinWriteStdoutRaw -> "writeStdoutRaw!"
-    BuiltinWriteStderrRaw -> "writeStderrRaw!"
-    BuiltinArguments -> "arguments!"
-    BuiltinExit -> "exit!"
+builtinSymbolName = fst . builtinContract
 
 -- | Kernel bridge spelling reserved for prelude bindings to compiler builtins.
 builtinSymbolKernelName :: BuiltinSymbol -> Text
@@ -162,47 +118,60 @@ builtinSymbolArity :: BuiltinSymbol -> Int
 builtinSymbolArity symbol = length (primitiveArguments (builtinSignature symbol))
 
 builtinSignature :: BuiltinSymbol -> PrimitiveSignature name Int
-builtinSignature symbol = case symbol of
-  BuiltinAdd target -> numeric target (SemanticNumeric target)
-  BuiltinSubtract target -> numeric target (SemanticNumeric target)
-  BuiltinMultiply target -> numeric target (SemanticNumeric target)
-  BuiltinDivide target -> numeric target (SemanticNumeric target)
-  BuiltinLessThan target -> numeric target SemanticBool
-  BuiltinGreaterThan target -> numeric target SemanticBool
-  BuiltinEquals target -> binary (scalarType target) SemanticBool
-  BuiltinMap -> signature [SemanticFunction a b, SemanticList a] (SemanticList b)
-  BuiltinFilter -> signature [SemanticFunction a SemanticBool, SemanticList a] (SemanticList a)
-  BuiltinHd -> unary (SemanticList a) a
-  BuiltinTl -> unary (SemanticList a) (SemanticList a)
-  BuiltinConvert source target -> unary (SemanticNumeric source) (SemanticNumeric target)
-  BuiltinListPrependRaw -> signature [a, SemanticList a] (SemanticList a)
-  BuiltinListReverseRaw -> unary (SemanticList a) (SemanticList a)
-  BuiltinCharToUInt32 -> unary SemanticChar (SemanticNumeric NumericUInt32)
-  BuiltinCharFromUInt32Raw -> unary (SemanticNumeric NumericUInt32) (SemanticList SemanticChar)
-  BuiltinCharIsAlpha -> unary SemanticChar SemanticBool
-  BuiltinCharIsAlphaNum -> unary SemanticChar SemanticBool
-  BuiltinCharIsDigit -> unary SemanticChar SemanticBool
-  BuiltinCharIsSpace -> unary SemanticChar SemanticBool
-  BuiltinCharIsHexDigit -> unary SemanticChar SemanticBool
-  BuiltinCharIsLower -> unary SemanticChar SemanticBool
-  BuiltinCharIsUpper -> unary SemanticChar SemanticBool
-  BuiltinCharToLower -> unary SemanticChar SemanticChar
-  BuiltinCharToUpper -> unary SemanticChar SemanticChar
-  BuiltinTextLength -> unary SemanticText (SemanticNumeric NumericInt64)
-  BuiltinTextUnconsRaw -> unary SemanticText (SemanticList (SemanticTuple [SemanticChar, SemanticText]))
-  BuiltinTextAppend -> binary SemanticText SemanticText
-  BuiltinTextAppendChar -> signature [SemanticText, SemanticChar] SemanticText
-  BuiltinTextFromChars -> unary (SemanticList SemanticChar) SemanticText
-  BuiltinTextConcat -> unary (SemanticList SemanticText) SemanticText
-  BuiltinRenderValue -> unary a SemanticText
-  BuiltinReadTextRaw -> unary SemanticText hostIOOutcome
-  BuiltinWriteTextRaw -> binary SemanticText hostIOOutcome
-  BuiltinReadStdinRaw -> unary unit hostIOOutcome
-  BuiltinWriteStdoutRaw -> unary SemanticText hostIOOutcome
-  BuiltinWriteStderrRaw -> unary SemanticText hostIOOutcome
-  BuiltinArguments -> unary unit (SemanticList SemanticText)
-  BuiltinExit -> unary (SemanticNumeric NumericInt64) unit
+builtinSignature = snd . builtinContract
+
+-- Let the runtime arity check discard the spelling without allocating a pair.
+{-# INLINE builtinContract #-}
+builtinContract :: BuiltinSymbol -> (Text, PrimitiveSignature name Int)
+builtinContract symbol = case symbol of
+  BuiltinAdd target -> ("add" <> renderNumericTypeName target, numeric target (SemanticNumeric target))
+  BuiltinSubtract target -> ("subtract" <> renderNumericTypeName target, numeric target (SemanticNumeric target))
+  BuiltinMultiply target -> ("multiply" <> renderNumericTypeName target, numeric target (SemanticNumeric target))
+  BuiltinDivide target -> ("divide" <> renderNumericTypeName target, numeric target (SemanticNumeric target))
+  BuiltinLessThan target -> ("lessThan" <> renderNumericTypeName target, numeric target SemanticBool)
+  BuiltinGreaterThan target -> ("greaterThan" <> renderNumericTypeName target, numeric target SemanticBool)
+  BuiltinEquals target -> ("equals" <> scalarName target, binary (scalarType target) SemanticBool)
+  BuiltinMap -> ("map", signature [SemanticFunction a b, SemanticList a] (SemanticList b))
+  BuiltinFilter -> ("filter", signature [SemanticFunction a SemanticBool, SemanticList a] (SemanticList a))
+  BuiltinHd -> ("hd", unary (SemanticList a) a)
+  BuiltinTl -> ("tl", unary (SemanticList a) (SemanticList a))
+  BuiltinConvert source target ->
+    (conversionName source target, unary (SemanticNumeric source) (SemanticNumeric target))
+  BuiltinListPrependRaw -> ("listPrependRaw", signature [a, SemanticList a] (SemanticList a))
+  BuiltinListReverseRaw -> ("listReverseRaw", unary (SemanticList a) (SemanticList a))
+  BuiltinCharToUInt32 -> ("charToUInt32", unary SemanticChar (SemanticNumeric NumericUInt32))
+  BuiltinCharFromUInt32Raw -> ("charFromUInt32Raw", unary (SemanticNumeric NumericUInt32) (SemanticList SemanticChar))
+  BuiltinCharIsAlpha -> ("charIsAlpha", unary SemanticChar SemanticBool)
+  BuiltinCharIsAlphaNum -> ("charIsAlphaNum", unary SemanticChar SemanticBool)
+  BuiltinCharIsDigit -> ("charIsDigit", unary SemanticChar SemanticBool)
+  BuiltinCharIsSpace -> ("charIsSpace", unary SemanticChar SemanticBool)
+  BuiltinCharIsHexDigit -> ("charIsHexDigit", unary SemanticChar SemanticBool)
+  BuiltinCharIsLower -> ("charIsLower", unary SemanticChar SemanticBool)
+  BuiltinCharIsUpper -> ("charIsUpper", unary SemanticChar SemanticBool)
+  BuiltinCharToLower -> ("charToLower", unary SemanticChar SemanticChar)
+  BuiltinCharToUpper -> ("charToUpper", unary SemanticChar SemanticChar)
+  BuiltinTextLength -> ("textLength", unary SemanticText (SemanticNumeric NumericInt64))
+  BuiltinTextUnconsRaw ->
+    ("textUnconsRaw", unary SemanticText (SemanticList (SemanticTuple [SemanticChar, SemanticText])))
+  BuiltinTextAppend -> ("textAppend", binary SemanticText SemanticText)
+  BuiltinTextAppendChar -> ("textAppendChar", signature [SemanticText, SemanticChar] SemanticText)
+  BuiltinTextFromChars -> ("textFromChars", unary (SemanticList SemanticChar) SemanticText)
+  BuiltinTextConcat -> ("textConcat", unary (SemanticList SemanticText) SemanticText)
+  BuiltinRenderValue -> ("renderValue", unary a SemanticText)
+  BuiltinReadTextRaw -> ("readTextRaw!", unary SemanticText hostIOOutcome)
+  BuiltinWriteTextRaw -> ("writeTextRaw!", binary SemanticText hostIOOutcome)
+  BuiltinReadStdinRaw -> ("readStdinRaw!", unary unit hostIOOutcome)
+  BuiltinWriteStdoutRaw -> ("writeStdoutRaw!", unary SemanticText hostIOOutcome)
+  BuiltinWriteStderrRaw -> ("writeStderrRaw!", unary SemanticText hostIOOutcome)
+  BuiltinArguments -> ("arguments!", unary unit (SemanticList SemanticText))
+  BuiltinExit -> ("exit!", unary (SemanticNumeric NumericInt64) unit)
   where
+    scalarName target = case target of
+      ScalarNumeric width -> renderNumericTypeName width
+      ScalarBool -> "Bool"
+      ScalarChar -> "Char"
+      ScalarText -> "Text"
+    conversionName source target = "convert" <> renderNumericTypeName source <> "To" <> renderNumericTypeName target
     a = SemanticVariable 0
     b = SemanticVariable 1
     unit = SemanticTuple []
@@ -217,10 +186,13 @@ builtinSignature symbol = case symbol of
       ScalarChar -> SemanticChar
       ScalarText -> SemanticText
 
+float16MaxFinite :: Double
+float16MaxFinite = 65504
+
 numericTypeFloatMax :: NumericType -> Maybe Double
 numericTypeFloatMax numericType =
   case numericType of
-    NumericFloat16 -> Just 65504.0
+    NumericFloat16 -> Just float16MaxFinite
     NumericFloat32 -> Just 3.4028234663852886e38
     NumericFloat64 -> Just 1.7976931348623157e308
     _ -> Nothing

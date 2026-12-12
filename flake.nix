@@ -18,6 +18,7 @@
         toolPkgs = import nixpkgs-tools { inherit system; };
         ghc = pkgs.haskell.compiler.ghc9141;
         compilerOverrides = final: previous: {
+          # Weeder and HLS still pull in generic-lens even though Jazz no longer does.
           # GHC 9.14 changes rejection messages and optimized Core shape.
           # Keep semantic tests; omit error-text doctests and Core inspection.
           generic-lens = pkgs.haskell.lib.overrideCabal previous.generic-lens (_: {

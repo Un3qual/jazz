@@ -12,7 +12,8 @@ import qualified Data.IntMap.Strict as IntMap
 import Jazz.Compiler.Diagnostics (Diagnostic)
 import Jazz.Compiler.Diagnostics.Runtime (BooleanContext, RuntimeErrorCause (InvalidBooleanValue))
 import Jazz.Compiler.Literal (LiteralAtom (..), PatternLiteral)
-import Jazz.Compiler.Runtime.Executable (ArmCode (..), Code, PatternCode (..), PreparedLiteral (..))
+import Jazz.Compiler.MatchPattern (MatchPattern (..))
+import Jazz.Compiler.Runtime.Executable (ArmCode (..), Code, PatternCode, PreparedLiteral (..))
 import Jazz.Compiler.Runtime.Rendering (renderRuntimeType, runtimeDiagnostic)
 import Jazz.Compiler.Runtime.Types
 

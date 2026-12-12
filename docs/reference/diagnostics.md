@@ -15,12 +15,20 @@ Type mismatch reports retain the expected and actual types until rendering.
 Within these reports, unknown variables are named `t0`, `t1`, and so on in
 first-occurrence order across both types. Repeated occurrences keep the same
 name; unrelated inference allocations do not change the displayed names.
-Names are local to each report.
+Names are local to each report. When a type pairs the same component with
+itself for five or more levels, the summary gives the depth and component
+once. For example, `<5 nested pairs of t0>` starts with `t0` and replaces the
+current type `T` with `(T, T)` five times. The diagnostic retains the full type.
 
 Syntax errors (`E0001`) preserve distinct merged expectations at the selected
 failure location in stable order, together with the offending token or end of
 input. The primary label covers the offending token's full source range; end of
 input points after trailing whitespace and comments.
+
+For an unbound, unqualified name (`E1001`) of at least four characters, Jazz
+can suggest a single visible spelling one edit away. For example, `totla`
+can suggest `total`. Suggestions preserve the trailing `!` effect marker and
+never change which name the compiler resolves.
 
 Inference errors can include enclosing operations such as “while checking
 binding,” “while checking method,” and “while satisfying constraint.”

@@ -34,6 +34,18 @@ import Jazz.TestHarness
 
 capabilitiesTests :: [NamedTest]
 capabilitiesTests =
+  concat
+    [ capabilityImports,
+      inferredExports,
+      methodLookup,
+      retainedInstances,
+      genericApplications,
+      importedTypes,
+      classExports
+    ]
+
+capabilityImports :: [NamedTest]
+capabilityImports =
   [ ("generic instance overlap is rejected independently of import order", testGenericInstanceOverlap),
     ("empty and aliased imports transport generic instances and lexical defaults", testGenericInstanceImports),
     ("compile module graph default helper exposes bundled capability facts in modules", testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules),
@@ -42,77 +54,831 @@ capabilitiesTests =
     ("compile module graph resolves alias-qualified impl method references", testCompileModuleGraphResolvesAliasQualifiedImplMethodReferences),
     ("compile module graph rewrites hidden impl method references", testCompileModuleGraphRewritesHiddenImplMethodReferences),
     ("compile module graph keeps module ADT impl facts distinct", testCompileModuleGraphKeepsModuleAdtImplFactsDistinct),
-    ("compile module graph preserves constrained schemes through export bridges", testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges),
-    ("run module graph retains local capabilities needed by inferred equality export", testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport),
-    ("run module graph uses explicit list equality through hidden inferred equality export", testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport),
+    ("compile module graph preserves constrained schemes through export bridges", testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges)
+  ]
+
+inferredExports :: [NamedTest]
+inferredExports =
+  [ runsWithoutPrelude
+      "run module graph retains local capabilities needed by inferred equality export"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Poly (same).
+          result = same 1.
+          result.
+          }
+          """
+        ),
+        ( "src/Lib/Poly.jz",
+          """
+          module Lib::Poly {
+          class Equatable(a) { equals : a -> a -> Bool. }.
+          impl Equatable(Int) { equals = __kernel_equalsInt64. }.
+          same = \\(x) -> x == x.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph uses explicit list equality through hidden inferred equality export"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Poly (same).
+          result = same [1].
+          result.
+          }
+          """
+        ),
+        ( "src/Lib/Poly.jz",
+          """
+          module Lib::Poly {
+          class Equatable(a) { equals : a -> a -> Bool. }.
+          impl Equatable([Int]) {
+            equals = \\(left, right) -> case (left, right) of {
+              | ([], []) -> True.
+              | ([x | xs], [y | ys]) -> if __kernel_equalsInt64 x y then equals xs ys else False.
+              | _ -> False.
+            }.
+          }.
+          same = \\(xs) -> xs == xs.
+          }
+          """
+        )
+      ],
     ("run module graph keeps inferred equality export facts scoped to hidden capability", testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability),
     ("run module graph keeps helper-only inferred equality hidden despite direct sibling import", testRunModuleGraphKeepsHelperOnlyInferredEqualityHiddenDespiteDirectSiblingImport),
     ("compile module graph keeps inferred equality export facts scoped to hidden capability", testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability),
-    ("run module graph retains imported capability facts referenced by inferred export", testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport),
-    ("run module graph keeps imported-class impl visible when helper is selected", testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected),
-    ("compile module graph keeps sibling capability facts isolated", testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated),
-    ("compile module graph exposes capability facts through visible imports", testCompileModuleGraphExposesCapabilityFactsThroughVisibleImports),
+    runsWithoutPrelude
+      "run module graph retains imported capability facts referenced by inferred export"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Wrapper (same).
+          result = same 1.
+          result.
+          }
+          """
+        ),
+        ( "src/Lib/Facts.jz",
+          """
+          module Lib::Facts {
+          class Equatable(a) { equals : a -> a -> Bool. }.
+          impl Equatable(Int) { equals = __kernel_equalsInt64. }.
+          }
+          """
+        ),
+        ( "src/Lib/Wrapper.jz",
+          """
+          module Lib::Wrapper {
+          import Lib::Facts.
+          same = \\(x) -> x == x.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps imported-class impl visible when helper is selected"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Wrapper (same).
+          result = same 1.
+          result.
+          }
+          """
+        ),
+        ( "src/Lib/Facts.jz",
+          """
+          module Lib::Facts {
+          class Equatable(a) { equals : a -> a -> Bool. }.
+          }
+          """
+        ),
+        ( "src/Lib/Wrapper.jz",
+          """
+          module Lib::Wrapper {
+          import Lib::Facts (Equatable).
+          impl Equatable(Int) { equals = __kernel_equalsInt64. }.
+          same = \\(x) -> x == x.
+          }
+          """
+        )
+      ],
+    ("compile module graph keeps sibling capability facts isolated", testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated)
+  ]
+
+methodLookup :: [NamedTest]
+methodLookup =
+  [ ("compile module graph exposes capability facts through visible imports", testCompileModuleGraphExposesCapabilityFactsThroughVisibleImports),
     ("run module graph allows bundled class-qualified method lookup", testRunModuleGraphAllowsBundledClassQualifiedMethodLookup),
-    ("run module graph keeps Char and Text primitive impl targets unqualified", testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified),
-    ("run module graph allows imported class-qualified method lookup", testRunModuleGraphAllowsImportedClassQualifiedMethodLookup),
+    runsWithoutPrelude
+      "run module graph keeps Char and Text primitive impl targets unqualified"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          class RuntimeEq(a) {
+          equals : a -> a -> Bool.
+          }.
+          impl RuntimeEq(Char) {
+          equals = \\(left, right) -> True.
+          }.
+          impl RuntimeEq(Text) {
+          equals = \\(left, right) -> False.
+          }.
+          (RuntimeEq::equals 'a' 'b', RuntimeEq::equals \"a\" \"b\").
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph allows imported class-qualified method lookup"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Facts.
+          Equatable::equals 1 1.
+          }
+          """
+        ),
+        ( "src/Lib/Facts.jz",
+          """
+          module Lib::Facts {
+          class Equatable(a) {
+          equals : a -> a -> Bool.
+          }.
+          impl Equatable(Int) {
+          equals = __kernel_equalsInt64.
+          }.
+          }
+          """
+        )
+      ],
     ("compile module graph rejects alias-only imported class-qualified method lookup", testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup),
-    ("run module graph allows imported pre-module class-qualified method lookup", testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup),
-    ("run module graph keeps hidden impls out of runtime dispatch", testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch),
-    ("run module graph retains local capabilities needed by exported bindings", testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings),
-    ("run module graph retains local capabilities needed by imported capability bodies", testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies),
-    ("run module graph namespaces capabilities needed by directly imported capability bodies", testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies),
-    ("run module graph retains value dependencies needed by imported capability bodies", testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies),
-    ("run module graph keeps analyzed runtime facts module scoped", testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped),
-    ("run module graph keeps nested analyzed runtime facts module scoped", testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped),
-    ("run module graph keeps pre-module analyzed runtime facts module scoped", testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped),
-    ("run module graph rebases explicit generic ADT application hints", testRunModuleGraphRebasesExplicitGenericAdtApplicationHints),
-    ("run module graph rebases fallback explicit generic ADT hints", testRunModuleGraphRebasesFallbackExplicitGenericAdtHints),
-    ("run module graph rebases class method argument signatures", testRunModuleGraphRebasesClassMethodArgumentSignatures),
-    ("run module graph retains local capabilities needed by imported signatures", testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures),
-    ("run module graph namespaces hidden retained local capabilities", testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities),
-    ("run module graph namespaces alias-retained local capabilities", testRunModuleGraphNamespacesAliasRetainedLocalCapabilities),
-    ("run module graph rewrites hidden capability references despite value shadowing", testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing),
-    ("run module graph exposes data referenced by imported class methods", testRunModuleGraphExposesDataReferencedByImportedClassMethods),
-    ("run module graph preserves imported generic constructor payload dispatch", testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch),
-    ("run module graph keeps imported ADT names in type positions", testRunModuleGraphKeepsImportedAdtNamesInTypePositions),
+    runsWithoutPrelude
+      "run module graph allows imported pre-module class-qualified method lookup"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Facts.
+          Equatable::equals 1 1.
+          }
+          """
+        ),
+        ( "src/Lib/Facts.jz",
+          """
+          module Lib::Facts {
+          class Equatable(a) {
+          equals : a -> a -> Bool.
+          }.
+          impl Equatable(Int) {
+          equals = __kernel_equalsInt64.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps hidden impls out of runtime dispatch"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (Choice).
+          import Lib::Hidden (val).
+          Choice::pick 1.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          }
+          """
+        ),
+        ( "src/Lib/Hidden.jz",
+          """
+          module Lib::Hidden {
+          import Lib::Api (Choice).
+          val = 0.
+          impl Choice(UInt8) {
+          pick = \\(candidate) -> False.
+          }.
+          }
+          """
+        )
+      ]
+  ]
+
+retainedInstances :: [NamedTest]
+retainedInstances =
+  [ runsWithoutPrelude
+      "run module graph retains local capabilities needed by exported bindings"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (foo).
+          foo.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          foo = Choice::pick 1.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph retains local capabilities needed by imported capability bodies"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (Choice).
+          Choice::pick 1.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          class Flag(a) {
+          enabled : Bool.
+          }.
+          impl Flag(Int) {
+          enabled = True.
+          }.
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> Flag::enabled @Int.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph namespaces capabilities needed by directly imported capability bodies"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (Choice).
+          class Flag(a) {
+          enabled : Bool.
+          }.
+          impl Flag(Int) {
+          enabled = False.
+          }.
+          (Choice::pick 1, Flag::enabled @Int).
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          class Flag(a) {
+          enabled : Bool.
+          }.
+          impl Flag(Int) {
+          enabled = True.
+          }.
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> Flag::enabled @Int.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph retains value dependencies needed by imported capability bodies"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (Choice).
+          Choice::pick 1.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          helper = True.
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> helper.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps analyzed runtime facts module scoped"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::A as A.
+          import Lib::B as B.
+          result = (A::picked, B::picked).
+          result.
+          }
+          """
+        ),
+        ( "src/Lib/A.jz",
+          """
+          module Lib::A {
+          data Box a = Box a.
+          class RuntimePick(a) {
+          pick : a -> Bool.
+          }.
+          impl RuntimePick(Box(Int)) {
+          pick = \\(box) -> True.
+          }.
+          impl RuntimePick(Box(UInt8)) {
+          pick = \\(box) -> False.
+          }.
+          box = Box 1.
+          picked = RuntimePick::pick box.
+          }
+          """
+        ),
+        ( "src/Lib/B.jz",
+          """
+          module Lib::B {
+          data Box a = Box a.
+          class RuntimePick(a) {
+          pick : a -> Bool.
+          }.
+          impl RuntimePick(Box(Int)) {
+          pick = \\(box) -> True.
+          }.
+          impl RuntimePick(Box(UInt8)) {
+          pick = \\(box) -> False.
+          }.
+          box = Box (__kernel_convertInt64ToUInt8 1).
+          picked = RuntimePick::pick box.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps nested analyzed runtime facts module scoped"
+      "False"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Pick (picked).
+          picked.
+          }
+          """
+        ),
+        ( "src/Lib/Pick.jz",
+          """
+          module Lib::Pick {
+          class RuntimePick(a) {
+          pick : a -> Bool.
+          }.
+          impl RuntimePick(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          impl RuntimePick(UInt8) {
+          pick = \\(candidate) -> False.
+          }.
+          picked = {
+          x = if True then 1 else __kernel_convertInt64ToUInt8 2.
+          RuntimePick::pick x.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps pre-module analyzed runtime facts module scoped"
+      "(False, True)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::A as A.
+          import Lib::B as B.
+          (A::picked, B::picked).
+          }
+          """
+        ),
+        ( "src/Lib/A.jz",
+          """
+          module Lib::A {
+          class RuntimePick(a) {
+          pick : a -> Bool.
+          }.
+          impl RuntimePick(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          impl RuntimePick(UInt8) {
+          pick = \\(candidate) -> False.
+          }.
+          picked = {
+          x = if True then 1 else __kernel_convertInt64ToUInt8 2.
+          RuntimePick::pick x.
+          }.
+          }
+          """
+        ),
+        ( "src/Lib/B.jz",
+          """
+          module Lib::B {
+          class RuntimePick(a) {
+          pick : a -> Bool.
+          }.
+          impl RuntimePick(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          impl RuntimePick(UInt8) {
+          pick = \\(candidate) -> False.
+          }.
+          picked = {
+          x = 1.
+          RuntimePick::pick x.
+          }.
+          }
+          """
+        )
+      ]
+  ]
+
+genericApplications :: [NamedTest]
+genericApplications =
+  [ runsWithoutPrelude
+      "run module graph rebases explicit generic ADT application hints"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          data Box a = Box a.
+          class RuntimeFlag(a) {
+          flag : a -> Bool.
+          }.
+          impl RuntimeFlag(Box([Int])) {
+          flag = \\(box) -> True.
+          }.
+          impl RuntimeFlag(Box([Bool])) {
+          flag = \\(box) -> False.
+          }.
+          identity = \\(candidate) -> candidate.
+          result = RuntimeFlag::flag (identity @Box([Int]) (Box [])).
+          result.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph rebases fallback explicit generic ADT hints"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          data Box a = Box a.
+          class Flag(a) {
+          flag : a -> Bool.
+          }.
+          impl Flag(Box([Int])) {
+          flag = \\(box) -> True.
+          }.
+          impl Flag(Box([Bool])) {
+          flag = \\(box) -> False.
+          }.
+          use : a -> b -> a.
+          use = \\(candidate, ignored) -> candidate.
+          result = Flag::flag (use @Box([Int]) (Box []) True).
+          result.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph rebases class method argument signatures"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          data Token a = Token a.
+          class Check(a) {
+          check : Token(Int) -> a -> Bool.
+          }.
+          impl Check(Int) {
+          check = \\(token, candidate) -> True.
+          }.
+          result = Check::check (Token 1) 1.
+          result.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph retains local capabilities needed by imported signatures"
+      "1"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (foo).
+          foo.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          class Need(a) {
+          }.
+          impl Need(Int) {
+          }.
+          foo : @{Need(Int)}: Int.
+          foo = 1.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph namespaces hidden retained local capabilities"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::A (pickedA).
+          import Lib::B (pickedB).
+          (pickedA, pickedB).
+          }
+          """
+        ),
+        ( "src/Lib/A.jz",
+          """
+          module Lib::A {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          pickedA = Choice::pick 1.
+          }
+          """
+        ),
+        ( "src/Lib/B.jz",
+          """
+          module Lib::B {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> False.
+          }.
+          pickedB = Choice::pick 1.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph namespaces alias-retained local capabilities"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::A as A.
+          import Lib::B as B.
+          (A::pickedA, B::pickedB).
+          }
+          """
+        ),
+        ( "src/Lib/A.jz",
+          """
+          module Lib::A {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> True.
+          }.
+          pickedA = Choice::pick 1.
+          }
+          """
+        ),
+        ( "src/Lib/B.jz",
+          """
+          module Lib::B {
+          class Choice(a) {
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          pick = \\(candidate) -> False.
+          }.
+          pickedB = Choice::pick 1.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph rewrites hidden capability references despite value shadowing"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::A as A.
+          A::picked.
+          }
+          """
+        ),
+        ( "src/Lib/A.jz",
+          """
+          module Lib::A {
+          data Marker = Choice.
+          class Choice(a) {
+          flag : a -> Bool.
+          pick : a -> Bool.
+          }.
+          impl Choice(Int) {
+          flag = \\(candidate) -> True.
+          pick = \\(candidate) -> Choice::flag candidate.
+          }.
+          picked = Choice::pick 1.
+          }
+          """
+        )
+      ]
+  ]
+
+importedTypes :: [NamedTest]
+importedTypes =
+  [ runsWithoutPrelude
+      "run module graph exposes data referenced by imported class methods"
+      "Box"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (Make).
+          (Make::make @Int).
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          data Box = Box.
+          class Make(a) {
+          make : Box.
+          }.
+          impl Make(Int) {
+          make = Box.
+          }.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph preserves imported generic constructor payload dispatch"
+      "(True, False)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Box.
+          (Pick::pick intBox, Pick::pick byteBox).
+          }
+          """
+        ),
+        ( "src/Lib/Box.jz",
+          """
+          module Lib::Box {
+          data Box a = Box a.
+          class Pick(a) {
+          pick : a -> Bool.
+          }.
+          impl Pick(Box(Int)) {
+          pick = \\(box) -> True.
+          }.
+          impl Pick(Box(UInt8)) {
+          pick = \\(box) -> False.
+          }.
+          intBox = Box 1.
+          byteBox = Box (__kernel_convertInt64ToUInt8 1).
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph keeps imported ADT names in type positions"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Box.
+          class Pick(a) {
+          pick : a -> Bool.
+          }.
+          impl Pick(Box(UInt8)) {
+          pick = \\(box) -> True.
+          }.
+          box = Box (__kernel_convertInt64ToUInt8 1).
+          Pick::pick box.
+          }
+          """
+        ),
+        ( "src/Lib/Box.jz",
+          """
+          module Lib::Box {
+          data Box a = Box a.
+          }
+          """
+        )
+      ],
     ("run module graph rebases dependency class method result hints", testRunModuleGraphRebasesDependencyClassMethodResultHints),
     ("run module graph rebases imported class method result hints from the class origin", testRunModuleGraphRebasesImportedClassMethodResultHintsFromClassOrigin),
-    ("run module graph rebases punctuated concrete impl facts", testRunModuleGraphRebasesPunctuatedConcreteImplFacts),
-    ("compile module graph rejects classes that collide with the ambient prelude", testCompileModuleGraphRejectsAmbientClassCollision),
+    runsWithoutPrelude
+      "run module graph rebases punctuated concrete impl facts"
+      "Tagged'"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Marked (Tagged', markedIdentity).
+          markedIdentity Tagged'.
+          }
+          """
+        ),
+        ( "src/Lib/Marked.jz",
+          """
+          module Lib::Marked {
+          data Tagged' = Tagged'.
+          class Marked!(a) { }.
+          impl Marked!(Tagged') { }.
+          markedIdentity : @{Marked!(a)}: a -> a.
+          markedIdentity = \\(candidate) -> candidate.
+          }
+          """
+        )
+      ]
+  ]
+
+classExports :: [NamedTest]
+classExports =
+  [ ("compile module graph rejects classes that collide with the ambient prelude", testCompileModuleGraphRejectsAmbientClassCollision),
     ("compile module graph rejects classes that collide with visible imported classes", testCompileModuleGraphRejectsImportedClassCollision),
     ("compile module graph does not re-export imported classes", testCompileModuleGraphDoesNotReexportImportedClasses),
-    ("run module graph publishes explicitly exported class", testRunModuleGraphPublishesExplicitlyExportedClass),
+    runsWithoutPrelude
+      "run module graph publishes explicitly exported class"
+      "True"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Facts (Equatable).
+          Equatable::equals 1 1.
+          }
+          """
+        ),
+        ( "src/Lib/Facts.jz",
+          """
+          module Lib::Facts (Equatable) {
+          class Equatable(a) {
+          equals : a -> a -> Bool.
+          }.
+          class Hidden(a) { }.
+          impl Equatable(Int) {
+          equals = __kernel_equalsInt64.
+          }.
+          }
+          """
+        )
+      ],
     ("compile module graph rejects private explicit class import", testCompileModuleGraphRejectsPrivateExplicitClassImport),
     ("compile module graph allows local class matching private dependency class", testCompileModuleGraphAllowsLocalClassMatchingPrivateDependencyClass)
   ]
-
-testRunModuleGraphRebasesPunctuatedConcreteImplFacts :: IO ()
-testRunModuleGraphRebasesPunctuatedConcreteImplFacts = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Tagged'") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Marked (Tagged', markedIdentity).
-            markedIdentity Tagged'.
-            }
-            """
-          ),
-          ( "src/Lib/Marked.jz",
-            """
-            module Lib::Marked {
-            data Tagged' = Tagged'.
-            class Marked!(a) { }.
-            impl Marked!(Tagged') { }.
-            markedIdentity : @{Marked!(a)}: a -> a.
-            markedIdentity = \\(candidate) -> candidate.
-            }
-            """
-          )
-        ]
 
 testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules :: IO ()
 testCompileModuleGraphDefaultExposesBundledCapabilityFactsInModules = do
@@ -323,66 +1089,6 @@ testCompileModuleGraphPreservesConstrainedSchemesThroughExportBridges = do
           )
         ]
 
-testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport :: IO ()
-testRunModuleGraphRetainsLocalCapabilitiesNeededByInferredEqualityExport = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Poly (same).
-            result = same 1.
-            result.
-            }
-            """
-          ),
-          ( "src/Lib/Poly.jz",
-            """
-            module Lib::Poly {
-            class Equatable(a) { equals : a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
-            same = \\(x) -> x == x.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport :: IO ()
-testRunModuleGraphUsesExplicitEqualityThroughHiddenInferredEqualityExport = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Poly (same).
-            result = same [1].
-            result.
-            }
-            """
-          ),
-          ( "src/Lib/Poly.jz",
-            """
-            module Lib::Poly {
-            class Equatable(a) { equals : a -> a -> Bool. }.
-            impl Equatable([Int]) {
-              equals = \\(left, right) -> case (left, right) of {
-                | ([], []) -> True.
-                | ([x | xs], [y | ys]) -> if __kernel_equalsInt64 x y then equals xs ys else False.
-                | _ -> False.
-              }.
-            }.
-            same = \\(xs) -> xs == xs.
-            }
-            """
-          )
-        ]
-
 testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability :: IO ()
 testRunModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
   mapM_
@@ -533,74 +1239,6 @@ testCompileModuleGraphKeepsInferredEqualityExportFactsScopedToHiddenCapability =
           )
         ]
 
-testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport :: IO ()
-testCompileModuleGraphRetainsImportedCapabilityFactsReferencedByInferredExport = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Wrapper (same).
-            result = same 1.
-            result.
-            }
-            """
-          ),
-          ( "src/Lib/Facts.jz",
-            """
-            module Lib::Facts {
-            class Equatable(a) { equals : a -> a -> Bool. }.
-            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
-            }
-            """
-          ),
-          ( "src/Lib/Wrapper.jz",
-            """
-            module Lib::Wrapper {
-            import Lib::Facts.
-            same = \\(x) -> x == x.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected :: IO ()
-testRunModuleGraphKeepsImportedClassImplVisibleWhenHelperIsSelected = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Wrapper (same).
-            result = same 1.
-            result.
-            }
-            """
-          ),
-          ( "src/Lib/Facts.jz",
-            """
-            module Lib::Facts {
-            class Equatable(a) { equals : a -> a -> Bool. }.
-            }
-            """
-          ),
-          ( "src/Lib/Wrapper.jz",
-            """
-            module Lib::Wrapper {
-            import Lib::Facts (Equatable).
-            impl Equatable(Int) { equals = __kernel_equalsInt64. }.
-            same = \\(x) -> x == x.
-            }
-            """
-          )
-        ]
-
 testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated :: IO ()
 testCompileModuleGraphKeepsSiblingCapabilityFactsIsolated = do
   result <- compileModuleSources noPreludeOptions sourceMap
@@ -685,60 +1323,6 @@ testRunModuleGraphAllowsBundledClassQualifiedMethodLookup = do
           )
         ]
 
-testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified :: IO ()
-testRunModuleGraphKeepsCharAndTextPrimitiveImplTargetsUnqualified = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            class RuntimeEq(a) {
-            equals : a -> a -> Bool.
-            }.
-            impl RuntimeEq(Char) {
-            equals = \\(left, right) -> True.
-            }.
-            impl RuntimeEq(Text) {
-            equals = \\(left, right) -> False.
-            }.
-            (RuntimeEq::equals 'a' 'b', RuntimeEq::equals \"a\" \"b\").
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphAllowsImportedClassQualifiedMethodLookup :: IO ()
-testRunModuleGraphAllowsImportedClassQualifiedMethodLookup = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Facts.
-            Equatable::equals 1 1.
-            }
-            """
-          ),
-          ( "src/Lib/Facts.jz",
-            """
-            module Lib::Facts {
-            class Equatable(a) {
-            equals : a -> a -> Bool.
-            }.
-            impl Equatable(Int) {
-            equals = __kernel_equalsInt64.
-            }.
-            }
-            """
-          )
-        ]
-
 testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup :: IO ()
 testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup = do
   result <- compileModuleSources noPreludeOptions sourceMap
@@ -769,686 +1353,6 @@ testCompileModuleGraphRejectsAliasOnlyImportedClassQualifiedMethodLookup = do
             impl Equatable(Int) {
             equals = __kernel_equalsInt64.
             }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup :: IO ()
-testRunModuleGraphAllowsImportedPreModuleClassQualifiedMethodLookup = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Facts.
-            Equatable::equals 1 1.
-            }
-            """
-          ),
-          ( "src/Lib/Facts.jz",
-            """
-            module Lib::Facts {
-            class Equatable(a) {
-            equals : a -> a -> Bool.
-            }.
-            impl Equatable(Int) {
-            equals = __kernel_equalsInt64.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch :: IO ()
-testRunModuleGraphKeepsHiddenImplsOutOfRuntimeDispatch = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (Choice).
-            import Lib::Hidden (val).
-            Choice::pick 1.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            }
-            """
-          ),
-          ( "src/Lib/Hidden.jz",
-            """
-            module Lib::Hidden {
-            import Lib::Api (Choice).
-            val = 0.
-            impl Choice(UInt8) {
-            pick = \\(candidate) -> False.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings :: IO ()
-testRunModuleGraphRetainsLocalCapabilitiesNeededByExportedBindings = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (foo).
-            foo.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            foo = Choice::pick 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies :: IO ()
-testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedCapabilityBodies = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (Choice).
-            Choice::pick 1.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            class Flag(a) {
-            enabled : Bool.
-            }.
-            impl Flag(Int) {
-            enabled = True.
-            }.
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> Flag::enabled @Int.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies :: IO ()
-testRunModuleGraphNamespacesCapabilitiesNeededByDirectlyImportedCapabilityBodies = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (Choice).
-            class Flag(a) {
-            enabled : Bool.
-            }.
-            impl Flag(Int) {
-            enabled = False.
-            }.
-            (Choice::pick 1, Flag::enabled @Int).
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            class Flag(a) {
-            enabled : Bool.
-            }.
-            impl Flag(Int) {
-            enabled = True.
-            }.
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> Flag::enabled @Int.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies :: IO ()
-testRunModuleGraphRetainsValueDependenciesNeededByImportedCapabilityBodies = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (Choice).
-            Choice::pick 1.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            helper = True.
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> helper.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped :: IO ()
-testRunModuleGraphKeepsInferredRuntimeFactsModuleScoped = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::A as A.
-            import Lib::B as B.
-            result = (A::picked, B::picked).
-            result.
-            }
-            """
-          ),
-          ( "src/Lib/A.jz",
-            """
-            module Lib::A {
-            data Box a = Box a.
-            class RuntimePick(a) {
-            pick : a -> Bool.
-            }.
-            impl RuntimePick(Box(Int)) {
-            pick = \\(box) -> True.
-            }.
-            impl RuntimePick(Box(UInt8)) {
-            pick = \\(box) -> False.
-            }.
-            box = Box 1.
-            picked = RuntimePick::pick box.
-            }
-            """
-          ),
-          ( "src/Lib/B.jz",
-            """
-            module Lib::B {
-            data Box a = Box a.
-            class RuntimePick(a) {
-            pick : a -> Bool.
-            }.
-            impl RuntimePick(Box(Int)) {
-            pick = \\(box) -> True.
-            }.
-            impl RuntimePick(Box(UInt8)) {
-            pick = \\(box) -> False.
-            }.
-            box = Box (__kernel_convertInt64ToUInt8 1).
-            picked = RuntimePick::pick box.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped :: IO ()
-testRunModuleGraphKeepsNestedInferredRuntimeFactsModuleScoped = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "False") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Pick (picked).
-            picked.
-            }
-            """
-          ),
-          ( "src/Lib/Pick.jz",
-            """
-            module Lib::Pick {
-            class RuntimePick(a) {
-            pick : a -> Bool.
-            }.
-            impl RuntimePick(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            impl RuntimePick(UInt8) {
-            pick = \\(candidate) -> False.
-            }.
-            picked = {
-            x = if True then 1 else __kernel_convertInt64ToUInt8 2.
-            RuntimePick::pick x.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped :: IO ()
-testRunModuleGraphKeepsPreModuleInferredRuntimeFactsModuleScoped = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(False, True)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::A as A.
-            import Lib::B as B.
-            (A::picked, B::picked).
-            }
-            """
-          ),
-          ( "src/Lib/A.jz",
-            """
-            module Lib::A {
-            class RuntimePick(a) {
-            pick : a -> Bool.
-            }.
-            impl RuntimePick(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            impl RuntimePick(UInt8) {
-            pick = \\(candidate) -> False.
-            }.
-            picked = {
-            x = if True then 1 else __kernel_convertInt64ToUInt8 2.
-            RuntimePick::pick x.
-            }.
-            }
-            """
-          ),
-          ( "src/Lib/B.jz",
-            """
-            module Lib::B {
-            class RuntimePick(a) {
-            pick : a -> Bool.
-            }.
-            impl RuntimePick(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            impl RuntimePick(UInt8) {
-            pick = \\(candidate) -> False.
-            }.
-            picked = {
-            x = 1.
-            RuntimePick::pick x.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRebasesExplicitGenericAdtApplicationHints :: IO ()
-testRunModuleGraphRebasesExplicitGenericAdtApplicationHints = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            data Box a = Box a.
-            class RuntimeFlag(a) {
-            flag : a -> Bool.
-            }.
-            impl RuntimeFlag(Box([Int])) {
-            flag = \\(box) -> True.
-            }.
-            impl RuntimeFlag(Box([Bool])) {
-            flag = \\(box) -> False.
-            }.
-            identity = \\(candidate) -> candidate.
-            result = RuntimeFlag::flag (identity @Box([Int]) (Box [])).
-            result.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRebasesFallbackExplicitGenericAdtHints :: IO ()
-testRunModuleGraphRebasesFallbackExplicitGenericAdtHints = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            data Box a = Box a.
-            class Flag(a) {
-            flag : a -> Bool.
-            }.
-            impl Flag(Box([Int])) {
-            flag = \\(box) -> True.
-            }.
-            impl Flag(Box([Bool])) {
-            flag = \\(box) -> False.
-            }.
-            use : a -> b -> a.
-            use = \\(candidate, ignored) -> candidate.
-            result = Flag::flag (use @Box([Int]) (Box []) True).
-            result.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRebasesClassMethodArgumentSignatures :: IO ()
-testRunModuleGraphRebasesClassMethodArgumentSignatures = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            data Token a = Token a.
-            class Check(a) {
-            check : Token(Int) -> a -> Bool.
-            }.
-            impl Check(Int) {
-            check = \\(token, candidate) -> True.
-            }.
-            result = Check::check (Token 1) 1.
-            result.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures :: IO ()
-testRunModuleGraphRetainsLocalCapabilitiesNeededByImportedSignatures = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "1") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (foo).
-            foo.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            class Need(a) {
-            }.
-            impl Need(Int) {
-            }.
-            foo : @{Need(Int)}: Int.
-            foo = 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities :: IO ()
-testRunModuleGraphNamespacesHiddenRetainedLocalCapabilities = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::A (pickedA).
-            import Lib::B (pickedB).
-            (pickedA, pickedB).
-            }
-            """
-          ),
-          ( "src/Lib/A.jz",
-            """
-            module Lib::A {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            pickedA = Choice::pick 1.
-            }
-            """
-          ),
-          ( "src/Lib/B.jz",
-            """
-            module Lib::B {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> False.
-            }.
-            pickedB = Choice::pick 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphNamespacesAliasRetainedLocalCapabilities :: IO ()
-testRunModuleGraphNamespacesAliasRetainedLocalCapabilities = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::A as A.
-            import Lib::B as B.
-            (A::pickedA, B::pickedB).
-            }
-            """
-          ),
-          ( "src/Lib/A.jz",
-            """
-            module Lib::A {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> True.
-            }.
-            pickedA = Choice::pick 1.
-            }
-            """
-          ),
-          ( "src/Lib/B.jz",
-            """
-            module Lib::B {
-            class Choice(a) {
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            pick = \\(candidate) -> False.
-            }.
-            pickedB = Choice::pick 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing :: IO ()
-testRunModuleGraphRewritesHiddenCapabilityReferencesDespiteValueShadowing = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::A as A.
-            A::picked.
-            }
-            """
-          ),
-          ( "src/Lib/A.jz",
-            """
-            module Lib::A {
-            data Marker = Choice.
-            class Choice(a) {
-            flag : a -> Bool.
-            pick : a -> Bool.
-            }.
-            impl Choice(Int) {
-            flag = \\(candidate) -> True.
-            pick = \\(candidate) -> Choice::flag candidate.
-            }.
-            picked = Choice::pick 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphExposesDataReferencedByImportedClassMethods :: IO ()
-testRunModuleGraphExposesDataReferencedByImportedClassMethods = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Box") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (Make).
-            (Make::make @Int).
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            data Box = Box.
-            class Make(a) {
-            make : Box.
-            }.
-            impl Make(Int) {
-            make = Box.
-            }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch :: IO ()
-testRunModuleGraphPreservesImportedGenericConstructorPayloadDispatch = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "(True, False)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Box.
-            (Pick::pick intBox, Pick::pick byteBox).
-            }
-            """
-          ),
-          ( "src/Lib/Box.jz",
-            """
-            module Lib::Box {
-            data Box a = Box a.
-            class Pick(a) {
-            pick : a -> Bool.
-            }.
-            impl Pick(Box(Int)) {
-            pick = \\(box) -> True.
-            }.
-            impl Pick(Box(UInt8)) {
-            pick = \\(box) -> False.
-            }.
-            intBox = Box 1.
-            byteBox = Box (__kernel_convertInt64ToUInt8 1).
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphKeepsImportedAdtNamesInTypePositions :: IO ()
-testRunModuleGraphKeepsImportedAdtNamesInTypePositions = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Box.
-            class Pick(a) {
-            pick : a -> Bool.
-            }.
-            impl Pick(Box(UInt8)) {
-            pick = \\(box) -> True.
-            }.
-            box = Box (__kernel_convertInt64ToUInt8 1).
-            Pick::pick box.
-            }
-            """
-          ),
-          ( "src/Lib/Box.jz",
-            """
-            module Lib::Box {
-            data Box a = Box a.
             }
             """
           )
@@ -1638,36 +1542,6 @@ testCompileModuleGraphDoesNotReexportImportedClasses = do
             """
             module Lib::Facts {
             class Equatable(a) { }.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphPublishesExplicitlyExportedClass :: IO ()
-testRunModuleGraphPublishesExplicitlyExportedClass = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "True") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Facts (Equatable).
-            Equatable::equals 1 1.
-            }
-            """
-          ),
-          ( "src/Lib/Facts.jz",
-            """
-            module Lib::Facts (Equatable) {
-            class Equatable(a) {
-            equals : a -> a -> Bool.
-            }.
-            class Hidden(a) { }.
-            impl Equatable(Int) {
-            equals = __kernel_equalsInt64.
-            }.
             }
             """
           )

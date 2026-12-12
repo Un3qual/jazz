@@ -42,17 +42,93 @@ import Jazz.TestHarness
 basicTests :: [NamedTest]
 basicTests =
   [ ("compile module graph succeeds for resolvable entry module", testCompileModuleGraphSuccess),
-    ("run module graph produces runtime output from entry module", testRunModuleGraphSuccess),
+    runsWithoutPrelude
+      "run module graph produces runtime output from entry module"
+      "1"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Util.
+          util.
+          }
+          """
+        ),
+        ( "src/Lib/Util.jz",
+          """
+          module Lib::Util {
+          util = 1.
+          }
+          """
+        )
+      ],
     ("compile module graph default helper loads bundled prelude", testCompileModuleGraphDefaultLoadsBundledPrelude),
     ("run module graph explicit prelude exposes public helpers across files", testRunModuleGraphExplicitPreludeExposesPublicHelpersAcrossFiles),
-    ("run module graph ignores dependency expression statements", testRunModuleGraphIgnoresDependencyExpressions),
+    runsWithoutPrelude
+      "run module graph ignores dependency expression statements"
+      "1"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Util.
+          util.
+          }
+          """
+        ),
+        ( "src/Lib/Util.jz",
+          """
+          module Lib::Util {
+          util = 1.
+          __kernel_divideInt64 1 0.
+          }
+          """
+        )
+      ],
     ("compile module graph validates dependency expression statements", testCompileModuleGraphValidatesDependencyExpressions),
     ("run module graph validates dependency expression statements before runtime", testRunModuleGraphValidatesDependencyExpressionsBeforeRuntime),
     ("compile module graph qualifies semantic diagnostic spans with source paths", testCompileModuleGraphQualifiesSemanticDiagnosticSpans),
     ("compile module graph qualifies explicit type application diagnostic spans", testCompileModuleGraphQualifiesExplicitTypeApplicationDiagnosticSpans),
     ("compile module graph reports module source parse diagnostics", testCompileModuleGraphParseFailure),
-    ("run module graph skips unused dependency bindings during module evaluation", testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation),
-    ("run module graph qualifies sibling data fields across modules", testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules),
+    runsWithoutPrelude
+      "run module graph skips unused dependency bindings during module evaluation"
+      "1"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Util.
+          util.
+          }
+          """
+        ),
+        ( "src/Lib/Util.jz",
+          """
+          module Lib::Util {
+          util = 1.
+          bomb = __kernel_divideInt64 1 0.
+          }
+          """
+        )
+      ],
+    runsWithoutPrelude
+      "run module graph qualifies sibling data fields across modules"
+      "Outer(Inner)"
+      [ ( "src/App/Main.jz",
+          """
+          module App::Main {
+          import Lib::Api (makeOuter).
+          makeOuter.
+          }
+          """
+        ),
+        ( "src/Lib/Api.jz",
+          """
+          module Lib::Api {
+          data Inner = Inner.
+          data Outer = Outer Inner.
+          makeOuter = Outer Inner.
+          }
+          """
+        )
+      ],
     ("loader reuses memoized source lookup across resolution and compilation", testMemoizedLookupReuse)
   ]
 
@@ -60,30 +136,6 @@ testCompileModuleGraphSuccess :: IO ()
 testCompileModuleGraphSuccess = do
   result <- compileModuleSources noPreludeOptions sourceMap
   assertEqual "compile errors" [] (compileErrors result)
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Util.
-            util.
-            }
-            """
-          ),
-          ( "src/Lib/Util.jz",
-            """
-            module Lib::Util {
-            util = 1.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphSuccess :: IO ()
-testRunModuleGraphSuccess = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "1") result
   where
     sourceMap =
       Map.fromList
@@ -149,31 +201,6 @@ testRunModuleGraphExplicitPreludeExposesPublicHelpersAcrossFiles = do
   assertModuleOutput (Just "[1, 3]") result
   where
     sourceMap = moduleGraphProjectedSources "map hd values"
-
-testRunModuleGraphIgnoresDependencyExpressions :: IO ()
-testRunModuleGraphIgnoresDependencyExpressions = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "1") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Util.
-            util.
-            }
-            """
-          ),
-          ( "src/Lib/Util.jz",
-            """
-            module Lib::Util {
-            util = 1.
-            __kernel_divideInt64 1 0.
-            }
-            """
-          )
-        ]
 
 testCompileModuleGraphValidatesDependencyExpressions :: IO ()
 testCompileModuleGraphValidatesDependencyExpressions = do
@@ -310,57 +337,6 @@ testCompileModuleGraphParseFailure = do
     sourceMap =
       Map.fromList
         [("src/App/Main.jz", "module App::Main.")]
-
-testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation :: IO ()
-testRunModuleGraphSkipsUnusedDependencyBindingsDuringEvaluation = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "1") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Util.
-            util.
-            }
-            """
-          ),
-          ( "src/Lib/Util.jz",
-            """
-            module Lib::Util {
-            util = 1.
-            bomb = __kernel_divideInt64 1 0.
-            }
-            """
-          )
-        ]
-
-testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules :: IO ()
-testRunModuleGraphQualifiesSiblingDataFieldsAcrossModules = do
-  result <- runModuleSources noPreludeOptions sourceMap
-  assertModuleOutput (Just "Outer(Inner)") result
-  where
-    sourceMap =
-      Map.fromList
-        [ ( "src/App/Main.jz",
-            """
-            module App::Main {
-            import Lib::Api (makeOuter).
-            makeOuter.
-            }
-            """
-          ),
-          ( "src/Lib/Api.jz",
-            """
-            module Lib::Api {
-            data Inner = Inner.
-            data Outer = Outer Inner.
-            makeOuter = Outer Inner.
-            }
-            """
-          )
-        ]
 
 testMemoizedLookupReuse :: IO ()
 testMemoizedLookupReuse = do

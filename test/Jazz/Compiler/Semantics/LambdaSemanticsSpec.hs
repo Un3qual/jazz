@@ -44,39 +44,108 @@ tests =
   [ ("one function row rejects duplicate parameter names", testDuplicateRowParameters),
     ("explicit nested functions can shadow parameter names", testNestedParameterShadowing),
     ("single-row patterns match at partial application while multiple rows wait", testPartialPatternTiming),
-    ("Unit lambda signature and repeated applications run", testUnitLambdaRuntime),
+    evaluates
+      "Unit lambda signature and repeated applications run"
+      "thunk : () -> Int. thunk = \\() -> 42. (thunk (), thunk ())."
+      "(42, 42)",
     ("Unit lambda rejects a non-Unit argument", testUnitLambdaTypeMismatch),
-    ("Unit case pattern runs", testUnitCasePatternRuntime),
-    ("single-argument identity lambda runs", testIdentityLambdaRuntime),
+    evaluates
+      "Unit case pattern runs"
+      "case () of { | () -> 42. }."
+      "42",
+    evaluates
+      "single-argument identity lambda runs"
+      "id = \\(x) -> x. id 1."
+      "1",
     ("pattern-lambda delimiters isolate nested and surrounding expressions", testPatternLambdaDelimitersRuntime),
-    ("multi-argument const lambda runs", testConstLambdaRuntime),
+    evaluates
+      "multi-argument const lambda runs"
+      "const = \\(x, y) -> x. const 1 2."
+      "1",
     ("explicit nested lambdas capture between curry boundaries", testExplicitNestedLambdaClosureCaptureRuntime),
-    ("lambda captures defining scope before later rebinding", testClosureCaptureBeforeRebindingRuntime),
+    evaluates
+      "lambda captures defining scope before later rebinding"
+      "x = 1. addX = \\(y) -> x + y. { x = 100. addX 2. }."
+      "3",
     ("lambda captures an outer value used by a local rebinding", testClosureCaptureForLocalRebindingRuntime),
-    ("self-recursive lambda runs", testSelfRecursiveLambdaRuntime),
-    ("wrapped self-recursive lambda runs", testWrappedSelfRecursiveLambdaRuntime),
-    ("wrapped self-recursive lambda can use function-valued variable branch", testWrappedSelfRecursiveLambdaWithFunctionVariableBranchRuntime),
-    ("wrapped self-recursive lambda can use section-valued alternate branch", testWrappedSelfRecursiveLambdaWithSectionBranchRuntime),
-    ("pattern-case guarded self-recursive lambda body runs", testPatternCaseGuardedSelfRecursiveLambdaBodyRuntime),
-    ("block-wrapped self-recursive lambda runs", testBlockWrappedSelfRecursiveLambdaRuntime),
+    evaluates
+      "self-recursive lambda runs"
+      "countdown = \\(n) -> if n == 0 then 0 else countdown (n - 1). countdown 2."
+      "0",
+    evaluates
+      "wrapped self-recursive lambda runs"
+      " countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else \\(n) -> n.  countdown 2."
+      "0",
+    evaluates
+      "wrapped self-recursive lambda can use function-valued variable branch"
+      "g = \\(n) -> n.  countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else g.  countdown 2."
+      "0",
+    evaluates
+      "wrapped self-recursive lambda can use section-valued alternate branch"
+      " countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else (1 +).  countdown 2."
+      "0",
+    evaluates
+      "pattern-case guarded self-recursive lambda body runs"
+      " countdown = case 0 of { | 0 if True -> \\(n) -> if n == 0 then 0 else countdown (n - 1). | _ -> \\(n) -> n. }.  countdown 2."
+      "0",
+    evaluates
+      "block-wrapped self-recursive lambda runs"
+      " countdown = { \\(n) -> if n == 0 then 0 else countdown (n - 1). }.  countdown 2."
+      "0",
     ("block-returned lambda alias can recurse at runtime", testBlockReturnedLambdaAliasRuntime),
-    ("mutually recursive lambdas run", testMutualRecursiveLambdaRuntime),
-    ("recursive peers capture the group declaration environment", testMutualRecursiveCaptureAfterRebindingRuntime),
-    ("mutual recursion through alias bridge runs", testMutualRecursiveAliasBridgeRuntime),
-    ("recursive type seeding preserves earlier outer rebinding", testRecursiveTypeSeedingPreservesOuterBindingRuntime),
-    ("higher-order apply lambda runs", testHigherOrderApplyRuntime),
-    ("tuple-pattern lambda parameter runs", testTuplePatternLambdaParameterRuntime),
-    ("cons-like list lambda parameter runs", testConsLikeListPatternLambdaParameterRuntime),
-    ("constructor-pattern lambda parameter runs", testConstructorPatternLambdaParameterRuntime),
-    ("multiple pattern-shaped lambda parameters run", testMultiplePatternLambdaParametersRuntime),
-    ("or-pattern lambda parameter runs", testOrPatternLambdaParameterRuntime),
-    ("or-pattern lambda head followed by another parameter runs", testMultiParameterOrPatternLambdaRuntime),
+    evaluates
+      "mutually recursive lambdas run"
+      " even = \\(n) -> if n == 0 then True else odd (n - 1). odd = \\(n) -> if n == 0 then False else even (n - 1).  even 4."
+      "True",
+    evaluates
+      "recursive peers capture the group declaration environment"
+      "x = 1. { x = 2. f = \\(n) -> if n == 0 then 0 else g (n - 1). g = \\(n) -> if n == 0 then x else f (n - 1). { x = 3. f 1. }. }."
+      "2",
+    evaluates
+      "mutual recursion through alias bridge runs"
+      " f = \\(n) -> if n == 0 then 0 else h (n - 1). h = g. g = \\(n) -> if n == 0 then 1 else f (n - 1).  f 1."
+      "1",
+    evaluates
+      "recursive type seeding preserves earlier outer rebinding"
+      "x = 1.  f = \\(n) -> if n == 0 then x + 1 else g (n - 1). g = f. { x = f. x 0. }."
+      "2",
+    evaluates
+      "higher-order apply lambda runs"
+      "apply = \\(f, x) -> f x. apply (\\(n) -> n + 1) 2."
+      "3",
+    evaluates
+      "tuple-pattern lambda parameter runs"
+      "sumPair = \\((left, right)) -> left + right. sumPair (1, 2)."
+      "3",
+    evaluates
+      "cons-like list lambda parameter runs"
+      "sumFirstTwo = \\{ | ([head | tail]) -> head + hd tail. | (_) -> 0. }. sumFirstTwo [1, 2]."
+      "3",
+    evaluates
+      "constructor-pattern lambda parameter runs"
+      "data Maybe = Nothing | Just Int. get = \\{ | (Just item) -> item. | (Nothing) -> 0. }. get (Just 41)."
+      "41",
+    evaluates
+      "multiple pattern-shaped lambda parameters run"
+      "data Maybe = Nothing | Just Int. sumFields = \\{ | ([head | _], Just item) -> head + item. | (_, _) -> 0. }. sumFields [1, 2] (Just 41)."
+      "42",
+    evaluates
+      "or-pattern lambda parameter runs"
+      "data Maybe = Nothing | Just Int | Also Int. get = \\{ | (Just item | Also item) -> item. | (Nothing) -> 0. }. get (Also 41)."
+      "41",
+    evaluates
+      "or-pattern lambda head followed by another parameter runs"
+      "data Maybe = Nothing | Just Int | Also Int. sumFields = \\{ | (Just item | Also item, extra) -> item + extra. | (Nothing, _) -> 0. }. sumFields (Also 40) 2."
+      "42",
     ("ordered pattern-lambda clauses run", testPatternLambdaClauseOrderRuntime),
     ("pattern-lambda clauses preserve partial application", testPatternLambdaClausePartialApplicationRuntime),
     ("recursive pattern-lambda clauses run", testRecursivePatternLambdaClausesRuntime),
     ("compiler rejects non-exhaustive pattern-lambda clauses", testCompilerRejectsNonExhaustivePatternLambdaClauses),
     ("explicit case dispatch inside an ordinary function runs", testExplicitCaseDispatchRuntime),
-    ("wildcard lambda parameter runs", testWildcardPatternLambdaParameterRuntime),
+    evaluates
+      "wildcard lambda parameter runs"
+      "ignore = \\(_) -> 1. ignore True."
+      "1",
     ("compiler rejects a non-exhaustive list-pattern lambda", testCompilerRejectsNonExhaustiveListPatternLambda),
     ("compiler rejects a non-exhaustive or-pattern lambda", testCompilerRejectsNonExhaustiveOrPatternLambda),
     ("pattern lambda parameter keeps binder type constraints", testPatternLambdaParameterTypeMismatch),
@@ -137,19 +206,6 @@ testNestedParameterShadowing = do
   assertEqual "nested shadowing errors" [] (runCompileErrors result)
   assertEqual "nested shadowing output" (Just "True") (runOutput result)
 
-testUnitLambdaRuntime :: IO ()
-testUnitLambdaRuntime = do
-  result <-
-    runSource
-      SourceIdentity.standaloneSourceFile
-      defaultCompilerOptions
-      disabledRuntimeHost
-      "thunk : () -> Int. thunk = \\() -> 42. (thunk (), thunk ())."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "(42, 42)") (runOutput result)
-
 testUnitLambdaTypeMismatch :: IO ()
 testUnitLambdaTypeMismatch = do
   result <- compileSource SourceIdentity.standaloneSourceFile defaultCompilerOptions "thunk = \\() -> 42. thunk 1."
@@ -166,30 +222,6 @@ testUnitLambdaTypeMismatch = do
     [] ->
       failTest "expected Unit lambda type mismatch"
 
-testUnitCasePatternRuntime :: IO ()
-testUnitCasePatternRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "case () of { | () -> 42. }."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "42") (runOutput result)
-
-testIdentityLambdaRuntime :: IO ()
-testIdentityLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "id = \\(x) -> x. id 1."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
-
-testConstLambdaRuntime :: IO ()
-testConstLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "const = \\(x, y) -> x. const 1 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
-
 testExplicitNestedLambdaClosureCaptureRuntime :: IO ()
 testExplicitNestedLambdaClosureCaptureRuntime = do
   -- The nested surface is intentional: this test covers closure capture at
@@ -199,14 +231,6 @@ testExplicitNestedLambdaClosureCaptureRuntime = do
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "5") (runOutput result)
-
-testClosureCaptureBeforeRebindingRuntime :: IO ()
-testClosureCaptureBeforeRebindingRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "x = 1. addX = \\(y) -> x + y. { x = 100. addX 2. }."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "3") (runOutput result)
 
 testClosureCaptureForLocalRebindingRuntime :: IO ()
 testClosureCaptureForLocalRebindingRuntime = do
@@ -228,54 +252,6 @@ testClosureCaptureForLocalRebindingRuntime = do
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "42") (runOutput result)
 
-testSelfRecursiveLambdaRuntime :: IO ()
-testSelfRecursiveLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "countdown = \\(n) -> if n == 0 then 0 else countdown (n - 1). countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
-testWrappedSelfRecursiveLambdaRuntime :: IO ()
-testWrappedSelfRecursiveLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else \\(n) -> n.  countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
-testWrappedSelfRecursiveLambdaWithFunctionVariableBranchRuntime :: IO ()
-testWrappedSelfRecursiveLambdaWithFunctionVariableBranchRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "g = \\(n) -> n.  countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else g.  countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
-testWrappedSelfRecursiveLambdaWithSectionBranchRuntime :: IO ()
-testWrappedSelfRecursiveLambdaWithSectionBranchRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " countdown = if True then \\(n) -> if n == 0 then 0 else countdown (n - 1) else (1 +).  countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
-testPatternCaseGuardedSelfRecursiveLambdaBodyRuntime :: IO ()
-testPatternCaseGuardedSelfRecursiveLambdaBodyRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " countdown = case 0 of { | 0 if True -> \\(n) -> if n == 0 then 0 else countdown (n - 1). | _ -> \\(n) -> n. }.  countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
-testBlockWrappedSelfRecursiveLambdaRuntime :: IO ()
-testBlockWrappedSelfRecursiveLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " countdown = { \\(n) -> if n == 0 then 0 else countdown (n - 1). }.  countdown 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "0") (runOutput result)
-
 testBlockReturnedLambdaAliasRuntime :: IO ()
 testBlockReturnedLambdaAliasRuntime =
   mapM_
@@ -290,104 +266,6 @@ testBlockReturnedLambdaAliasRuntime =
       assertEqual "compile errors" [] (runCompileErrors result)
       assertEqual "runtime errors" [] (runRuntimeErrors result)
       assertEqual "runtime output" (Just "0") (runOutput result)
-
-testMutualRecursiveLambdaRuntime :: IO ()
-testMutualRecursiveLambdaRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " even = \\(n) -> if n == 0 then True else odd (n - 1). odd = \\(n) -> if n == 0 then False else even (n - 1).  even 4."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "True") (runOutput result)
-
-testMutualRecursiveCaptureAfterRebindingRuntime :: IO ()
-testMutualRecursiveCaptureAfterRebindingRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "x = 1. { x = 2. f = \\(n) -> if n == 0 then 0 else g (n - 1). g = \\(n) -> if n == 0 then x else f (n - 1). { x = 3. f 1. }. }."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "2") (runOutput result)
-
-testMutualRecursiveAliasBridgeRuntime :: IO ()
-testMutualRecursiveAliasBridgeRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost " f = \\(n) -> if n == 0 then 0 else h (n - 1). h = g. g = \\(n) -> if n == 0 then 1 else f (n - 1).  f 1."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
-
-testRecursiveTypeSeedingPreservesOuterBindingRuntime :: IO ()
-testRecursiveTypeSeedingPreservesOuterBindingRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "x = 1.  f = \\(n) -> if n == 0 then x + 1 else g (n - 1). g = f. { x = f. x 0. }."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "2") (runOutput result)
-
-testHigherOrderApplyRuntime :: IO ()
-testHigherOrderApplyRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "apply = \\(f, x) -> f x. apply (\\(n) -> n + 1) 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "3") (runOutput result)
-
-testTuplePatternLambdaParameterRuntime :: IO ()
-testTuplePatternLambdaParameterRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "sumPair = \\((left, right)) -> left + right. sumPair (1, 2)."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "3") (runOutput result)
-
-testConsLikeListPatternLambdaParameterRuntime :: IO ()
-testConsLikeListPatternLambdaParameterRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "sumFirstTwo = \\{ | ([head | tail]) -> head + hd tail. | (_) -> 0. }. sumFirstTwo [1, 2]."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "3") (runOutput result)
-
-testConstructorPatternLambdaParameterRuntime :: IO ()
-testConstructorPatternLambdaParameterRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe = Nothing | Just Int. get = \\{ | (Just item) -> item. | (Nothing) -> 0. }. get (Just 41)."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "41") (runOutput result)
-
-testMultiplePatternLambdaParametersRuntime :: IO ()
-testMultiplePatternLambdaParametersRuntime = do
-  result <-
-    runSource
-      SourceIdentity.standaloneSourceFile
-      defaultCompilerOptions
-      disabledRuntimeHost
-      "data Maybe = Nothing | Just Int. sumFields = \\{ | ([head | _], Just item) -> head + item. | (_, _) -> 0. }. sumFields [1, 2] (Just 41)."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "42") (runOutput result)
-
-testOrPatternLambdaParameterRuntime :: IO ()
-testOrPatternLambdaParameterRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "data Maybe = Nothing | Just Int | Also Int. get = \\{ | (Just item | Also item) -> item. | (Nothing) -> 0. }. get (Also 41)."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "41") (runOutput result)
-
-testMultiParameterOrPatternLambdaRuntime :: IO ()
-testMultiParameterOrPatternLambdaRuntime = do
-  result <-
-    runSource
-      SourceIdentity.standaloneSourceFile
-      defaultCompilerOptions
-      disabledRuntimeHost
-      "data Maybe = Nothing | Just Int | Also Int. sumFields = \\{ | (Just item | Also item, extra) -> item + extra. | (Nothing, _) -> 0. }. sumFields (Also 40) 2."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "42") (runOutput result)
 
 testPatternLambdaClauseOrderRuntime :: IO ()
 testPatternLambdaClauseOrderRuntime = do
@@ -474,14 +352,6 @@ testExplicitCaseDispatchRuntime = do
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "runtime output" (Just "3") (runOutput result)
-
-testWildcardPatternLambdaParameterRuntime :: IO ()
-testWildcardPatternLambdaParameterRuntime = do
-  result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost "ignore = \\(_) -> 1. ignore True."
-  assertEqual "warnings" [] (runWarnings result)
-  assertEqual "compile errors" [] (runCompileErrors result)
-  assertEqual "runtime errors" [] (runRuntimeErrors result)
-  assertEqual "runtime output" (Just "1") (runOutput result)
 
 testCompilerRejectsNonExhaustiveListPatternLambda :: IO ()
 testCompilerRejectsNonExhaustiveListPatternLambda = do
@@ -648,3 +518,13 @@ assertCallableEqualityDiagnostic label result =
         (renderDiagnostic compileError)
     [] ->
       failTest ("expected " <> label <> " to fail compilation")
+
+evaluates :: Text -> Text -> Text -> NamedTest
+evaluates label source expected = (label, check)
+  where
+    check = do
+      result <- runSource SourceIdentity.standaloneSourceFile defaultCompilerOptions disabledRuntimeHost source
+      assertEqual "warnings" [] (runWarnings result)
+      assertEqual "compile errors" [] (runCompileErrors result)
+      assertEqual "runtime errors" [] (runRuntimeErrors result)
+      assertEqual "runtime output" (Just expected) (runOutput result)

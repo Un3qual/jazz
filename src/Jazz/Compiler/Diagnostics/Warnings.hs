@@ -106,7 +106,7 @@ configurationError = mkErrorDiagnostic E5001 ToolingOrigin
 
 parseCliWarningDirective :: Text -> Either Diagnostic WarningDirective
 parseCliWarningDirective rawFlag
-  | "-W" `Text.isPrefixOf` rawFlag = parseDirectiveToken (Text.drop 2 rawFlag)
+  | Just token <- Text.stripPrefix "-W" rawFlag = parseDirectiveToken token
   | otherwise =
       Left (configurationError ("invalid warning flag: expected -W<token>, got: " <> rawFlag))
 
@@ -167,22 +167,17 @@ applyDirective settings directive =
         }
     PromoteAllEnabledToError ->
       settings {allEnabledAreErrors = True}
-    DisableAllCategories ->
-      settings
-        { enabledCategories = Set.empty,
-          errorCategories = Set.empty,
-          allEnabledAreErrors = False
-        }
+    DisableAllCategories -> defaultWarningSettings
 
 parseDirectiveToken :: Text -> Either Diagnostic WarningDirective
 parseDirectiveToken rawToken
   | Text.null token = Left (configurationError "empty warning token")
   | token == "none" = Right DisableAllCategories
   | token == "error" = Right PromoteAllEnabledToError
-  | "error=" `Text.isPrefixOf` token =
-      PromoteCategoryToError <$> parseWarningCategory (Text.drop (Text.length "error=") token)
-  | "no-" `Text.isPrefixOf` token =
-      DisableCategory <$> parseWarningCategory (Text.drop 3 token)
+  | Just category <- Text.stripPrefix "error=" token =
+      PromoteCategoryToError <$> parseWarningCategory category
+  | Just category <- Text.stripPrefix "no-" token =
+      DisableCategory <$> parseWarningCategory category
   | otherwise = EnableCategory <$> parseWarningCategory token
   where
     token = Text.strip rawToken
@@ -191,8 +186,8 @@ parseEnvWarningToken :: Text -> Either Diagnostic WarningDirective
 parseEnvWarningToken rawToken
   | Text.null token = Left (configurationError "empty JAZZ_WARNING_FLAGS token")
   | token == "none" = Right DisableAllCategories
-  | "+" `Text.isPrefixOf` token = EnableCategory <$> parseWarningCategory (Text.drop 1 token)
-  | "-" `Text.isPrefixOf` token = DisableCategory <$> parseWarningCategory (Text.drop 1 token)
+  | Just category <- Text.stripPrefix "+" token = EnableCategory <$> parseWarningCategory category
+  | Just category <- Text.stripPrefix "-" token = DisableCategory <$> parseWarningCategory category
   | otherwise = EnableCategory <$> parseWarningCategory token
   where
     token = Text.strip rawToken

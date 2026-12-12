@@ -7,25 +7,26 @@ module Jazz.Compiler.TypeInference.BindingGroups
   ( BindingPlan (..),
     BindingExpectation (..),
     plannedName,
-    BindingCheck (..),
-    ComponentPlan (componentBindings),
-    prepareComponent,
-    completeComponent,
+    checkComponent,
   )
 where
 
-import Data.Containers.ListUtils (nubIntOn, nubOrd)
+import Control.DeepSeq (deepseq)
+import Data.Containers.ListUtils (nubIntOn)
 import qualified Data.Foldable as Foldable
 import Data.Graph (flattenSCC, stronglyConnComp)
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import Data.Void (absurd)
 import Jazz.Compiler.AST
-  ( NodeId,
+  ( Expr,
+    FrontendPhase (Resolved),
+    NodeId,
     ResolvedBinding (..),
     SourceSignature,
     WorkSite (workLocation),
@@ -60,6 +61,7 @@ import Jazz.Compiler.SemanticDeclarations
     SchemeConstraint (TypeSchemeConstraint),
     ScopeCapabilityFacts (scopeSuperclassRoutes),
     SemanticBinding (RecursiveTypeBinding, SchemeTypeBinding),
+    SemanticScheme (schemeBinders),
     abstractScheme,
     normalizeConstraints,
     schemeConstraintIdentity,
@@ -67,9 +69,9 @@ import Jazz.Compiler.SemanticDeclarations
 import Jazz.Compiler.TypeInference.Capabilities
   ( assumptionEvidence,
     constraintEntailed,
-    requireConstraints,
     resolveTypeSchemeConstraint,
     solveRequirements,
+    validateClosedConstraint,
   )
 import Jazz.Compiler.TypeInference.Computation
   ( Check,
@@ -131,11 +133,6 @@ data BindingExpectation
 plannedName :: BindingPlan -> ResolvedName
 plannedName = declarationName . binderDeclaration . plannedBinder
 
-data ComponentPlan = ComponentPlan
-  { componentBindings :: NonEmpty BindingPlan,
-    componentOuterLevel :: Int
-  }
-
 data BindingCheck = BindingCheck
   { checkedBindingPlan :: BindingPlan,
     checkedBindingValue :: TypedExpr,
@@ -147,14 +144,52 @@ data GeneralizedBinding = GeneralizedBinding
     generalizedConstraints :: [TypeSchemeConstraint]
   }
 
+-- Reserve every signed promise or recursive seed before checking any body.
+checkComponent ::
+  (BindingPlan -> TypeEnv -> Expr 'Resolved -> Check TypedExpr) ->
+  TypeEnv ->
+  Bool ->
+  NonEmpty ResolvedBinding ->
+  Check (TypeEnv, [(NodeId, CheckedBinding)])
+checkComponent checkBody environment recursive members = do
+  boundary <- fromEnum . solverNextTypeVar <$> get
+  prepared <- traverse prepare members
+  let scope = foldl' publish environment prepared
+  checked <- traverse (checkMember scope) prepared
+  completeComponent scope boundary checked
+  where
+    prepare binding = do
+      expectation <- case resolvedBindingSignature binding of
+        Just signature -> CheckSignature <$> inferBindingSignature (resolvedBindingName binding) signature
+        Nothing
+          | recursive -> CheckRecursiveSeed <$> step freshTypeVar
+          | otherwise -> pure InferBinding
+      let plan = BindingPlan (resolvedBindingSite binding) (resolvedBindingBinder binding) expectation
+      pure (plan, resolvedBindingExpression binding)
+
+    publish env (plan, _) = case plannedExpectation plan of
+      CheckSignature signature ->
+        publishComponentBinding plan (SchemeTypeBinding (fmap absurd (signatureDeclaration signature))) env
+      CheckRecursiveSeed seed -> publishComponentBinding plan (RecursiveTypeBinding seed) env
+      InferBinding -> env
+
+    checkMember scope (plan, expression) =
+      withDiagnosticContext
+        (CheckingBinding (resolvedNameMemberText (plannedName plan)))
+        (workLocation (plannedSite plan))
+        $ do
+          (value, owned) <- capture (checkBody plan scope expression)
+          pure (BindingCheck plan value owned)
+
 -- Complete the already-checked component under one solver/defaulting boundary.
 completeComponent ::
-  TypeEnv -> ComponentPlan -> [BindingCheck] -> Check (TypeEnv, [(NodeId, CheckedBinding)])
-completeComponent preparedEnv component checked = do
+  TypeEnv -> Int -> NonEmpty BindingCheck -> Check (TypeEnv, [(NodeId, CheckedBinding)])
+completeComponent preparedEnv boundary members = do
+  let checked = Foldable.toList members
   bodyState <- get
-  let outside = variableIsOuter (componentOuterLevel component) bodyState
-  defaultIntegerLiterals (componentOuterLevel component) (const False)
-  checkComponentUniversals component
+  let outside = variableIsOuter boundary bodyState
+  defaultIntegerLiterals boundary (const False)
+  checkComponentUniversals boundary checked
   completedState <- get
   facts <- context (declarationCapabilities . contextDeclarations)
   let routes = scopeSuperclassRoutes facts
@@ -175,40 +210,14 @@ completeComponent preparedEnv component checked = do
           ]
   residual <- traverse (uncurry (solveComponentBinding recursive outside)) completed
   emit (Foldable.fold residual)
-  let published =
-        foldl'
-          ( \env (member, binding) ->
-              publishComponentBinding
-                (checkedBindingPlan member)
-                (SchemeTypeBinding (generalizedScheme binding))
-                env
-          )
-          preparedEnv
-          completed
+  -- Quantifier kinds and the variable list can retain the component's solver.
+  -- Finish just the binders here, leaving the scheme body lazy.
+  let publish env (member, binding) =
+        let scheme = generalizedScheme binding
+         in schemeBinders scheme `deepseq`
+              publishComponentBinding (checkedBindingPlan member) (SchemeTypeBinding scheme) env
+      published = foldl' publish preparedEnv completed
   pure (published, checkedComponentBindings completed)
-
-prepareComponent ::
-  Bool -> NonEmpty ResolvedBinding -> TypeEnv -> Check (ComponentPlan, TypeEnv)
-prepareComponent recursive members environment = do
-  initial <- get
-  prepared <- traverse prepare members
-  let publish env plan = case plannedExpectation plan of
-        CheckSignature signature ->
-          publishComponentBinding
-            plan
-            (SchemeTypeBinding (generalizedScheme (generalizedExplicitSignatureBinding initial signature)))
-            env
-        CheckRecursiveSeed seed -> publishComponentBinding plan (RecursiveTypeBinding seed) env
-        InferBinding -> env
-  pure (ComponentPlan prepared (fromEnum (solverNextTypeVar initial)), foldl' publish environment prepared)
-  where
-    prepare binding = do
-      expectation <- case resolvedBindingSignature binding of
-        Just signature -> CheckSignature <$> inferBindingSignature (resolvedBindingName binding) signature
-        Nothing
-          | recursive -> CheckRecursiveSeed <$> step freshTypeVar
-          | otherwise -> pure InferBinding
-      pure (BindingPlan (resolvedBindingSite binding) (resolvedBindingBinder binding) expectation)
 
 inferBindingSignature ::
   ResolvedName -> (SourceSpan, SourceSignature) -> Check CheckedSignature
@@ -223,12 +232,7 @@ inferBindingSignature name (at, payload) = do
           payload
       )
   signature <- either typeError pure checked
-  (_, owned) <-
-    capture $
-      requireConstraints
-        at
-        [constraint | constraint <- signatureConstraints signature, all Foldable.null constraint]
-  _ <- solveRequirements Nothing Map.empty [] (const False) owned
+  Foldable.traverse_ (validateClosedConstraint at) (filter (all Foldable.null) (signatureConstraints signature))
   pure signature
 
 checkedComponentBindings :: [(BindingCheck, GeneralizedBinding)] -> [(NodeId, CheckedBinding)]
@@ -244,16 +248,17 @@ checkedComponentBindings completed = map build completed
           )
 
 -- Every promised quantifier is validated after peer equations and literal defaults.
-checkComponentUniversals :: ComponentPlan -> Check ()
-checkComponentUniversals component = do
+checkComponentUniversals :: Int -> [BindingCheck] -> Check ()
+checkComponentUniversals boundary members = do
   checked <- get
   case [ (plannedName plan, signature)
-       | plan <- Foldable.toList (componentBindings component),
+       | member <- members,
+         let plan = checkedBindingPlan member,
          CheckSignature signature <- [plannedExpectation plan],
          not
            ( Elaboration.universalVariablesValid
                (IntSet.fromList (map fromEnum (signatureVariableOrder signature)))
-               (componentOuterLevel component)
+               boundary
                checked
            )
        ] of
@@ -288,9 +293,9 @@ solveComponentBinding recursive outside member binding =
     $ do
       initial <- get
       inputs <- context id
-      let diagnostics = case plannedExpectation plan of
+      let failure = case plannedExpectation plan of
             CheckSignature signature ->
-              undeclaredSignatureConstraintErrors
+              undeclaredSignatureConstraintError
                 (contextOwner inputs)
                 (declarationCapabilities (contextDeclarations inputs))
                 (resolvedNameMemberText (plannedName plan))
@@ -298,16 +303,16 @@ solveComponentBinding recursive outside member binding =
                 owned
                 signature
                 initial
-            _ -> []
-      case diagnostics of
-        [] ->
+            _ -> Nothing
+      case failure of
+        Nothing ->
           solveRequirements
             (Just (binderIdentity (plannedBinder plan)))
             recursive
             (generalizedConstraints binding)
             outside
             owned
-        diagnostic : _ -> typeError diagnostic
+        Just diagnostic -> typeError diagnostic
   where
     plan = checkedBindingPlan member
     owned = checkedBindingRequirements member
@@ -352,7 +357,7 @@ generalizedExplicitSignatureBinding state signature =
     (fmap absurd (signatureDeclaration signature))
     (map (resolveTypeSchemeConstraint state) (signatureConstraints signature))
 
-undeclaredSignatureConstraintErrors ::
+undeclaredSignatureConstraintError ::
   SourceUnitOwner ->
   ScopeCapabilityFacts ->
   Text ->
@@ -360,8 +365,9 @@ undeclaredSignatureConstraintErrors ::
   Requirements ->
   CheckedSignature ->
   SolverState ->
-  [Diagnostic]
-undeclaredSignatureConstraintErrors owner facts name recursive requirements signature state = map report missing
+  Maybe Diagnostic
+undeclaredSignatureConstraintError owner facts name recursive requirements signature state =
+  report <$> listToMaybe missing
   where
     variables =
       foldMap
@@ -369,16 +375,15 @@ undeclaredSignatureConstraintErrors owner facts name recursive requirements sign
         (signatureVariableOrder signature)
     declared = assumptionEvidence facts state (map (,()) (signatureConstraints signature))
     missing =
-      nubOrd
-        [ requirement
-        | owned <- Foldable.toList requirements,
-          original <- requirementConstraints recursive owned,
-          let requirement = resolveTypeSchemeConstraint state original,
-          let (capability, target) = schemeConstraintIdentity requirement,
-          not (Foldable.null target),
-          all ((`IntSet.member` variables) . fromEnum) target,
-          not (constraintEntailed declared capability target)
-        ]
+      [ requirement
+      | owned <- Foldable.toList requirements,
+        original <- requirementConstraints recursive owned,
+        let requirement = resolveTypeSchemeConstraint state original,
+        let (capability, target) = schemeConstraintIdentity requirement,
+        not (Foldable.null target),
+        all ((`IntSet.member` variables) . fromEnum) target,
+        not (constraintEntailed declared capability target)
+      ]
     report requirement =
       let (capability, target) = schemeConstraintIdentity requirement
        in mkUndeclaredSignatureConstraintError
@@ -462,9 +467,10 @@ propagateRecursiveConstraints outside state normalize members =
         ]
     assigned = Map.foldlWithKey' collect Map.empty originsByEligibleBinders
     collect earlier eligible direct = Map.unionWith IntSet.union earlier (propagate eligible direct)
+    constraintAt index = requireInvariant "unknown recursive constraint index" (IntMap.lookup index byIndex)
     normalized =
       Map.fromSet
-        (normalize . map (byIndex IntMap.!) . IntSet.toAscList)
+        (normalize . map constraintAt . IntSet.toAscList)
         (Set.fromList (Map.elems assigned))
 
     -- Requests with the same eligible bindings share an induced call graph. Every

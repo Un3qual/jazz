@@ -34,7 +34,7 @@ import Jazz.TestHarness
 import qualified Text.Megaparsec as MP
 
 tokenize :: Text -> Either Diagnostic [Token]
-tokenize = fmap Lexer.lexedTokens . Lexer.tokenize
+tokenize = fmap Lexer.lexedTokens . Lexer.tokenize Nothing
 
 tokenStreamToList :: TokenStream -> [Token]
 tokenStreamToList = MP.chunkToTokens (Proxy :: Proxy TokenStream)

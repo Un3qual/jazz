@@ -80,12 +80,11 @@ import Jazz.Compiler.Driver
 import Jazz.Compiler.Identity (BinderId (..), CapabilityId (..), Declaration (..), ResolvedBinder (..), ResolvedReference (..), binderIdentity, selectedReference)
 import Jazz.Compiler.Invariant (CompilerInvariantViolation, invariantFailure)
 import Jazz.Compiler.Lowering
+import Jazz.Compiler.ModuleInspection (CompiledModule (..), compileResolvedModule)
 import Jazz.Compiler.Modules.Compiler
   ( BuildResult (..),
-    CompiledModule (..),
     CompiledProgram,
     buildDiagnostics,
-    compileResolvedModule,
   )
 import Jazz.Compiler.Modules.Exports
   ( ModuleExport (..),
@@ -179,7 +178,12 @@ import Jazz.Compiler.TypeRepresentation
     NumericType (NumericInt64),
     SemanticType (..),
   )
-import Jazz.TestCore (SourceEntry (..), moduleReferences, resolveModuleFixture, sourceEntries)
+import Jazz.TestCore
+  ( SourceEntry (..),
+    moduleReferences,
+    resolveModuleFixture,
+    sourceEntries,
+  )
 import Jazz.TestHarness
   ( NamedTest,
     assertContains,
@@ -201,6 +205,7 @@ tests =
     : [ ("resolution rejects unknown terms and strict initialization cycles", testResolutionOwnsSourceErrors),
         ("imported marked occurrences use their instantiated type", testImportedMarkedOccurrences),
         ("public exports root their private dependencies for unused warnings", testExportWarningRoots),
+        ("graph consumers root explicit Prelude bindings before promotion", testGraphPreludeUses),
         ("rejected ambient Prelude prevents unnecessary source loading", testRejectedPreludeStopsLoading),
         ("module diagnostics preserve independent failures and block dependent diagnostics", testModuleFailureDiagnostics),
         ("forward initialization is cached without reordering explicit effects", testForwardInitializationEffects),
@@ -344,8 +349,7 @@ testPreludeEntryExecution = do
 testSingleModuleAnalysis :: IO ()
 testSingleModuleAnalysis = do
   checkedArtifact <- buildFixtureProgram sources
-  let inputs = emptyCompileInputs defaultWarningSettings
-      (factsUnit, entryUnit) =
+  let (factsUnit, entryUnit) =
         evalState
           ( do
               hidden <- inspectModule sources [] "Lib::Hidden"
@@ -374,7 +378,7 @@ testSingleModuleAnalysis = do
     either (fail . show) pure $
       resolveModuleFixture (moduleIdentity (testModulePath "App::Main") (mkSourceFile "src/App/Main.jz")) [] failingSource
   programDiagnostics <- compileErrors <$> compileGraph (Map.singleton "src/App/Main.jz" failingSource)
-  failedInference <- evaluate $ evalState (compileResolvedModule inputs False mempty failingEntry) initialLoweringState
+  failedInference <- evaluate $ evalState (compileResolvedModule mempty failingEntry) initialLoweringState
   case failedInference of
     CheckRejected _ -> pure ()
     CheckComplete {} -> fail "rejected module published an artifact"
@@ -803,7 +807,9 @@ testBuiltinAliasStatementScheme = do
   checked <- buildFixtureProgram (Map.singleton "src/App/Main.jz" "module App::Main { alias = __kernel_convertInt64ToInt8. alias. }")
   let executable = compiledExecutable checked
       bindings = Code.scopeBindings (Code.executableScope executable)
-  assertEqual "concrete aliases need no dictionaries" True (all ((== Nothing) . Code.bindingDictionaries . snd) bindings)
+      ordinary (_, Code.BindingCode _ Code.Ordinary _) = True
+      ordinary _ = False
+  assertEqual "concrete aliases need no dictionaries" True (all ordinary bindings)
 
 testSignedBuiltinAliasStatementScheme :: IO ()
 testSignedBuiltinAliasStatementScheme = do
@@ -828,13 +834,13 @@ testSignedBuiltinAliasStatementScheme = do
 identityDefinitionBinderIds :: Expr 'Resolved -> [BinderId]
 identityDefinitionBinderIds expression =
   case expression of
-    EFunction _ _ _ rows -> foldMap armIds rows
+    EFunction _ _ rows -> foldMap armIds rows
     EList _ values -> foldMap identityDefinitionBinderIds values
     ETuple _ values -> foldMap identityDefinitionBinderIds values
     EApply _ function argument -> identityDefinitionBinderIds function <> identityDefinitionBinderIds argument
     ETypeApplication _ function _ _ -> identityDefinitionBinderIds function
     EIf _ condition whenTrue whenFalse -> foldMap identityDefinitionBinderIds [condition, whenTrue, whenFalse]
-    ECase _ _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
+    ECase _ scrutinee arms -> identityDefinitionBinderIds scrutinee <> foldMap armIds arms
     EBlock _ (ResolvedBlock scope) -> scopeIdentityBinderIds scope
     _ -> []
   where
@@ -1026,6 +1032,9 @@ testGroupedConstructorSelectionExecutes = do
 testAnalyzedDependencyTerminalExpressionIsSkipped :: IO ()
 testAnalyzedDependencyTerminalExpressionIsSkipped = do
   checkedArtifact <- buildFixtureProgram dependencyExpressionSources
+  let scope = Code.executableScope (compiledExecutable checkedArtifact)
+  assertEqual "keep the result and its private dependency" 2 (length (Code.scopeBindings scope))
+  assertEqual "discard unused constructors" 0 (length (Code.scopeDeclarations scope))
   runtime <- executeFixtureProgram checkedArtifact
   assertEqual
     "entry output"
@@ -1249,7 +1258,7 @@ inspectModule sources dependencies name = do
                 (compiledModuleInterface artifact)
           )
           dependencies
-  result <- compileResolvedModule (emptyCompileInputs defaultWarningSettings) False imported resolved
+  result <- compileResolvedModule imported resolved
   case result of
     CheckComplete _ artifact -> pure (resolved, artifact)
     CheckRejected diagnostics -> error ("inspection fixture rejected: " <> show diagnostics)
@@ -1289,7 +1298,10 @@ dependencyExpressionSources :: Map.Map FilePath Text
 dependencyExpressionSources =
   Map.fromList
     [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-      ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
+      ( "src/Lib/Value.jz",
+        "module Lib::Value (result) { data Hidden = Tag. unused = Tag. "
+          <> "secret = 1. result = secret. __kernel_divideInt64 1 0. }"
+      )
     ]
 
 testAnalyzedInterfacesExposeOnlyDeclaredExports :: IO ()
@@ -1308,16 +1320,10 @@ testAnalyzedInterfacesExposeOnlyDeclaredExports = do
 
 testDependencyExpressionContract :: IO ()
 testDependencyExpressionContract = do
-  result <- runGraph localDependencyExpressionSources
+  result <- runGraph dependencyExpressionSources
   assertEqual "compile errors" [] (runCompileErrors result)
   assertEqual "runtime errors" [] (runRuntimeErrors result)
   assertEqual "entry output" (Just "1") (runOutput result)
-  where
-    localDependencyExpressionSources =
-      Map.fromList
-        [ ("src/App/Main.jz", "module App::Main { import Lib::Value. result. }"),
-          ("src/Lib/Value.jz", "module Lib::Value { result = 1. __kernel_divideInt64 1 0. }")
-        ]
 
 testAliasIsolationContract :: IO ()
 testAliasIsolationContract = do
@@ -1511,6 +1517,41 @@ testExportWarningRoots = do
       (\_ -> pure (SourceLoaded source))
   assertEqual "export roots compile" [] (compileErrors result)
   assertEqual "only private dead function warns" [Just "dead"] (map diagnosticSubject (compileWarnings result))
+
+testGraphPreludeUses :: IO ()
+testGraphPreludeUses = do
+  warnings <- either (fail . show) pure (resolveWarningSettings ["-Werror=unused-binding"] Nothing Nothing Nothing)
+  let prelude = "helper = \\(x) -> x. identity = \\(x) -> helper x."
+      options =
+        noPreludeOptions
+          { compilerWarnings = warnings,
+            compilerPrelude = PreludeExplicit (mkSourceFile "custom.jz") prelude
+          }
+      entry = testModulePath "App::Main"
+      load body path = pure $ case path of
+        "src/App/Main.jz" -> SourceLoaded ("module App::Main { " <> body <> " }")
+        "src/Lib.jz" -> SourceLoaded "module Lib { answer = identity 1. }"
+        _ -> SourceMissing
+      check body = compileModuleGraph options resolverConfig entry (load body)
+  direct <- check "identity 1."
+  assertEqual "entry uses the Prelude transitively" [] (compileDiagnostics direct)
+  imported <- runModuleGraph options disabledRuntimeHost resolverConfig entry (load "import Lib. answer.")
+  assertEqual "dependency uses the Prelude" (Just "1") (runOutput imported)
+  unused <- check "1."
+  assertEqual
+    "unused Prelude promoted in source order"
+    [Just "helper", Just "identity"]
+    (map diagnosticSubject (compileErrors unused))
+  rejected <- check "if 1 then 2 else 3."
+  assertEqual
+    "a resolved entry retains Prelude diagnostics ahead of its own type error"
+    [Just "helper", Just "identity", Nothing]
+    (map diagnosticSubject (compileErrors rejected))
+  incomplete <- check "import Missing. identity 1."
+  assertEqual
+    "missing import takes precedence"
+    ["E4001"]
+    (map (diagnosticCodeText . diagnosticCode) (compileErrors incomplete))
 
 testModuleFailureDiagnostics :: IO ()
 testModuleFailureDiagnostics = do
