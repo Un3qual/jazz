@@ -475,6 +475,13 @@ resumeEvaluationFrame context machine frame runtimeValue =
         machine
         (ApplyEvaluatedFunction runtimeValue)
         (EvaluateExpression env argumentExpr)
+    -- Supplying the first argument cannot run an unsaturated primitive.
+    -- Observed calls still need the method and builtin application boundaries.
+    ApplyEvaluatedFunction functionValue
+      | not (observationTransitionsEnabled context),
+        Just symbol <- unappliedBuiltin functionValue,
+        builtinSymbolArity symbol > 1 ->
+          continueWith (ReturnRuntimeValue (VBuiltin symbol [runtimeValue])) machine
     ApplyEvaluatedFunction functionValue -> case functionValue of
       VClosure closure -> do
         -- Preserve the application boundary, then yield before evaluating the body.
@@ -530,6 +537,9 @@ resumeEvaluationFrame context machine frame runtimeValue =
     ForceReturnedValue -> continueWith (ForceEntry (ValueEntry runtimeValue)) machine
   where
     observeStatistics = observationStatisticsEnabled context
+    unappliedBuiltin (VAnnotated _ (VBuiltin symbol [])) = Just symbol
+    unappliedBuiltin (VBuiltin symbol []) = Just symbol
+    unappliedBuiltin _ = Nothing
 
 resumeSequence ::
   EvaluationContext ->

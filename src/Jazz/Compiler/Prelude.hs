@@ -8,7 +8,7 @@ module Jazz.Compiler.Prelude
 where
 
 import Data.Text (Text)
-import Jazz.Compiler.BundledPrelude (bundledPreludeIdentity)
+import Jazz.Compiler.BundledPrelude (bundledPreludeIdentity, bundledPreludeSource)
 import Jazz.Compiler.Diagnostics
   ( Diagnostic,
   )
@@ -37,9 +37,13 @@ data PreludeSource
 preparePrelude :: PreludeSource -> Either Diagnostic ResolvedPrelude
 preparePrelude preludeSource = case preludeSource of
   PreludeAbsent -> Right NoResolvedPrelude
-  PreludeBundled source -> prepare bundledPreludeIdentity True source
+  PreludeBundled source
+    | source == bundledPreludeSource -> defaultBundled
+    | otherwise -> prepare bundledPreludeIdentity True source
   PreludeExplicit file source -> prepare (moduleIdentity preludeModulePath file) False source
   where
+    -- Only resolution is independent of this build's uses, warnings and addresses.
+    defaultBundled = prepare bundledPreludeIdentity True bundledPreludeSource
     prepare identity bundled source = do
       unit <- prepareSource (PreludeInput identity) source
       let context =
