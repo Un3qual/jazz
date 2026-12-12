@@ -217,7 +217,9 @@ quotedText delimiter literalKind spanValue = do
       next <- MP.optional (MP.lookAhead MP.anySingle)
       case next of
         Nothing -> literalFailure spanValue (UnterminatedLiteral literalKind)
-        Just '\\' -> Text.pack <$> MP.some (escapedScalar delimiter literalKind spanValue)
+        Just '\\' -> do
+          escapes <- MP.some (escapedScalar delimiter literalKind spanValue)
+          pure $! Text.pack escapes
         Just value
           | ordinary value -> do
               -- Scan a nonempty run as Text, then advance Megaparsec by the
@@ -300,7 +302,7 @@ symbolToken spanValue = do
 
 numericToken :: LexerParser TokenKind
 numericToken = do
-  whole <- decimalValue <$> MP.takeWhile1P (Just "integer") isDigit
+  !whole <- decimalValue <$> MP.takeWhile1P (Just "integer") isDigit
   fractional <- MP.optional (MP.try (char '.' <* MP.lookAhead (MP.satisfy isDigit)))
   case fractional of
     Nothing -> pure (TInt whole)
@@ -315,7 +317,7 @@ numericToken = do
             ]
         MP.notFollowedBy (MP.satisfy isIdentifierContinuationCharacter)
         pure width
-      let fraction = decimalValue digits
+      let !fraction = decimalValue digits
       pure (TFloat (mkFractionalLiteralSource whole fraction (Text.length digits)) (fromMaybe NumericFloat64 target))
 
 -- Keep the tight fold for ordinary numbers. For long inputs, combining
