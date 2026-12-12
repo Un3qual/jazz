@@ -296,7 +296,7 @@ symbolToken spanValue = do
 
 numericToken :: LexerParser TokenKind
 numericToken = do
-  whole <- L.decimal
+  whole <- decimalValue <$> MP.takeWhile1P (Just "integer") isDigit
   fractional <- MP.optional (MP.try (char '.' <* MP.lookAhead (MP.satisfy isDigit)))
   case fractional of
     Nothing -> pure (TInt whole)
@@ -311,8 +311,28 @@ numericToken = do
             ]
         MP.notFollowedBy (MP.satisfy isIdentifierContinuationCharacter)
         pure width
-      let fraction = Text.foldl' (\value digit -> value * 10 + fromIntegral (ord digit - ord '0')) 0 digits
+      let fraction = decimalValue digits
       pure (TFloat (mkFractionalLiteralSource whole fraction (Text.length digits)) (fromMaybe NumericFloat64 target))
+
+-- Keep the tight fold for ordinary numbers. For long inputs, combining
+-- balanced halves avoids multiplying a growing Integer once per digit.
+-- The caller keeps the original fractional width, including leading zeros.
+decimalValue :: Text -> Integer
+decimalValue digits
+  | Text.compareLength digits chunkSize == GT =
+      let significant = Text.dropWhile (== '0') digits
+       in convert (Text.length significant) significant
+  | otherwise = small digits
+  where
+    chunkSize = 96
+    small = Text.foldl' (\value digit -> value * 10 + fromIntegral (ord digit - ord '0')) 0
+    convert width input
+      | width <= chunkSize = small input
+      | otherwise =
+          let leftWidth = quot width 2
+              rightWidth = width - leftWidth
+              (left, right) = Text.splitAt leftWidth input
+           in convert leftWidth left * 10 ^ rightWidth + convert rightWidth right
 
 identifierKind :: Text -> TokenKind
 identifierKind ident = maybe (TIdentifier ident) TKeyword (lookupKeyword ident)

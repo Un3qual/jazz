@@ -193,7 +193,9 @@ checkApplication env node expected function argument = do
     SemanticFunction parameter result -> do
       requireResult result
       tree <- checkExpression env (ExpectedType parameter (const (ApplicationTypeMismatch callable))) argument
-      resolved <- gets (`resolveType` result)
+      -- A following application only inspects the head. Substituting the
+      -- entire remaining function here repeats work for every argument.
+      resolved <- gets (`resolveTypeHead` result)
       pure (resolved, tree)
     _ -> do
       (argumentType, tree) <- inferExpression env argument
