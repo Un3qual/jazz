@@ -218,10 +218,10 @@ enumerationCoverage = forAllShrink permutations shrinkRows $ \order ->
           codes missing === ["E2018" | not literals]
         ]
   where
-    permutations = chooseInt (4, 12) >>= shuffle . enumFromTo 1
-    -- Delete tags from the declaration and all uses together. Four tags
-    -- keep a missing-arm edit on the same three-row coverage path.
-    shrinkRows = filter ((>= 4) . length) . shrinkList (const [])
+    permutations = chooseInt (3, 12) >>= shuffle . enumFromTo 1
+    -- Delete tags from the declaration and all uses together. Three tags
+    -- keep a missing-arm edit on the same two-row coverage path.
+    shrinkRows = filter ((>= 3) . length) . shrinkList (const [])
 
 -- Generated chains plus a direct import form diamonds. A second leaf may have
 -- the same value, but its distinct declaration must still cause a collision.

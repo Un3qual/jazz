@@ -66,7 +66,7 @@ analyzePatternCoverage ::
   [CoverageArm] ->
   [(SourceSpan, PatternCoverageFailure)]
 analyzePatternCoverage inventory expressionType caseSpan arms
-  | CoverageArm (CoverageConstructor _ []) _ _ : _ : _ : _ <- arms =
+  | CoverageArm (CoverageConstructor _ []) _ _ : _ : _ <- arms =
       flat 1 Set.empty arms
   | otherwise = analyze 1 [] arms
   where
