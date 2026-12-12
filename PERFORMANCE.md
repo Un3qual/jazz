@@ -269,6 +269,8 @@ families isolate these growth curves:
 | Scenario                          | Stable case sizes                   | Timed groups                              | Exact result or artifact            |
 | --------------------------------- | ----------------------------------- | ----------------------------------------- | ----------------------------------- |
 | Sequential polymorphic bindings   | 64, 128, 256, 512                   | `compilation`                             | `(42, True)`                        |
+| Repeated pair types               | 10, 12, 14, 16 definitions          | `compilation`                             | `1`                                 |
+| Constructor alternatives          | 128, 256, 512, 1024 arms            | `compilation`                             | `1`                                 |
 | Wide module fanout, width 16      | 8, 16, 32, 64 modules               | `compilation`, `whole-program`            | `0`                                 |
 | Wide module fanout, width 1       | 64, 128, 256, 512                   | `compilation`, `whole-program`            | `0`                                 |
 | Shared-interface fanout, width 16 | 16, 32, 64, 128 modules             | `compilation`, `whole-program`            | `0`                                 |
@@ -296,6 +298,16 @@ Case identifiers encode the controlling size, for example
 `wide-module-fanout-0064x0001` isolates dependency lookup with minimal rebasing.
 `shared-interface-fanout-0016x0016` makes every dependent module import the
 same interface, isolating repeated dependency rebasing and cache reuse.
+
+Compare `repeated-pair-types-0010` through `repeated-pair-types-0016` to
+measure type expansion. Two more definitions quadruple the number of leaves
+in the expanded result without executing the functions. Compare
+`constructor-alternatives-0128` through `constructor-alternatives-1024`
+to measure checking a complete enumeration as the number of arms doubles.
+Check CPU, allocated bytes and peak RSS separately for each size. Warm
+compilation runs can reuse resolution of the default bundled Prelude within
+one process. Use fresh processes when measuring startup.
+
 List one generated case with:
 
 ```bash
