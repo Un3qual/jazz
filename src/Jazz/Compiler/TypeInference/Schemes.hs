@@ -50,7 +50,9 @@ data InstantiatedScheme = InstantiatedScheme
     instantiatedType :: ExpressionType
   }
 
+{-# INLINE instantiateScheme #-}
 instantiateScheme ::
+  (Eq free) =>
   (free -> ExpressionType) ->
   IntMap.IntMap ExpressionType ->
   SemanticScheme free ->

@@ -127,6 +127,7 @@ instance Bitraversable SemanticType where
 
 -- | Substitute variables without changing semantic type names or structure.
 substituteSemanticVariables ::
+  (Eq name, Eq variable) =>
   (variable -> SemanticType name replacement) ->
   SemanticType name variable ->
   SemanticType name replacement
@@ -134,11 +135,11 @@ substituteSemanticVariables replace = runIdentity . traverseSemanticSubstitution
 
 -- | Insert replacements as-is, with effects owned by the variable callback.
 traverseSemanticSubstitution ::
-  (Applicative f) =>
+  (Applicative f, Eq name, Eq variable) =>
   (variable -> f (SemanticType name replacement)) ->
   SemanticType name variable ->
   f (SemanticType name replacement)
-traverseSemanticSubstitution = traverseTypeLeaves (pure . SemanticNamedConstructor)
+traverseSemanticSubstitution = traverseLeavesSharing (==) (pure . SemanticNamedConstructor)
 
 -- | Replace either leaf with a complete type; inserted trees are not revisited.
 traverseTypeLeaves ::
@@ -147,7 +148,17 @@ traverseTypeLeaves ::
   (variable -> f (SemanticType replacementName replacementVariable)) ->
   SemanticType name variable ->
   f (SemanticType replacementName replacementVariable)
-traverseTypeLeaves names variables typeValue = case typeValue of
+traverseTypeLeaves = traverseLeavesSharing (\_ _ -> False)
+{-# INLINE traverseTypeLeaves #-}
+
+traverseLeavesSharing ::
+  (Applicative f) =>
+  (SemanticType name variable -> SemanticType name variable -> Bool) ->
+  (name -> f (SemanticType replacementName replacementVariable)) ->
+  (variable -> f (SemanticType replacementName replacementVariable)) ->
+  SemanticType name variable ->
+  f (SemanticType replacementName replacementVariable)
+traverseLeavesSharing same names variables typeValue = case typeValue of
   SemanticNumeric numeric -> pure (SemanticNumeric numeric)
   SemanticBool -> pure SemanticBool
   SemanticChar -> pure SemanticChar
@@ -155,12 +166,18 @@ traverseTypeLeaves names variables typeValue = case typeValue of
   SemanticListConstructor -> pure SemanticListConstructor
   SemanticNamedConstructor name -> names name
   SemanticApplication constructor argument -> SemanticApplication <$> recur constructor <*> recur argument
+  -- A function that pairs its argument with itself doubles the expanded
+  -- type at each use. Share substitution work, still sequencing both fields.
+  SemanticTuple [left, right] ->
+    let first = recur left
+        second = if same left right then first else recur right
+     in (\a b -> SemanticTuple [a, b]) <$> first <*> second
   SemanticTuple elements -> SemanticTuple <$> traverse recur elements
   SemanticFunction argument result -> SemanticFunction <$> recur argument <*> recur result
   SemanticVariable variable -> variables variable
   where
-    recur = traverseTypeLeaves names variables
-{-# INLINEABLE traverseTypeLeaves #-}
+    recur = traverseLeavesSharing same names variables
+{-# INLINEABLE traverseLeavesSharing #-}
 
 -- | Authored signature payloads use the same tree with source-name variables.
 type SignatureType = SemanticType

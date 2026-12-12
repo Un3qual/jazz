@@ -282,6 +282,7 @@ quantifiedScheme binders constraints result =
   SemanticScheme binders (map (fmap (fmap BoundVariable)) constraints) (fmap BoundVariable result)
 
 -- | Binding generalization is the sole conversion from metavariables to binders.
+{-# INLINE abstractScheme #-}
 abstractScheme ::
   (Ord free) =>
   [SchemeBinder free] ->
@@ -289,11 +290,17 @@ abstractScheme ::
   SemanticType NominalType free ->
   SemanticScheme free
 abstractScheme binders constraints result =
-  SemanticScheme numbered (map (fmap (fmap abstract)) constraints) (fmap abstract result)
+  SemanticScheme
+    numbered
+    (map (fmap (fmap abstract)) constraints)
+    (substituteSemanticVariables (SemanticVariable . abstract) result)
   where
     numbered = zipWith (<$) [0 ..] binders
     variables = Map.fromList (zip (map schemeBinderVariable binders) (map schemeBinderVariable numbered))
-    abstract variable = maybe (FreeVariable variable) BoundVariable (Map.lookup variable variables)
+    abstract = case binders of
+      [] -> FreeVariable
+      [binder] -> \v -> if v == schemeBinderVariable binder then BoundVariable 0 else FreeVariable v
+      _ -> \v -> maybe (FreeVariable v) BoundVariable (Map.lookup v variables)
 
 data SchemeConstraint typeValue
   = TypeSchemeConstraint CapabilityId typeValue

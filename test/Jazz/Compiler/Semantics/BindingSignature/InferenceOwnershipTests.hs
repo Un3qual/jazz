@@ -289,7 +289,8 @@ testSchemeInstantiationReplacements = do
 
 testFreshSchemeTypeDemand :: IO ()
 testFreshSchemeTypeDemand = do
-  let scheme =
+  let scheme :: SemanticScheme Int
+      scheme =
         SemanticScheme [SchemeBinder 0 TypeKind Nothing] [] (SemanticVariable (BoundVariable 0))
       state =
         initialSolverState {solverNextTypeVar = error "fresh allocation cursor"}

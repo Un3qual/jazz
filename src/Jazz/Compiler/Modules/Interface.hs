@@ -94,7 +94,8 @@ publishModuleInterface ::
 publishModuleInterface names declarations inherited closeValue = do
   (values, types) <- foldrM collect ([], []) (Map.toList (exportTargets names))
   let selected = DeclarationEnvironment (Map.fromList values) (Map.fromList types) capabilities
-  (names, declarationValues selected, declarationDataTypes selected, owned) `deepseq`
+  -- Detach closed payloads now. Only importers need the lookup tables.
+  (names, values, types, owned) `deepseq`
     scopeImplementationIndex capabilities `seq`
       pure (ModuleInterface names selected)
   where
