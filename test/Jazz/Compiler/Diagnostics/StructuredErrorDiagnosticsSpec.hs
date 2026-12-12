@@ -76,6 +76,7 @@ tests :: [NamedTest]
 tests =
   [ ("all semantic error reports retain causes and normalize allocation offsets", testSemanticErrorReports),
     ("type errors name variables independently of allocation offsets", testStableTypeVariableNames),
+    ("large repeated pairs preserve variable identity in summaries", testRepeatedPairs),
     ("hidden type-error details participate in variable naming order", testHiddenTypeVariableNames),
     ("nominal type diagnostics render in the current source context", testNominalTypeDiagnosticContext),
     ("qualified type errors preserve exact primary and secondary ranges", testDiagnosticRanges),
@@ -216,6 +217,18 @@ testStableTypeVariableNames = do
     "shared names distinguish repeated and distinct variables"
     "binding 'f' declared as t0 -> t0 but inferred as t1 -> Bool"
     (diagnosticSummary (report 7))
+
+testRepeatedPairs :: IO ()
+testRepeatedPairs = do
+  let pair t = SemanticTuple [t, t]
+      repeated v = iterate pair (SemanticVariable v) !! 12
+      report =
+        Check.mkInferenceTypeError standaloneOwner $
+          IfBranchTypeMismatch (repeated 7) (SemanticTuple [repeated 7, repeated 8])
+  assertEqual
+    "only equal fields collapse, even inside a larger type"
+    "if branches must have matching types, found <12 nested pairs of t0> and (<12 nested pairs of t0>, <12 nested pairs of t1>)"
+    (diagnosticSummary report)
 
 testHiddenTypeVariableNames :: IO ()
 testHiddenTypeVariableNames = mapM_ check [7, 1000000007]

@@ -35,7 +35,7 @@ import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Jazz.Compiler.BuiltinCatalog (numericTypeIntegerBounds, renderNumericTypeName)
 import Jazz.Compiler.Diagnostics.Catalog (ErrorCode (..))
-import Jazz.Compiler.Diagnostics.TypeRendering (renderSemanticTypeUsing)
+import Jazz.Compiler.Diagnostics.TypeRendering (renderDiagnosticType, renderSemanticTypeUsing)
 import Jazz.Compiler.Invariant (requireInvariant)
 import Jazz.Compiler.KindInference (KindFailure (..))
 import Jazz.Compiler.Modules.Identity (SourceUnitOwner)
@@ -111,7 +111,7 @@ renderTypeErrorCause :: TypeErrorCause DiagnosticType -> Text
 renderTypeErrorCause cause = names `seq` renderTypeErrorCauseUsing render cause
   where
     names = typeErrorVariableNames cause
-    render = renderSemanticTypeUsing id $ \variable ->
+    render = renderDiagnosticType $ \variable ->
       let index = requireInvariant "unnamed diagnostic type variable" (IntMap.lookup (fromEnum variable) names)
        in "t" <> Text.pack (show index)
 
