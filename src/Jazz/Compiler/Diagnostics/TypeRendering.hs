@@ -14,6 +14,7 @@ import Jazz.Compiler.BuiltinCatalog
   )
 import Jazz.Compiler.TypeRepresentation
   ( SemanticType (..),
+    sharedTypeNode,
   )
 
 {-# INLINE renderSemanticTypeUsing #-}
@@ -23,12 +24,28 @@ renderSemanticTypeUsing = renderType (const Nothing)
 -- Only diagnostic summaries abbreviate repeated pairs. Keep source signatures
 -- verbatim and compare the actual types before displaying variable names.
 renderDiagnosticType :: (Eq variable) => (variable -> Text) -> SemanticType Text variable -> Text
-renderDiagnosticType = renderType (pairDepth (0 :: Int)) id
+renderDiagnosticType = renderType repeatedPair id
   where
-    pairDepth n (SemanticTuple [a, b]) | a == b = pairDepth (n + 1) a
-    pairDepth n element
-      | n >= 5 = Just (n, element)
-      | otherwise = Nothing
+    repeatedPair current = case pairDepth current of
+      (depth, element) | depth >= 5 -> Just (depth, element)
+      _ -> Nothing
+
+    -- Visit a shared pair once. For separately built fields, compare their
+    -- depths and base types instead of comparing every expanded suffix.
+    pairDepth current@(SemanticTuple [a, b])
+      | sharedTypeNode a b = (depth + 1, element)
+      | isPair a /= isPair b = (0, current)
+      | (otherDepth, other) <- pairDepth b,
+        depth == otherDepth,
+        element == other =
+          (depth + 1, element)
+      | otherwise = (0, current)
+      where
+        (depth, element) = pairDepth a
+    pairDepth current = (0, current)
+
+    isPair (SemanticTuple [_, _]) = True
+    isPair _ = False
 
 {-# INLINE renderType #-}
 renderType ::

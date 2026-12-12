@@ -44,6 +44,7 @@ import Jazz.Compiler.TypeRepresentation
   ( InferenceVariable,
     NumericType,
     SemanticType (..),
+    sharedTypeNode,
   )
 import Jazz.Compiler.Validation.PatternCoverage.Pattern (PatternCoverageFailure (..), hiddenCoverageConstructors, renderCoveragePattern)
 
@@ -117,8 +118,15 @@ renderTypeErrorCause cause = names `seq` renderTypeErrorCauseUsing render cause
 
 -- Hidden details and masked targets still determine naming order and demand.
 typeErrorVariableNames :: TypeErrorCause DiagnosticType -> IntMap.IntMap Int
-typeErrorVariableNames cause = snd (foldl' (foldl' recordVariable) (0, IntMap.empty) cause)
+typeErrorVariableNames cause = snd (foldl' recordType (0, IntMap.empty) cause)
   where
+    -- Repeating a field cannot introduce any new variable names.
+    recordType acc (SemanticTuple [a, b]) | sharedTypeNode a b = recordType acc a
+    recordType acc (SemanticTuple fields) = foldl' recordType acc fields
+    recordType acc (SemanticFunction a b) = recordType (recordType acc a) b
+    recordType acc (SemanticApplication a b) = recordType (recordType acc a) b
+    recordType acc leaf = foldl' recordVariable acc leaf
+
     recordVariable :: (Int, IntMap.IntMap Int) -> InferenceVariable -> (Int, IntMap.IntMap Int)
     recordVariable (nextName, seen) variable
       | IntMap.member (fromEnum variable) seen = (nextName, seen)

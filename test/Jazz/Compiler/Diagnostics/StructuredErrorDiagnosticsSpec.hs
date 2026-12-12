@@ -250,6 +250,12 @@ testRepeatedPairs = do
     "only equal fields collapse, even inside a larger type"
     "if branches must have matching types, found <12 nested pairs of t0> and (<12 nested pairs of t0>, <12 nested pairs of t1>)"
     (diagnosticSummary report)
+  let separate = SemanticTuple [repeated 7, iterate pair (SemanticVariable 7) !! 12]
+      mixed = SemanticTuple [repeated 7, pair (repeated 7)]
+  assertEqual
+    "separately built equal fields collapse, but unequal depths stay distinct"
+    "if branches must have matching types, found <13 nested pairs of t0> and (<12 nested pairs of t0>, <13 nested pairs of t0>)"
+    (diagnosticSummary (Check.mkInferenceTypeError standaloneOwner (IfBranchTypeMismatch separate mixed)))
 
 testHiddenTypeVariableNames :: IO ()
 testHiddenTypeVariableNames = mapM_ check [7, 1000000007]
